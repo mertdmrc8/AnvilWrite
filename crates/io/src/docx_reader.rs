@@ -1,0 +1,620 @@
+//! Hızlı ve MS Word 365 ile tam uyumlu OOXML `.docx` okuyucu.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+
+use anvilwrite_core::{
+    Alignment, Block, ColorRgb, Document, ListKind, Orientation, PageMargins, PageSetup, PageSize,
+    Paragraph, ParagraphStyle, TextRun, TextStyle, PT_PER_MM, TWIPS_PER_PT,
+};
+use quick_xml::events::Event;
+use quick_xml::Reader;
+use zip::ZipArchive;
+
+use crate::IoError;
+
+/// `.docx` arşivini okuyarak `anvilwrite_core::Document` yapısına dönüştürür.
+pub fn read_docx(path: &Path) -> Result<Document, IoError> {
+    let file = File::open(path)?;
+    let mut archive = ZipArchive::new(file)?;
+
+    let title_fallback = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Belge")
+        .to_string();
+
+    let mut doc = Document::new_blank(&title_fallback, "Calibri", 11.0);
+    doc.blocks.clear();
+
+    // 1. Metadata (`docProps/core.xml`)
+    if let Some(xml) = read_zip_string(&mut archive, "docProps/core.xml") {
+        parse_core_props(&xml, &mut doc);
+    }
+
+    // 2. İlişkiler (`word/_rels/document.xml.rels`) — köprü URL'leri ve üst/alt bilgi hedefleri
+    let rels = read_zip_string(&mut archive, "word/_rels/document.xml.rels")
+        .map(|x| parse_relationships(&x))
+        .unwrap_or_default();
+
+    // 3. Numaralandırma haritası (`word/numbering.xml`): numId -> ListKind
+    let numbering_map = read_zip_string(&mut archive, "word/numbering.xml")
+        .map(|x| parse_numbering(&x))
+        .unwrap_or_default();
+
+    // 4. Üstbilgi ve Altbilgi (`word/header1.xml`, `word/footer1.xml`)
+    if let Some(hdr_xml) = read_zip_string(&mut archive, "word/header1.xml") {
+        doc.page_setup.header_text = extract_simple_text(&hdr_xml);
+    }
+    if let Some(ftr_xml) = read_zip_string(&mut archive, "word/footer1.xml") {
+        doc.page_setup.show_page_numbers =
+            ftr_xml.contains("PAGE") || ftr_xml.contains("w:fldSimple");
+        doc.page_setup.footer_text = extract_simple_text(&ftr_xml);
+    }
+
+    // 5. Ana gövde (`word/document.xml`)
+    let doc_xml = read_zip_string(&mut archive, "word/document.xml")
+        .ok_or_else(|| IoError::InvalidFormat("word/document.xml bulunamadı".to_string()))?;
+
+    parse_document_xml(&doc_xml, &rels, &numbering_map, &mut doc)?;
+    doc.ensure_non_empty();
+    Ok(doc)
+}
+
+fn read_zip_string(archive: &mut ZipArchive<File>, name: &str) -> Option<String> {
+    let mut entry = archive.by_name(name).ok()?;
+    let mut buf = String::with_capacity(entry.size().min(4 * 1024 * 1024) as usize);
+    entry.read_to_string(&mut buf).ok()?;
+    Some(buf)
+}
+
+fn parse_core_props(xml: &str, doc: &mut Document) {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut buf = Vec::new();
+    let mut cur_tag = String::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => {
+                cur_tag = local_name_str(e.name().as_ref());
+            }
+            Ok(Event::Text(t)) => {
+                if let Ok(txt) = t.unescape() {
+                    let s = txt.trim();
+                    if !s.is_empty() {
+                        if cur_tag == "title" {
+                            doc.title = s.to_string();
+                        } else if cur_tag == "creator" {
+                            doc.author = s.to_string();
+                        }
+                    }
+                }
+            }
+            Ok(Event::End(_)) => cur_tag.clear(),
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+}
+
+fn parse_relationships(xml: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut reader = Reader::from_str(xml);
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Empty(e)) | Ok(Event::Start(e)) => {
+                if local_name_str(e.name().as_ref()) == "Relationship" {
+                    let mut id = None;
+                    let mut target = None;
+                    for attr in e.attributes().flatten() {
+                        let k = local_name_str(attr.key.as_ref());
+                        if let Ok(v) = attr.unescape_value() {
+                            if k == "Id" {
+                                id = Some(v.into_owned());
+                            } else if k == "Target" {
+                                target = Some(v.into_owned());
+                            }
+                        }
+                    }
+                    if let (Some(i), Some(t)) = (id, target) {
+                        map.insert(i, t);
+                    }
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    map
+}
+
+fn parse_numbering(xml: &str) -> HashMap<String, ListKind> {
+    let mut abstract_kinds: HashMap<String, ListKind> = HashMap::new();
+    let mut num_to_abstract: HashMap<String, String> = HashMap::new();
+
+    let mut reader = Reader::from_str(xml);
+    let mut buf = Vec::new();
+    let mut cur_abstract: Option<String> = None;
+    let mut cur_num: Option<String> = None;
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => {
+                let tag = local_name_str(e.name().as_ref());
+                if tag == "abstractNum" {
+                    cur_abstract = get_attr(&e, "abstractNumId");
+                } else if tag == "num" {
+                    cur_num = get_attr(&e, "numId");
+                } else if tag == "numFmt" {
+                    if let (Some(abs_id), Some(val)) = (cur_abstract.as_ref(), get_attr(&e, "val"))
+                    {
+                        let kind = if val.eq_ignore_ascii_case("bullet") {
+                            ListKind::Bullet
+                        } else {
+                            ListKind::Numbered
+                        };
+                        abstract_kinds.entry(abs_id.clone()).or_insert(kind);
+                    }
+                } else if tag == "abstractNumId" {
+                    if let (Some(nid), Some(val)) = (cur_num.as_ref(), get_attr(&e, "val")) {
+                        num_to_abstract.insert(nid.clone(), val);
+                    }
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                let tag = local_name_str(e.name().as_ref());
+                if tag == "numFmt" {
+                    if let (Some(abs_id), Some(val)) = (cur_abstract.as_ref(), get_attr(&e, "val"))
+                    {
+                        let kind = if val.eq_ignore_ascii_case("bullet") {
+                            ListKind::Bullet
+                        } else {
+                            ListKind::Numbered
+                        };
+                        abstract_kinds.entry(abs_id.clone()).or_insert(kind);
+                    }
+                } else if tag == "abstractNumId" {
+                    if let (Some(nid), Some(val)) = (cur_num.as_ref(), get_attr(&e, "val")) {
+                        num_to_abstract.insert(nid.clone(), val);
+                    }
+                }
+            }
+            Ok(Event::End(e)) => {
+                let tag = local_name_str(e.name().as_ref());
+                if tag == "abstractNum" {
+                    cur_abstract = None;
+                } else if tag == "num" {
+                    cur_num = None;
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    let mut out = HashMap::new();
+    for (num_id, abs_id) in num_to_abstract {
+        if let Some(&kind) = abstract_kinds.get(&abs_id) {
+            out.insert(num_id, kind);
+        }
+    }
+    out
+}
+
+fn extract_simple_text(xml: &str) -> String {
+    let mut reader = Reader::from_str(xml);
+    let mut buf = Vec::new();
+    let mut in_t = false;
+    let mut out = String::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) if local_name_str(e.name().as_ref()) == "t" => in_t = true,
+            Ok(Event::End(e)) if local_name_str(e.name().as_ref()) == "t" => in_t = false,
+            Ok(Event::Text(t)) if in_t => {
+                if let Ok(s) = t.unescape() {
+                    out.push_str(&s);
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    out.trim().to_string()
+}
+
+fn parse_document_xml(
+    xml: &str,
+    rels: &HashMap<String, String>,
+    numbering_map: &HashMap<String, ListKind>,
+    doc: &mut Document,
+) -> Result<(), IoError> {
+    let mut reader = Reader::from_str(xml);
+    let mut buf = Vec::new();
+
+    let mut in_p = false;
+    let mut in_ppr = false;
+    let mut in_r = false;
+    let mut in_rpr = false;
+    let mut in_t = false;
+    let mut in_sectpr = false;
+    let mut active_hyperlink: Option<String> = None;
+
+    let mut cur_para: Option<Paragraph> = None;
+    let mut cur_run_text = String::new();
+    let mut cur_run_style = TextStyle::default();
+    let mut para_has_only_page_break = false;
+    let mut para_saw_page_break = false;
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => {
+                let tag = local_name_str(e.name().as_ref());
+                match tag.as_str() {
+                    "p" => {
+                        in_p = true;
+                        let id = doc.alloc_id();
+                        let mut p = Paragraph::new(id);
+                        p.runs.clear();
+                        cur_para = Some(p);
+                        para_saw_page_break = false;
+                        para_has_only_page_break = false;
+                    }
+                    "pPr" if in_p => in_ppr = true,
+                    "r" if in_p => {
+                        in_r = true;
+                        cur_run_text.clear();
+                        cur_run_style = TextStyle::with_defaults(
+                            doc.default_font.clone(),
+                            doc.default_font_size,
+                        );
+                        if let Some(p) = cur_para.as_ref() {
+                            if p.style != ParagraphStyle::Normal {
+                                cur_run_style.font_size = p.style.default_font_size();
+                                cur_run_style.bold = p.style.default_bold();
+                                cur_run_style.italic = p.style.default_italic();
+                                cur_run_style.color = p.style.default_color();
+                            }
+                        }
+                        cur_run_style.hyperlink = active_hyperlink.clone();
+                    }
+                    "rPr" if in_r => in_rpr = true,
+                    "t" if in_r => in_t = true,
+                    "hyperlink" if in_p => {
+                        if let Some(rid) = get_attr(&e, "id") {
+                            active_hyperlink = rels.get(&rid).cloned();
+                        }
+                    }
+                    "sectPr" => in_sectpr = true,
+                    _ => {
+                        if in_ppr {
+                            if let Some(p) = cur_para.as_mut() {
+                                apply_ppr_element(&tag, &e, p, numbering_map);
+                            }
+                        } else if in_rpr {
+                            apply_rpr_element(&tag, &e, &mut cur_run_style);
+                        } else if in_sectpr {
+                            apply_sectpr_element(&tag, &e, &mut doc.page_setup);
+                        }
+                    }
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                let tag = local_name_str(e.name().as_ref());
+                if in_ppr {
+                    if let Some(p) = cur_para.as_mut() {
+                        apply_ppr_element(&tag, &e, p, numbering_map);
+                    }
+                } else if in_rpr {
+                    apply_rpr_element(&tag, &e, &mut cur_run_style);
+                } else if in_sectpr {
+                    apply_sectpr_element(&tag, &e, &mut doc.page_setup);
+                } else if in_r {
+                    if tag == "br" {
+                        if get_attr(&e, "type").as_deref() == Some("page") {
+                            para_saw_page_break = true;
+                        } else {
+                            cur_run_text.push('\n');
+                        }
+                    } else if tag == "tab" {
+                        cur_run_text.push('\t');
+                    }
+                }
+            }
+            Ok(Event::Text(t)) if in_t => {
+                if let Ok(s) = t.unescape() {
+                    cur_run_text.push_str(&s);
+                }
+            }
+            Ok(Event::End(e)) => {
+                let tag = local_name_str(e.name().as_ref());
+                match tag.as_str() {
+                    "t" => in_t = false,
+                    "rPr" => in_rpr = false,
+                    "r" => {
+                        if let Some(p) = cur_para.as_mut() {
+                            if !cur_run_text.is_empty() {
+                                p.runs.push(TextRun::new(
+                                    std::mem::take(&mut cur_run_text),
+                                    cur_run_style.clone(),
+                                ));
+                            }
+                        }
+                        in_r = false;
+                    }
+                    "pPr" => in_ppr = false,
+                    "hyperlink" => active_hyperlink = None,
+                    "sectPr" => in_sectpr = false,
+                    "p" => {
+                        if let Some(mut p) = cur_para.take() {
+                            if para_saw_page_break && p.runs.is_empty() {
+                                para_has_only_page_break = true;
+                            }
+                            if para_has_only_page_break {
+                                doc.blocks.push(Block::PageBreak);
+                            } else if p.border_bottom && p.is_empty() {
+                                doc.blocks.push(Block::HorizontalRule);
+                            } else {
+                                if p.runs.is_empty() {
+                                    let mut st = TextStyle::with_defaults(
+                                        doc.default_font.clone(),
+                                        doc.default_font_size,
+                                    );
+                                    if p.style != ParagraphStyle::Normal {
+                                        st.font_size = p.style.default_font_size();
+                                        st.bold = p.style.default_bold();
+                                        st.italic = p.style.default_italic();
+                                        st.color = p.style.default_color();
+                                    }
+                                    p.runs.push(TextRun::new("", st));
+                                }
+                                p.merge_adjacent_runs();
+                                doc.blocks.push(Block::Paragraph(p));
+                                if para_saw_page_break {
+                                    doc.blocks.push(Block::PageBreak);
+                                }
+                            }
+                        }
+                        in_p = false;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(err) => {
+                return Err(IoError::InvalidFormat(format!(
+                    "XML ayrıştırma hatası: {}",
+                    err
+                )));
+            }
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    Ok(())
+}
+
+fn apply_ppr_element(
+    tag: &str,
+    e: &quick_xml::events::BytesStart<'_>,
+    p: &mut Paragraph,
+    numbering_map: &HashMap<String, ListKind>,
+) {
+    match tag {
+        "pStyle" => {
+            if let Some(val) = get_attr(e, "val") {
+                p.style = ParagraphStyle::from_ooxml_style_id(&val);
+            }
+        }
+        "jc" => {
+            if let Some(val) = get_attr(e, "val") {
+                p.alignment = Alignment::from_ooxml_val(&val);
+            }
+        }
+        "spacing" => {
+            if let Some(before) = get_attr(e, "before").and_then(|s| s.parse::<f32>().ok()) {
+                p.space_before_pt = (before / 20.0).clamp(0.0, 144.0);
+            }
+            if let Some(after) = get_attr(e, "after").and_then(|s| s.parse::<f32>().ok()) {
+                p.space_after_pt = (after / 20.0).clamp(0.0, 144.0);
+            }
+            if let Some(line) = get_attr(e, "line").and_then(|s| s.parse::<f32>().ok()) {
+                let rule = get_attr(e, "lineRule").unwrap_or_else(|| "auto".to_string());
+                if rule.eq_ignore_ascii_case("auto") {
+                    p.line_spacing = (line / 240.0).clamp(0.8, 4.0);
+                }
+            }
+        }
+        "ind" => {
+            if let Some(left) = get_attr(e, "left")
+                .or_else(|| get_attr(e, "start"))
+                .and_then(|s| s.parse::<f32>().ok())
+            {
+                p.indent_left_pt = (left / 20.0).clamp(0.0, 360.0);
+            }
+            if let Some(first) = get_attr(e, "firstLine").and_then(|s| s.parse::<f32>().ok()) {
+                p.first_line_indent_pt = (first / 20.0).clamp(0.0, 180.0);
+            }
+        }
+        "shd" => {
+            if let Some(fill) = get_attr(e, "fill") {
+                if !fill.eq_ignore_ascii_case("auto") && !fill.eq_ignore_ascii_case("none") {
+                    p.shading = ColorRgb::from_hex(&fill);
+                }
+            }
+        }
+        "bottom" => {
+            if let Some(val) = get_attr(e, "val") {
+                if !val.eq_ignore_ascii_case("none") && !val.eq_ignore_ascii_case("nil") {
+                    p.border_bottom = true;
+                }
+            }
+        }
+        "pageBreakBefore" => {
+            p.page_break_before = get_attr(e, "val").as_deref() != Some("0");
+        }
+        "ilvl" => {
+            if let Some(lvl) = get_attr(e, "val").and_then(|s| s.parse::<u8>().ok()) {
+                p.list_level = lvl.min(4);
+            }
+        }
+        "numId" => {
+            if let Some(nid) = get_attr(e, "val") {
+                if nid != "0" {
+                    p.list_kind = numbering_map.get(&nid).copied().unwrap_or(ListKind::Bullet);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_rpr_element(tag: &str, e: &quick_xml::events::BytesStart<'_>, st: &mut TextStyle) {
+    match tag {
+        "rFonts" => {
+            if let Some(f) = get_attr(e, "ascii")
+                .or_else(|| get_attr(e, "hAnsi"))
+                .or_else(|| get_attr(e, "cs"))
+            {
+                if !f.trim().is_empty() {
+                    st.font_family = f;
+                }
+            }
+        }
+        "sz" => {
+            if let Some(half_pt) = get_attr(e, "val").and_then(|s| s.parse::<f32>().ok()) {
+                st.font_size = (half_pt / 2.0).clamp(6.0, 144.0);
+            }
+        }
+        "b" => st.bold = is_ooxml_bool_on(e),
+        "i" => st.italic = is_ooxml_bool_on(e),
+        "u" => {
+            let val = get_attr(e, "val").unwrap_or_else(|| "single".to_string());
+            st.underline = !val.eq_ignore_ascii_case("none");
+        }
+        "strike" | "dstrike" => st.strikethrough = is_ooxml_bool_on(e),
+        "vertAlign" => {
+            if let Some(val) = get_attr(e, "val") {
+                st.superscript = val.eq_ignore_ascii_case("superscript");
+                st.subscript = val.eq_ignore_ascii_case("subscript");
+            }
+        }
+        "color" => {
+            if let Some(val) = get_attr(e, "val") {
+                if !val.eq_ignore_ascii_case("auto") {
+                    st.color = ColorRgb::from_hex(&val);
+                }
+            }
+        }
+        "highlight" => {
+            if let Some(val) = get_attr(e, "val") {
+                st.highlight = ooxml_highlight_to_rgb(&val);
+            }
+        }
+        "shd" => {
+            if st.highlight.is_none() {
+                if let Some(fill) = get_attr(e, "fill") {
+                    if !fill.eq_ignore_ascii_case("auto") && !fill.eq_ignore_ascii_case("none") {
+                        st.highlight = ColorRgb::from_hex(&fill);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_sectpr_element(tag: &str, e: &quick_xml::events::BytesStart<'_>, setup: &mut PageSetup) {
+    match tag {
+        "pgSz" => {
+            let w = get_attr(e, "w").and_then(|s| s.parse::<u32>().ok());
+            let h = get_attr(e, "h").and_then(|s| s.parse::<u32>().ok());
+            if let (Some(wv), Some(hv)) = (w, h) {
+                let (sz, mut orient) = PageSize::from_twips(wv, hv);
+                if get_attr(e, "orient").as_deref() == Some("landscape") {
+                    orient = Orientation::Landscape;
+                }
+                setup.size = sz;
+                setup.orientation = orient;
+            }
+        }
+        "pgMar" => {
+            let k = TWIPS_PER_PT * PT_PER_MM;
+            let mut m = PageMargins::normal();
+            if let Some(v) = get_attr(e, "top").and_then(|s| s.parse::<f32>().ok()) {
+                m.top_mm = (v / k).clamp(5.0, 100.0);
+            }
+            if let Some(v) = get_attr(e, "bottom").and_then(|s| s.parse::<f32>().ok()) {
+                m.bottom_mm = (v / k).clamp(5.0, 100.0);
+            }
+            if let Some(v) = get_attr(e, "left").and_then(|s| s.parse::<f32>().ok()) {
+                m.left_mm = (v / k).clamp(5.0, 100.0);
+            }
+            if let Some(v) = get_attr(e, "right").and_then(|s| s.parse::<f32>().ok()) {
+                m.right_mm = (v / k).clamp(5.0, 100.0);
+            }
+            setup.margins = m;
+        }
+        "titlePg" => {
+            setup.different_first_page = is_ooxml_bool_on(e);
+        }
+        _ => {}
+    }
+}
+
+fn is_ooxml_bool_on(e: &quick_xml::events::BytesStart<'_>) -> bool {
+    match get_attr(e, "val") {
+        None => true,
+        Some(v) => !matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off"
+        ),
+    }
+}
+
+fn get_attr(e: &quick_xml::events::BytesStart<'_>, wanted_local: &str) -> Option<String> {
+    for attr in e.attributes().flatten() {
+        if local_name_str(attr.key.as_ref()) == wanted_local {
+            if let Ok(v) = attr.unescape_value() {
+                return Some(v.into_owned());
+            }
+        }
+    }
+    None
+}
+
+fn local_name_str(raw: &[u8]) -> String {
+    let slice = match raw.iter().rposition(|&b| b == b':') {
+        Some(pos) => &raw[pos + 1..],
+        None => raw,
+    };
+    String::from_utf8_lossy(slice).into_owned()
+}
+
+fn ooxml_highlight_to_rgb(name: &str) -> Option<ColorRgb> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "yellow" => Some(ColorRgb::new(255, 255, 0)),
+        "green" => Some(ColorRgb::new(0, 255, 0)),
+        "cyan" => Some(ColorRgb::new(0, 255, 255)),
+        "magenta" => Some(ColorRgb::new(255, 0, 255)),
+        "blue" => Some(ColorRgb::new(0, 0, 255)),
+        "red" => Some(ColorRgb::new(255, 0, 0)),
+        "darkblue" => Some(ColorRgb::new(0, 0, 128)),
+        "darkcyan" => Some(ColorRgb::new(0, 128, 128)),
+        "darkgreen" => Some(ColorRgb::new(0, 128, 0)),
+        "darkmagenta" => Some(ColorRgb::new(128, 0, 128)),
+        "darkred" => Some(ColorRgb::new(128, 0, 0)),
+        "darkyellow" => Some(ColorRgb::new(128, 128, 0)),
+        "darkgray" => Some(ColorRgb::new(128, 128, 128)),
+        "lightgray" => Some(ColorRgb::new(211, 211, 211)),
+        "black" => Some(ColorRgb::new(0, 0, 0)),
+        _ => None,
+    }
+}

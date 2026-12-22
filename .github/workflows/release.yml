@@ -1,0 +1,32 @@
+name: Release AnvilWrite
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run Workspace Tests
+        run: cargo test --workspace
+      - name: Build Release Binary
+        run: cargo build --release
+      - name: Build Inno Setup Installer
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart("v")
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$ver" installer\AnvilWrite.iss
+          Copy-Item target\release\AnvilWrite.exe dist\AnvilWrite-windows-x86_64.exe
+      - name: Upload Release Assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/AnvilWrite-Setup-*.exe
+            dist/AnvilWrite-windows-x86_64.exe

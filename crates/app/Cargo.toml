@@ -1,0 +1,29 @@
+[package]
+name = "anvilwrite-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "AnvilWrite"
+path = "src/main.rs"
+
+[dependencies]
+anvilwrite-core = { path = "../core" }
+anvilwrite-io = { path = "../io" }
+arboard = "3"
+eframe = { version = "0.31", default-features = false, features = ["glow"] }
+egui = "0.31"
+image = { version = "0.25", default-features = false, features = ["png"] }
+memory-stats = "1.2"
+native-tls = "0.2"
+rfd = "0.15"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["json", "native-tls"] }
+
+[dev-dependencies]
+tempfile = "3"

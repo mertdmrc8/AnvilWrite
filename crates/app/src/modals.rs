@@ -1,0 +1,570 @@
+//! AnvilWrite Modalları: Bul & Değiştir, Sözcük Sayımı, Üst/Alt Bilgi, Köprü, Ayarlar (Ctrl+,), Güncelleme ve Kapanış Onayı.
+
+use anvilwrite_core::{Block, PageSize, TextRun, TextStyle};
+use egui::{Align2, Color32, CornerRadius, Stroke, Vec2};
+
+use crate::app::{AnvilWriteApp, SettingsCategory};
+use crate::theme::{
+    bold_font, fluent_danger_btn, fluent_primary_btn, fluent_secondary_btn, fluent_segmented_tab,
+    regular_font, ThemeMode,
+};
+use crate::updater::{self, CURRENT_VERSION};
+
+pub fn draw_all_modals(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    draw_find_replace_modal(app, ctx);
+    draw_word_count_modal(app, ctx);
+    draw_header_footer_modal(app, ctx);
+    draw_hyperlink_modal(app, ctx);
+    draw_settings_modal(app, ctx);
+    draw_update_modal(app, ctx);
+    draw_close_confirm_modal(app, ctx);
+}
+
+fn draw_find_replace_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_find_replace {
+        return;
+    }
+    let pal = app.palette();
+    let mut open = true;
+    egui::Window::new("Bul ve Değiştir (Ctrl+H)")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::RIGHT_TOP, Vec2::new(-18.0, 134.0))
+        .show(ctx, |ui| {
+            ui.set_width(340.0);
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                ui.label("Aranan:");
+                changed |= ui
+                    .add(egui::TextEdit::singleline(&mut app.find_query).desired_width(240.0))
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Yeni:     ");
+                ui.add(egui::TextEdit::singleline(&mut app.replace_query).desired_width(240.0));
+            });
+            ui.horizontal(|ui| {
+                changed |= ui
+                    .checkbox(&mut app.find_opts.match_case, "Büyük/küçük harf")
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut app.find_opts.whole_word, "Tam sözcük")
+                    .changed();
+            });
+            if changed {
+                app.refresh_search();
+            }
+
+            let count = app.search_matches.len();
+            let info = if app.find_query.is_empty() {
+                "Aramak istediğiniz metni yazın.".to_string()
+            } else if count == 0 {
+                "Eşleşme bulunamadı.".to_string()
+            } else {
+                format!("Eşleşme: {} / {}", app.active_match_idx + 1, count)
+            };
+            ui.label(
+                egui::RichText::new(info)
+                    .font(regular_font(11.5))
+                    .color(pal.word_blue_bright),
+            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if fluent_secondary_btn(ui, &pal, "Sonraki").clicked() && count > 0 {
+                    app.active_match_idx = (app.active_match_idx + 1) % count;
+                    let b = app.search_matches[app.active_match_idx].block_index;
+                    app.active_block = b;
+                    app.scroll_to_block = Some(b);
+                }
+                if fluent_secondary_btn(ui, &pal, "Değiştir").clicked() && count > 0 {
+                    let m = app.search_matches[app.active_match_idx];
+                    app.snapshot_before_edit();
+                    let rep = app.replace_query.clone();
+                    app.doc.replace_match(m, &rep);
+                    app.refresh_search();
+                }
+                if fluent_primary_btn(ui, &pal, "Tümünü Değiştir").clicked() && count > 0 {
+                    app.snapshot_before_edit();
+                    let q = app.find_query.clone();
+                    let r = app.replace_query.clone();
+                    let opts = app.find_opts.clone();
+                    let n = app.doc.replace_all(&q, &r, &opts);
+                    app.refresh_search();
+                    app.status_message = format!("{} eşleşme değiştirildi.", n);
+                }
+            });
+        });
+    if !open {
+        app.show_find_replace = false;
+    }
+}
+
+fn draw_word_count_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_word_count {
+        return;
+    }
+    let pal = app.palette();
+    let st = app.stats;
+    let mins = st.reading_time_secs / 60;
+    let secs = st.reading_time_secs % 60;
+    let mut open = true;
+    egui::Window::new("Sözcük Sayımı ve Belge İstatistikleri")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(320.0);
+            egui::Grid::new("wc_grid")
+                .num_columns(2)
+                .spacing([20.0, 8.0])
+                .striped(true)
+                .show(ui, |ui| {
+                    for (k, v) in [
+                        ("Sayfalar (tahmini)", format!("{}", st.estimated_pages)),
+                        ("Sözcükler", format!("{}", st.words)),
+                        ("Karakterler (boşluksuz)", format!("{}", st.chars_no_spaces)),
+                        ("Karakterler (boşluklu)", format!("{}", st.chars_with_spaces)),
+                        ("Paragraflar", format!("{}", st.paragraphs)),
+                        ("Dolu Paragraflar", format!("{}", st.non_empty_paragraphs)),
+                        ("Tahmini Okuma Süresi", format!("{} dk {} sn", mins, secs)),
+                    ] {
+                        ui.label(egui::RichText::new(k).font(regular_font(12.0)));
+                        ui.label(egui::RichText::new(v).font(bold_font(12.5)).color(pal.word_blue_bright));
+                        ui.end_row();
+                    }
+                });
+            ui.add_space(10.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if fluent_primary_btn(ui, &pal, "Kapat").clicked() {
+                    app.show_word_count = false;
+                }
+            });
+        });
+    if !open {
+        app.show_word_count = false;
+    }
+}
+
+fn draw_header_footer_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_header_footer {
+        return;
+    }
+    let pal = app.palette();
+    let mut open = true;
+    egui::Window::new("Üstbilgi ve Altbilgi Düzenle")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(380.0);
+            let mut changed = false;
+            ui.label(egui::RichText::new("Üstbilgi Metni:").font(bold_font(11.5)));
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut app.doc.page_setup.header_text)
+                        .hint_text("Ör: Anvil Office Suite — Kurumsal Rapor")
+                        .desired_width(360.0),
+                )
+                .changed();
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new("Altbilgi Metni:").font(bold_font(11.5)));
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut app.doc.page_setup.footer_text)
+                        .hint_text("Ör: Gizli Belge")
+                        .desired_width(360.0),
+                )
+                .changed();
+            ui.add_space(6.0);
+            changed |= ui
+                .checkbox(
+                    &mut app.doc.page_setup.show_page_numbers,
+                    "Altbilgide sayfa numarası göster",
+                )
+                .changed();
+            changed |= ui
+                .checkbox(
+                    &mut app.doc.page_setup.different_first_page,
+                    "İlk sayfada farklı üstbilgi/altbilgi (.docx uyumlu)",
+                )
+                .changed();
+            if changed {
+                app.mark_modified();
+            }
+            ui.add_space(10.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if fluent_primary_btn(ui, &pal, "Tamam").clicked() {
+                    app.show_header_footer = false;
+                }
+            });
+        });
+    if !open {
+        app.show_header_footer = false;
+    }
+}
+
+fn draw_hyperlink_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_hyperlink {
+        return;
+    }
+    let pal = app.palette();
+    let mut open = true;
+    egui::Window::new("Köprü (Bağlantı) Ekle")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label("Görünen Metin:");
+            ui.add(
+                egui::TextEdit::singleline(&mut app.hyperlink_label)
+                    .hint_text("Ör: AnvilWrite GitHub")
+                    .desired_width(340.0),
+            );
+            ui.add_space(6.0);
+            ui.label("Adres (URL):");
+            ui.add(
+                egui::TextEdit::singleline(&mut app.hyperlink_url)
+                    .hint_text("https://...")
+                    .desired_width(340.0),
+            );
+            ui.add_space(10.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if fluent_primary_btn(ui, &pal, "Ekle").clicked()
+                    && !app.hyperlink_url.trim().is_empty()
+                {
+                    let url = app.hyperlink_url.trim().to_string();
+                    let label = if app.hyperlink_label.trim().is_empty() {
+                        url.clone()
+                    } else {
+                        app.hyperlink_label.trim().to_string()
+                    };
+                    if let Some(Block::Paragraph(_)) = app.doc.blocks.get(app.active_block) {
+                        app.snapshot_before_edit();
+                        let mut st = TextStyle::with_defaults(
+                            app.doc.default_font.clone(),
+                            app.doc.default_font_size,
+                        );
+                        st.underline = true;
+                        st.hyperlink = Some(url);
+                        if let Some(p) = app.doc.blocks[app.active_block].as_paragraph_mut() {
+                            if p.is_empty() {
+                                p.runs = vec![TextRun::new(label, st)];
+                            } else {
+                                p.runs.push(TextRun::new(format!(" {}", label), st));
+                            }
+                        }
+                    }
+                    app.hyperlink_url.clear();
+                    app.hyperlink_label.clear();
+                    app.show_hyperlink = false;
+                }
+                if fluent_secondary_btn(ui, &pal, "İptal").clicked() {
+                    app.show_hyperlink = false;
+                }
+            });
+        });
+    if !open {
+        app.show_hyperlink = false;
+    }
+}
+
+fn draw_settings_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_settings {
+        return;
+    }
+    let pal = app.palette();
+    let mut open = true;
+    egui::Window::new("AnvilWrite Seçenekleri (Ayarlar)")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.horizontal(|ui| {
+                for (cat, label) in [
+                    (SettingsCategory::General, "Genel"),
+                    (SettingsCategory::Display, "Görünüm"),
+                    (SettingsCategory::Save, "Kaydetme"),
+                    (SettingsCategory::About, "Hakkında"),
+                ] {
+                    if fluent_segmented_tab(ui, &pal, label, app.settings_cat == cat).clicked() {
+                        app.settings_cat = cat;
+                    }
+                }
+            });
+            ui.separator();
+            ui.add_space(6.0);
+
+            let mut changed = false;
+            match app.settings_cat {
+                SettingsCategory::General => {
+                    ui.label(egui::RichText::new("Ofis Teması").font(bold_font(12.5)));
+                    ui.add_space(4.0);
+                    for &mode in ThemeMode::ALL {
+                        let sel = app.settings.theme == mode;
+                        let card = egui::Frame::new()
+                            .fill(if sel { pal.btn_active_bg } else { pal.input_bg })
+                            .stroke(Stroke::new(
+                                if sel { 1.5_f32 } else { 1.0_f32 },
+                                if sel {
+                                    pal.word_blue_bright
+                                } else {
+                                    pal.ribbon_border
+                                },
+                            ))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(egui::Margin::symmetric(10, 6));
+                        let resp = card.show(ui, |ui| {
+                            ui.set_width(530.0);
+                            ui.horizontal(|ui| {
+                                let _ = ui.radio(sel, "");
+                                ui.vertical(|ui| {
+                                    ui.label(egui::RichText::new(mode.label_tr()).font(bold_font(12.0)));
+                                    ui.label(
+                                        egui::RichText::new(mode.desc_tr())
+                                            .font(regular_font(10.8))
+                                            .color(pal.text_muted),
+                                    );
+                                });
+                            });
+                        });
+                        if resp.response.interact(egui::Sense::click()).clicked() {
+                            app.settings.theme = mode;
+                            changed = true;
+                        }
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Varsayılan Yazar Adı:");
+                        changed |= ui
+                            .add(
+                                egui::TextEdit::singleline(&mut app.settings.author_name)
+                                    .desired_width(220.0),
+                            )
+                            .changed();
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Yeni Belge Yazı Tipi:");
+                        changed |= ui
+                            .add(
+                                egui::TextEdit::singleline(&mut app.settings.default_font)
+                                    .desired_width(150.0),
+                            )
+                            .changed();
+                        ui.label("Boyut:");
+                        changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut app.settings.default_font_size)
+                                    .range(8.0..=36.0)
+                                    .speed(0.5),
+                            )
+                            .changed();
+                    });
+                }
+                SettingsCategory::Display => {
+                    changed |= ui
+                        .checkbox(&mut app.settings.show_ruler, "Üst cetveli (Ruler) göster")
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.settings.show_navigation_pane,
+                            "Sol Gezinti Bölmesini (Başlıklar) göster",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.settings.show_formatting_marks,
+                            "Paragraf biçimlendirme işaretlerini (¶) göster",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut app.settings.show_status_bar, "Alt durum çubuğunu göster")
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.settings.dark_page_in_dark_mode,
+                            "Koyu temalarda sayfa kağıdını da koyu göster",
+                        )
+                        .changed();
+                }
+                SettingsCategory::Save => {
+                    ui.horizontal(|ui| {
+                        ui.label("Varsayılan Sayfa Boyutu:");
+                        for &sz in PageSize::ALL {
+                            if ui
+                                .selectable_label(
+                                    app.settings.default_page_size == sz,
+                                    format!("{:?}", sz),
+                                )
+                                .clicked()
+                            {
+                                app.settings.default_page_size = sz;
+                                changed = true;
+                            }
+                        }
+                    });
+                    changed |= ui
+                        .checkbox(
+                            &mut app.settings.confirm_unsaved_on_close,
+                            "Kaydedilmemiş değişiklik varsa kapatırken sor",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.settings.auto_check_updates,
+                            "Başlangıçta GitHub Releases güncellemelerini otomatik denetle",
+                        )
+                        .changed();
+                    ui.horizontal(|ui| {
+                        ui.label("Otomatik kurtarma aralığı (dakika):");
+                        changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut app.settings.auto_recover_minutes)
+                                    .range(1..=60),
+                            )
+                            .changed();
+                    });
+                }
+                SettingsCategory::About => {
+                    ui.label(
+                        egui::RichText::new(format!("AnvilWrite v{}", CURRENT_VERSION))
+                            .font(bold_font(15.0))
+                            .color(pal.word_blue_bright),
+                    );
+                    ui.label("Anvil Office Suite — Ultra Hafif Yerel Rust Kelime İşlemci");
+                    ui.add_space(6.0);
+                    ui.label(format!(
+                        "Ayar dosyası: {}",
+                        crate::settings::AppSettings::config_path().display()
+                    ));
+                    ui.label(format!(
+                        "Algılanan sistem fontu: {} aile (tembel yüklemeli)",
+                        app.font_mgr.family_names.len()
+                    ));
+                    ui.label(format!("Anlık Bellek (RAM): {:.1} MB", app.ram_mb));
+                }
+            }
+
+            if changed {
+                app.settings.save();
+            }
+
+            ui.add_space(12.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if fluent_primary_btn(ui, &pal, "Tamam").clicked() {
+                    app.settings.save();
+                    app.show_settings = false;
+                }
+                if fluent_secondary_btn(ui, &pal, "Varsayılanlara Dön").clicked() {
+                    app.settings = crate::settings::AppSettings::default();
+                    app.settings.save();
+                }
+            });
+        });
+    if !open {
+        app.show_settings = false;
+    }
+}
+
+fn draw_update_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.update_dialog_open {
+        return;
+    }
+    let pal = app.palette();
+    let mut open = true;
+    egui::Window::new("AnvilWrite — Güncelleme Kontrolü")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(380.0);
+            if let Some(msg) = &app.update_message {
+                ui.label(egui::RichText::new(msg).font(bold_font(12.5)));
+            }
+            if let Some(rel) = app.update_release.clone() {
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new(&rel.notes).color(pal.text_muted));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if let Some(url) = rel.download_url {
+                        if !app.update_downloading
+                            && fluent_primary_btn(ui, &pal, "İndir ve Güncelle").clicked()
+                        {
+                            app.update_downloading = true;
+                            app.update_message =
+                                Some("Yeni sürüm indiriliyor, lütfen bekleyin...".to_string());
+                            updater::download_and_install_async(
+                                url,
+                                rel.is_setup_installer,
+                                app.update_tx.clone(),
+                                ctx.clone(),
+                            );
+                        }
+                    }
+                    if fluent_secondary_btn(ui, &pal, "Daha Sonra").clicked() {
+                        app.update_dialog_open = false;
+                    }
+                });
+            } else {
+                ui.add_space(10.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if fluent_primary_btn(ui, &pal, "Tamam").clicked() {
+                        app.update_dialog_open = false;
+                    }
+                });
+            }
+        });
+    if !open {
+        app.update_dialog_open = false;
+    }
+}
+
+fn draw_close_confirm_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_close_confirm {
+        return;
+    }
+    let pal = app.palette();
+    egui::Window::new("AnvilWrite — Değişiklikleri Kaydet")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(390.0);
+            ui.label(
+                egui::RichText::new(format!(
+                    "\"{}\" belgesindeki değişiklikleri kaydetmek istiyor musunuz?",
+                    app.doc.title
+                ))
+                .font(bold_font(13.0)),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new("Kaydetmezseniz son yaptığınız düzenlemeler kaybolacaktır.")
+                    .color(pal.text_muted),
+            );
+            ui.add_space(12.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if fluent_secondary_btn(ui, &pal, "İptal").clicked() {
+                    app.show_close_confirm = false;
+                }
+                if fluent_danger_btn(ui, &pal, "Kaydetme").clicked() {
+                    app.allow_close = true;
+                    app.show_close_confirm = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                if fluent_primary_btn(ui, &pal, "Kaydet").clicked() && app.save_current() {
+                    app.allow_close = true;
+                    app.show_close_confirm = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+        });
+    let _ = Color32::TRANSPARENT;
+}

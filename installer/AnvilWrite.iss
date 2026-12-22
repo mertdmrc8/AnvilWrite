@@ -1,0 +1,83 @@
+; AnvilWrite Windows Kurulum Betiği (Inno Setup 6)
+; Varsayılan kurulum yeri: C:\Program Files\AnvilWrite (kullanıcı değiştirebilir)
+
+#ifndef MyAppVersion
+  #define MyAppVersion "1.0.0"
+#endif
+
+#define MyAppName "AnvilWrite"
+#define MyAppPublisher "mertdmrc8"
+#define MyAppURL "https://github.com/mertdmrc8/AnvilWrite"
+#define MyAppExeName "AnvilWrite.exe"
+
+[Setup]
+AppId={{E8F3B421-9D6A-47B2-B104-6F82D7C3E915}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+AppPublisherURL={#MyAppURL}
+AppSupportURL={#MyAppURL}/issues
+AppUpdatesURL={#MyAppURL}/releases
+DefaultDirName={autopf}\{#MyAppName}
+DisableDirPage=no
+UsePreviousAppDir=yes
+DefaultGroupName={#MyAppName}
+AllowNoIcons=yes
+LicenseFile=..\LICENSE
+OutputDir=..\dist
+OutputBaseFilename=AnvilWrite-Setup-v{#MyAppVersion}
+SetupIconFile=anvilwrite.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+PrivilegesRequired=admin
+Compression=lzma2/ultra64
+SolidCompression=yes
+WizardStyle=modern
+CloseApplications=yes
+RestartApplications=yes
+ChangesAssociations=yes
+
+[Languages]
+Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "Masaüstünde kısayol oluştur"; GroupDescription: "Ek simgeler:"
+Name: "contextmenu"; Description: "Sağ tık menüsüne 'AnvilWrite ile Aç' ekle (.docx, .md, .txt)"; GroupDescription: "Windows entegrasyonu:"
+Name: "assoc_docx"; Description: ".docx ve .md dosyalarını varsayılan olarak AnvilWrite ile ilişkilendir"; GroupDescription: "Dosya ilişkilendirmeleri (İsteğe bağlı):"; Flags: unchecked
+
+[Files]
+Source: "..\target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "anvilwrite.ico"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"
+Name: "{group}\AnvilWrite Kaldır"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+
+[Registry]
+Root: HKLM; Subkey: "Software\Classes\SystemFileAssociations\.docx\shell\AnvilWrite"; ValueType: string; ValueData: "AnvilWrite ile Aç"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKLM; Subkey: "Software\Classes\SystemFileAssociations\.docx\shell\AnvilWrite"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"; Tasks: contextmenu
+Root: HKLM; Subkey: "Software\Classes\SystemFileAssociations\.docx\shell\AnvilWrite\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: contextmenu
+
+Root: HKLM; Subkey: "Software\Classes\SystemFileAssociations\.md\shell\AnvilWrite"; ValueType: string; ValueData: "AnvilWrite ile Aç"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKLM; Subkey: "Software\Classes\SystemFileAssociations\.md\shell\AnvilWrite"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"; Tasks: contextmenu
+Root: HKLM; Subkey: "Software\Classes\SystemFileAssociations\.md\shell\AnvilWrite\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: contextmenu
+
+Root: HKLM; Subkey: "Software\Classes\SystemFileAssociations\.txt\shell\AnvilWrite"; ValueType: string; ValueData: "AnvilWrite ile Aç"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKLM; Subkey: "Software\Classes\SystemFileAssociations\.txt\shell\AnvilWrite\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: contextmenu
+
+Root: HKLM; Subkey: "Software\Classes\AnvilWrite.Document"; ValueType: string; ValueData: "AnvilWrite Belgesi"; Tasks: assoc_docx; Flags: uninsdeletekey
+Root: HKLM; Subkey: "Software\Classes\AnvilWrite.Document\DefaultIcon"; ValueType: string; ValueData: "{app}\anvilwrite.ico"; Tasks: assoc_docx
+Root: HKLM; Subkey: "Software\Classes\AnvilWrite.Document\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: assoc_docx
+Root: HKLM; Subkey: "Software\Classes\.docx"; ValueType: string; ValueData: "AnvilWrite.Document"; Tasks: assoc_docx
+Root: HKLM; Subkey: "Software\Classes\.md"; ValueType: string; ValueData: "AnvilWrite.Document"; Tasks: assoc_docx
+
+[Run]
+Filename: "{sys}\ie4uinit.exe"; Parameters: "-show"; Flags: runhidden nowait
+Filename: "{app}\{#MyAppExeName}"; Description: "{#MyAppName} uygulamasını şimdi başlat"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent runasoriginaluser

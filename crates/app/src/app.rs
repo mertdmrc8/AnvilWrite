@@ -1,0 +1,953 @@
+//! AnvilWrite — Ana uygulama durumu, eylem yöneticisi, kısayollar, durum çubuğu ve headless test dikişi.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Instant;
+
+use anvilwrite_core::{
+    Alignment, Block, CaseTransform, Document, DocumentStats, FindReplaceOptions,
+    ListKind, ParagraphStyle, SearchMatch, TextStyle, UndoHistory,
+};
+use anvilwrite_io::{open_document, save_document};
+use egui::{Color32, CornerRadius, Key, Pos2, Rect, Stroke, Vec2};
+
+use crate::editor;
+use crate::fonts::SystemFontManager;
+use crate::modals;
+use crate::ribbon;
+use crate::settings::AppSettings;
+use crate::theme::{apply_word_theme, bold_font, regular_font, ThemeMode, WordPalette};
+use crate::updater::{self, ReleaseInfo, UpdateEvent, CURRENT_VERSION};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RibbonTab {
+    File,
+    Home,
+    Insert,
+    Design,
+    Layout,
+    References,
+    Review,
+    View,
+}
+
+impl RibbonTab {
+    pub const ALL: &'static [RibbonTab] = &[
+        RibbonTab::File,
+        RibbonTab::Home,
+        RibbonTab::Insert,
+        RibbonTab::Design,
+        RibbonTab::Layout,
+        RibbonTab::References,
+        RibbonTab::Review,
+        RibbonTab::View,
+    ];
+
+    pub fn label_tr(self) -> &'static str {
+        match self {
+            Self::File => "Dosya",
+            Self::Home => "Giriş",
+            Self::Insert => "Ekle",
+            Self::Design => "Tasarım",
+            Self::Layout => "Düzen",
+            Self::References => "Başvurular",
+            Self::Review => "Gözden Geçir",
+            Self::View => "Görünüm",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsCategory {
+    General,
+    Display,
+    Save,
+    About,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivePopup {
+    None,
+    FontPicker,
+    FontSizePicker,
+    TextColorPicker,
+    HighlightPicker,
+    ShadingPicker,
+    LineSpacingPicker,
+    CasePicker,
+    MarginsPicker,
+    PageSizePicker,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LayoutTelemetry {
+    pub top_bar_left_end_x: f32,
+    pub top_bar_right_start_x: f32,
+    pub status_left_end_x: f32,
+    pub status_right_start_x: f32,
+    pub context_menu_rect: Option<Rect>,
+    pub mini_toolbar_rect: Option<Rect>,
+    pub last_cursor_icon: Option<egui::CursorIcon>,
+}
+
+pub struct AnvilWriteApp {
+    pub doc: Document,
+    pub file_path: Option<PathBuf>,
+    pub history: UndoHistory,
+    pub is_dirty: bool,
+    pub stats: DocumentStats,
+    pub stats_dirty: bool,
+
+    pub active_block: usize,
+    pub scroll_to_block: Option<usize>,
+    pub focus_block: Option<usize>,
+    pub format_painter: Option<TextStyle>,
+
+    pub active_tab: RibbonTab,
+    pub active_popup: ActivePopup,
+    pub popup_anchor: Pos2,
+    pub font_search: String,
+
+    pub zoom: f32,
+    pub settings: AppSettings,
+    pub applied_theme: ThemeMode,
+    pub font_mgr: SystemFontManager,
+
+    // Modallar & bağlam menüsü
+    pub show_find_replace: bool,
+    pub find_query: String,
+    pub replace_query: String,
+    pub find_opts: FindReplaceOptions,
+    pub search_matches: Vec<SearchMatch>,
+    pub active_match_idx: usize,
+
+    pub show_word_count: bool,
+    pub show_header_footer: bool,
+    pub show_hyperlink: bool,
+    pub hyperlink_url: String,
+    pub hyperlink_label: String,
+
+    pub show_settings: bool,
+    pub settings_cat: SettingsCategory,
+    pub show_close_confirm: bool,
+    pub allow_close: bool,
+
+    pub context_menu_pos: Option<Pos2>,
+    pub context_menu_block: usize,
+
+    // Güncelleme durumu
+    pub update_tx: Sender<UpdateEvent>,
+    pub update_rx: Receiver<UpdateEvent>,
+    pub update_checking: bool,
+    pub update_downloading: bool,
+    pub update_release: Option<ReleaseInfo>,
+    pub update_dialog_open: bool,
+    pub update_message: Option<String>,
+
+    // Canlı durum & RAM
+    pub status_message: String,
+    pub ram_mb: f64,
+    pub last_ram_poll: Instant,
+
+    // Otomatik test / telemetri dikişi
+    pub telemetry: LayoutTelemetry,
+}
+
+impl AnvilWriteApp {
+    pub fn new(ctx: &egui::Context, startup_file: Option<PathBuf>) -> Self {
+        updater::cleanup_old_binary();
+        let settings = AppSettings::load();
+        let font_mgr = SystemFontManager::discover_and_init(ctx);
+        apply_word_theme(ctx, settings.theme);
+
+        let (update_tx, update_rx) = mpsc::channel();
+        let mut doc = Document::new_blank(
+            "Belge1",
+            settings.default_font.clone(),
+            settings.default_font_size,
+        );
+        doc.author = settings.author_name.clone();
+        doc.page_setup.size = settings.default_page_size;
+
+        let stats = doc.compute_stats();
+        let mut app = Self {
+            doc,
+            file_path: None,
+            history: UndoHistory::default(),
+            is_dirty: false,
+            stats,
+            stats_dirty: false,
+            active_block: 0,
+            scroll_to_block: None,
+            focus_block: Some(0),
+            format_painter: None,
+            active_tab: RibbonTab::Home,
+            active_popup: ActivePopup::None,
+            popup_anchor: Pos2::ZERO,
+            font_search: String::new(),
+            zoom: 1.0,
+            applied_theme: settings.theme,
+            settings,
+            font_mgr,
+            show_find_replace: false,
+            find_query: String::new(),
+            replace_query: String::new(),
+            find_opts: FindReplaceOptions::default(),
+            search_matches: Vec::new(),
+            active_match_idx: 0,
+            show_word_count: false,
+            show_header_footer: false,
+            show_hyperlink: false,
+            hyperlink_url: String::new(),
+            hyperlink_label: String::new(),
+            show_settings: false,
+            settings_cat: SettingsCategory::General,
+            show_close_confirm: false,
+            allow_close: false,
+            context_menu_pos: None,
+            context_menu_block: 0,
+            update_tx,
+            update_rx,
+            update_checking: false,
+            update_downloading: false,
+            update_release: None,
+            update_dialog_open: false,
+            update_message: None,
+            status_message: "Hazır — Yazmaya başlayın veya Ctrl+O ile .docx / .md / .txt açın."
+                .to_string(),
+            ram_mb: read_rss_mb(),
+            last_ram_poll: Instant::now(),
+            telemetry: LayoutTelemetry::default(),
+        };
+
+        if let Some(path) = startup_file {
+            app.open_path(path);
+        }
+        if app.settings.auto_check_updates && !cfg!(test) {
+            app.trigger_update_check(ctx, false);
+        }
+        app
+    }
+
+    pub fn palette(&self) -> WordPalette {
+        WordPalette::for_mode(self.settings.theme)
+    }
+
+    /// Belgede gerçekten kaydedilmemiş kullanıcı değişikliği var mı? (Boş belgede `false`!)
+    pub fn has_unsaved_changes(&self) -> bool {
+        if !self.is_dirty {
+            return false;
+        }
+        if self.file_path.is_none()
+            && self.doc.blocks.len() == 1
+            && self
+                .doc
+                .blocks
+                .first()
+                .and_then(|b| b.as_paragraph())
+                .map(|p| p.is_empty())
+                .unwrap_or(false)
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Mutasyon öncesi Geri Al görüntüsü alır ve belgeyi kirli işaretler.
+    pub fn snapshot_before_edit(&mut self) {
+        self.history.push(self.doc.clone());
+        self.is_dirty = true;
+        self.stats_dirty = true;
+    }
+
+    pub fn mark_modified(&mut self) {
+        self.is_dirty = true;
+        self.stats_dirty = true;
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(prev) = self.history.undo(&self.doc) {
+            self.doc = prev;
+            self.active_block = self
+                .active_block
+                .min(self.doc.blocks.len().saturating_sub(1));
+            self.stats_dirty = true;
+            self.is_dirty = true;
+            self.status_message = "Son işlem geri alındı (Ctrl+Z).".to_string();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(next) = self.history.redo(&self.doc) {
+            self.doc = next;
+            self.active_block = self
+                .active_block
+                .min(self.doc.blocks.len().saturating_sub(1));
+            self.stats_dirty = true;
+            self.is_dirty = true;
+            self.status_message = "İşlem yinelendi (Ctrl+Y).".to_string();
+        }
+    }
+
+    pub fn active_paragraph_style(&self) -> TextStyle {
+        self.doc
+            .blocks
+            .get(self.active_block)
+            .and_then(|b| b.as_paragraph())
+            .map(|p| p.primary_style())
+            .unwrap_or_else(|| {
+                TextStyle::with_defaults(
+                    self.settings.default_font.clone(),
+                    self.settings.default_font_size,
+                )
+            })
+    }
+
+    pub fn mutate_active_paragraph_style(&mut self, mut f: impl FnMut(&mut TextStyle)) {
+        if self.active_block >= self.doc.blocks.len() {
+            return;
+        }
+        if !matches!(self.doc.blocks[self.active_block], Block::Paragraph(_)) {
+            return;
+        }
+        self.snapshot_before_edit();
+        if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {
+            p.apply_style_all(&mut f);
+        }
+    }
+
+    pub fn set_active_alignment(&mut self, align: Alignment) {
+        if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
+            self.snapshot_before_edit();
+            if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {
+                p.alignment = align;
+            }
+        }
+    }
+
+    pub fn toggle_active_list(&mut self, kind: ListKind) {
+        if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
+            self.snapshot_before_edit();
+            if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {
+                p.list_kind = if p.list_kind == kind {
+                    ListKind::None
+                } else {
+                    kind
+                };
+            }
+        }
+    }
+
+    pub fn apply_paragraph_named_style(&mut self, p_style: ParagraphStyle) {
+        if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
+            self.snapshot_before_edit();
+            let def_font = self.doc.default_font.clone();
+            if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {
+                p.apply_paragraph_style(p_style, &def_font);
+            }
+            self.status_message = format!("Stil uygulandı: {}", p_style.label_tr());
+        }
+    }
+
+    pub fn transform_active_case(&mut self, mode: CaseTransform) {
+        if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
+            self.snapshot_before_edit();
+            if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {
+                p.transform_case(mode);
+            }
+        }
+    }
+
+    pub fn new_document(&mut self) {
+        let mut doc = Document::new_blank(
+            "Belge1",
+            self.settings.default_font.clone(),
+            self.settings.default_font_size,
+        );
+        doc.author = self.settings.author_name.clone();
+        doc.page_setup.size = self.settings.default_page_size;
+        self.doc = doc;
+        self.file_path = None;
+        self.history.clear();
+        self.is_dirty = false;
+        self.active_block = 0;
+        self.focus_block = Some(0);
+        self.stats_dirty = true;
+        self.search_matches.clear();
+        self.status_message = "Yeni boş belge oluşturuldu.".to_string();
+    }
+
+    pub fn open_dialog(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Belge Aç")
+            .add_filter(
+                "Desteklenen Belgeler",
+                &["docx", "md", "markdown", "txt"],
+            )
+            .add_filter("Word Belgesi (*.docx)", &["docx"])
+            .add_filter("Markdown (*.md)", &["md", "markdown"])
+            .add_filter("Düz Metin (*.txt)", &["txt"])
+            .pick_file()
+        {
+            self.open_path(path);
+        }
+    }
+
+    pub fn open_path(&mut self, path: PathBuf) {
+        let t0 = Instant::now();
+        match open_document(&path) {
+            Ok(doc) => {
+                self.doc = doc;
+                self.file_path = Some(path.clone());
+                self.history.clear();
+                self.is_dirty = false;
+                self.active_block = 0;
+                self.scroll_to_block = Some(0);
+                self.focus_block = Some(0);
+                self.stats_dirty = true;
+                self.search_matches.clear();
+                self.settings.push_recent_file(&path.display().to_string());
+                self.settings.save();
+                self.status_message = format!(
+                    "Açıldı ({} ms): {}",
+                    t0.elapsed().as_millis(),
+                    path.file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Belge")
+                );
+            }
+            Err(e) => {
+                self.status_message = format!("Dosya açılamadı: {}", e);
+            }
+        }
+    }
+
+    pub fn save_current(&mut self) -> bool {
+        if let Some(path) = self.file_path.clone() {
+            self.save_to_path(path)
+        } else {
+            self.save_as_dialog()
+        }
+    }
+
+    pub fn save_as_dialog(&mut self) -> bool {
+        let suggested = format!("{}.docx", self.doc.title.replace(' ', "_"));
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Belgeyi Kaydet")
+            .set_file_name(&suggested)
+            .add_filter("Word Belgesi (*.docx)", &["docx"])
+            .add_filter("Markdown (*.md)", &["md"])
+            .add_filter("Düz Metin (*.txt)", &["txt"])
+            .add_filter("Yazdırılabilir HTML (*.html)", &["html"])
+            .save_file()
+        {
+            return self.save_to_path(path);
+        }
+        false
+    }
+
+    pub fn save_to_path(&mut self, path: PathBuf) -> bool {
+        let t0 = Instant::now();
+        match save_document(&self.doc, &path) {
+            Ok(()) => {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    if self.doc.title == "Belge1" {
+                        self.doc.title = stem.to_string();
+                    }
+                }
+                self.file_path = Some(path.clone());
+                self.is_dirty = false;
+                self.settings.push_recent_file(&path.display().to_string());
+                self.settings.save();
+                self.status_message = format!(
+                    "Kaydedildi ({} ms): {}",
+                    t0.elapsed().as_millis(),
+                    path.file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Belge")
+                );
+                true
+            }
+            Err(e) => {
+                self.status_message = format!("Kaydetme hatası: {}", e);
+                false
+            }
+        }
+    }
+
+    pub fn export_printable_html(&mut self) {
+        let suggested = format!("{}.html", self.doc.title.replace(' ', "_"));
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Yazdır / PDF için HTML Dışa Aktar")
+            .set_file_name(&suggested)
+            .add_filter("HTML Belgesi (*.html)", &["html"])
+            .save_file()
+        {
+            match anvilwrite_io::text_formats::write_printable_html(&self.doc, &path) {
+                Ok(()) => {
+                    self.status_message = format!(
+                        "Yazdırılabilir HTML oluşturuldu: {} (Tarayıcıda Ctrl+P ile PDF kaydedebilirsiniz)",
+                        path.display()
+                    );
+                }
+                Err(e) => {
+                    self.status_message = format!("HTML dışa aktarma hatası: {}", e);
+                }
+            }
+        }
+    }
+
+    pub fn copy_active_paragraph(&mut self) {
+        if let Some(p) = self
+            .doc
+            .blocks
+            .get(self.active_block)
+            .and_then(|b| b.as_paragraph())
+        {
+            if let Ok(mut cb) = arboard::Clipboard::new() {
+                let _ = cb.set_text(p.plain_text());
+                self.status_message = "Paragraf panoya kopyalandı.".to_string();
+            }
+        }
+    }
+
+    pub fn cut_active_paragraph(&mut self) {
+        self.copy_active_paragraph();
+        if self.active_block < self.doc.blocks.len() {
+            self.snapshot_before_edit();
+            self.active_block = self.doc.remove_block(self.active_block);
+            self.status_message = "Paragraf kesildi.".to_string();
+        }
+    }
+
+    pub fn paste_from_clipboard(&mut self) {
+        let Ok(mut cb) = arboard::Clipboard::new() else {
+            return;
+        };
+        let Ok(text) = cb.get_text() else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        self.snapshot_before_edit();
+        let norm = text.replace("\r\n", "\n");
+        let parts: Vec<&str> = norm.split('\n').collect();
+        if let Some(first) = parts.first() {
+            if let Some(p) = self
+                .doc
+                .blocks
+                .get_mut(self.active_block)
+                .and_then(|b| b.as_paragraph_mut())
+            {
+                let mut cur = p.plain_text();
+                cur.push_str(first);
+                p.set_plain_text_preserving_style(cur);
+            }
+        }
+        let mut cursor = self.active_block;
+        for line in parts.iter().skip(1) {
+            cursor = self.doc.insert_paragraph_after(cursor, false);
+            if let Some(p) = self.doc.blocks[cursor].as_paragraph_mut() {
+                p.set_plain_text_preserving_style((*line).to_string());
+            }
+        }
+        self.active_block = cursor;
+        self.status_message = "Pano içeriği yapıştırıldı.".to_string();
+    }
+
+    pub fn insert_current_date_time(&mut self) {
+        // Harici chrono crate'i eklemeden Windows/std yerel tarih biçimi
+        let now_str = current_date_tr();
+        if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
+            self.snapshot_before_edit();
+            if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {
+                let mut t = p.plain_text();
+                if !t.is_empty() && !t.ends_with(' ') {
+                    t.push(' ');
+                }
+                t.push_str(&now_str);
+                p.set_plain_text_preserving_style(t);
+            }
+            self.status_message = format!("Tarih eklendi: {}", now_str);
+        }
+    }
+
+    pub fn refresh_search(&mut self) {
+        self.search_matches = self.doc.find_all(&self.find_query, &self.find_opts);
+        if self.active_match_idx >= self.search_matches.len() {
+            self.active_match_idx = 0;
+        }
+    }
+
+    pub fn trigger_update_check(&mut self, ctx: &egui::Context, open_dialog: bool) {
+        if self.update_checking {
+            return;
+        }
+        self.update_checking = true;
+        if open_dialog {
+            self.update_dialog_open = true;
+            self.update_message = Some("GitHub Releases kontrol ediliyor...".to_string());
+        }
+        updater::check_for_updates_async(self.update_tx.clone(), ctx.clone());
+    }
+
+    fn poll_update_events(&mut self, ctx: &egui::Context) {
+        while let Ok(ev) = self.update_rx.try_recv() {
+            match ev {
+                UpdateEvent::UpToDate => {
+                    self.update_checking = false;
+                    self.update_message = Some(format!(
+                        "AnvilWrite v{} zaten en güncel sürüm.",
+                        CURRENT_VERSION
+                    ));
+                }
+                UpdateEvent::Available(info) => {
+                    self.update_checking = false;
+                    self.update_message = Some(format!(
+                        "Yeni sürüm bulundu: v{} (mevcut: v{})",
+                        info.version, CURRENT_VERSION
+                    ));
+                    self.update_release = Some(info);
+                    self.update_dialog_open = true;
+                }
+                UpdateEvent::Error(e) => {
+                    self.update_checking = false;
+                    self.update_message = Some(e);
+                }
+                UpdateEvent::InstallerLaunched => {
+                    self.update_downloading = false;
+                    self.allow_close = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                UpdateEvent::DownloadFinished(exe) => {
+                    self.update_downloading = false;
+                    let _ = std::process::Command::new(exe).spawn();
+                    self.allow_close = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                UpdateEvent::DownloadError(e) => {
+                    self.update_downloading = false;
+                    self.update_message = Some(e);
+                }
+            }
+        }
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        let ctrl = ctx.input(|i| i.modifiers.ctrl && !i.modifiers.alt);
+        let shift = ctx.input(|i| i.modifiers.shift);
+        if !ctrl {
+            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                self.active_popup = ActivePopup::None;
+                self.context_menu_pos = None;
+                self.format_painter = None;
+            }
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::S)) {
+            if shift {
+                self.save_as_dialog();
+            } else {
+                self.save_current();
+            }
+        } else if ctx.input(|i| i.key_pressed(Key::O)) {
+            self.open_dialog();
+        } else if ctx.input(|i| i.key_pressed(Key::N)) {
+            self.new_document();
+        } else if ctx.input(|i| i.key_pressed(Key::Z)) {
+            self.undo();
+        } else if ctx.input(|i| i.key_pressed(Key::Y)) {
+            self.redo();
+        } else if ctx.input(|i| i.key_pressed(Key::B)) {
+            let cur = self.active_paragraph_style().bold;
+            self.mutate_active_paragraph_style(|st| st.bold = !cur);
+        } else if ctx.input(|i| i.key_pressed(Key::I)) {
+            let cur = self.active_paragraph_style().italic;
+            self.mutate_active_paragraph_style(|st| st.italic = !cur);
+        } else if ctx.input(|i| i.key_pressed(Key::U)) {
+            let cur = self.active_paragraph_style().underline;
+            self.mutate_active_paragraph_style(|st| st.underline = !cur);
+        } else if ctx.input(|i| i.key_pressed(Key::F) || i.key_pressed(Key::H)) {
+            self.show_find_replace = true;
+            self.refresh_search();
+        } else if ctx.input(|i| i.key_pressed(Key::K)) {
+            self.show_hyperlink = true;
+        } else if ctx.input(|i| i.key_pressed(Key::Comma)) {
+            self.show_settings = true;
+        } else if ctx.input(|i| i.key_pressed(Key::L)) {
+            self.set_active_alignment(Alignment::Left);
+        } else if ctx.input(|i| i.key_pressed(Key::E)) {
+            self.set_active_alignment(Alignment::Center);
+        } else if ctx.input(|i| i.key_pressed(Key::R)) {
+            self.set_active_alignment(Alignment::Right);
+        } else if ctx.input(|i| i.key_pressed(Key::J)) {
+            self.set_active_alignment(Alignment::Justify);
+        }
+    }
+
+    /// Tek bir UI karesini çizer — hem canlı pencere hem headless otomatik testler aynı dikişi kullanır!
+    pub fn render_frame(&mut self, ctx: &egui::Context) {
+        if self.applied_theme != self.settings.theme {
+            apply_word_theme(ctx, self.settings.theme);
+            self.applied_theme = self.settings.theme;
+        }
+
+        if self.last_ram_poll.elapsed().as_secs_f32() >= 1.5 {
+            self.ram_mb = read_rss_mb();
+            self.last_ram_poll = Instant::now();
+        }
+
+        if self.stats_dirty {
+            self.stats = self.doc.compute_stats();
+            self.stats_dirty = false;
+        }
+
+        self.poll_update_events(ctx);
+        self.handle_shortcuts(ctx);
+
+        // Sürükle-bırak ile dosya açma
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        if let Some(path) = dropped.into_iter().find_map(|f| f.path) {
+            self.open_path(path);
+        }
+
+        // Kapanış onayı (yalnızca gerçekten kaydedilmemiş değişiklik varsa!)
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.allow_close
+            && self.settings.confirm_unsaved_on_close
+            && self.has_unsaved_changes()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.show_close_confirm = true;
+        }
+
+        // Pencere başlığını güncelle
+        let doc_label = self
+            .file_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or(&self.doc.title);
+        let dirty_mark = if self.has_unsaved_changes() { " *" } else { "" };
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
+            "{}{} — AnvilWrite v{}",
+            doc_label, dirty_mark, CURRENT_VERSION
+        )));
+
+        // 1. Üst Sekme Çubuğu + MS Word 365 Ribbon
+        ribbon::draw_top_and_ribbon(self, ctx);
+
+        // 2. Durum Çubuğu
+        if self.settings.show_status_bar {
+            self.draw_status_bar(ctx);
+        }
+
+        // 3. Sol Gezinti Bölmesi (Başlıklar)
+        if self.settings.show_navigation_pane {
+            editor::draw_navigation_pane(self, ctx);
+        }
+
+        // 4. Ana Sayfalanmış Belge Tuvali + Cetvel + Sağ Tık Menüsü + Mini Araç Çubuğu
+        editor::draw_document_workspace(self, ctx);
+
+        // 5. Açılır Seçiciler & Modallar
+        ribbon::draw_active_popup(self, ctx);
+        modals::draw_all_modals(self, ctx);
+
+        self.font_mgr.flush_if_dirty(ctx);
+        self.telemetry.last_cursor_icon = Some(ctx.output(|o| o.cursor_icon));
+    }
+
+    fn draw_status_bar(&mut self, ctx: &egui::Context) {
+        let pal = self.palette();
+        egui::TopBottomPanel::bottom("anvilwrite_status_bar")
+            .exact_height(26.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(pal.status_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+                    .inner_margin(egui::Margin::symmetric(10, 3)),
+            )
+            .show(ctx, |ui| {
+                let full_rect = ui.max_rect();
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+
+                    let est_cur_page = ((self.active_block + 1) * self.stats.estimated_pages)
+                        .div_ceil(self.doc.blocks.len().max(1))
+                        .clamp(1, self.stats.estimated_pages);
+
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Sayfa {} / {}",
+                            est_cur_page, self.stats.estimated_pages
+                        ))
+                        .font(regular_font(11.0))
+                        .color(pal.text_primary),
+                    );
+
+                    let wc_resp = ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("{} sözcük", self.stats.words))
+                                .font(regular_font(11.0))
+                                .color(pal.text_primary),
+                        )
+                        .sense(egui::Sense::click()),
+                    );
+                    if wc_resp.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if wc_resp.clicked() {
+                        self.show_word_count = true;
+                    }
+
+                    if full_rect.width() > 980.0 {
+                        ui.label(
+                            egui::RichText::new(format!("{} karakter", self.stats.chars_with_spaces))
+                                .font(regular_font(11.0))
+                                .color(pal.text_muted),
+                        );
+                    }
+                    if full_rect.width() > 1140.0 && !self.status_message.is_empty() {
+                        let msg = if self.status_message.chars().count() > 54 {
+                            format!(
+                                "{}…",
+                                self.status_message.chars().take(53).collect::<String>()
+                            )
+                        } else {
+                            self.status_message.clone()
+                        };
+                        ui.label(
+                            egui::RichText::new(format!("|  {}", msg))
+                                .font(regular_font(11.0))
+                                .color(pal.text_muted),
+                        );
+                    }
+
+                    let left_end_x = ui.cursor().min.x;
+                    self.telemetry.status_left_end_x = left_end_x;
+
+                    // Sağ taraf: yalnızca kalan boşluğa sığan öğeleri çiz (sıfır çakışma!)
+                    let avail_right = (full_rect.max.x - left_end_x - 10.0).max(0.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let mut used = 0.0f32;
+
+                        // Sürüm etiketi
+                        if avail_right > 60.0 {
+                            ui.label(
+                                egui::RichText::new(format!("v{}", CURRENT_VERSION))
+                                    .font(regular_font(10.5))
+                                    .color(pal.text_muted),
+                            );
+                            used += 50.0;
+                        }
+
+                        // Yakınlaştırma kontrolü (- 100% +)
+                        if avail_right - used > 110.0 {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("+").font(bold_font(11.0)),
+                                    )
+                                    .min_size(Vec2::new(20.0, 18.0)),
+                                )
+                                .clicked()
+                            {
+                                self.zoom = (self.zoom + 0.1).min(2.5);
+                            }
+                            ui.label(
+                                egui::RichText::new(format!("{}%", (self.zoom * 100.0).round() as i32))
+                                    .font(bold_font(11.0))
+                                    .color(pal.text_primary),
+                            );
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("-").font(bold_font(11.0)),
+                                    )
+                                    .min_size(Vec2::new(20.0, 18.0)),
+                                )
+                                .clicked()
+                            {
+                                self.zoom = (self.zoom - 0.1).max(0.5);
+                            }
+                            used += 100.0;
+                        }
+
+                        // RAM göstergesi
+                        if avail_right - used > 105.0 {
+                            let badge = egui::Frame::new()
+                                .fill(if pal.dark {
+                                    Color32::from_rgb(26, 46, 78)
+                                } else {
+                                    Color32::from_rgb(225, 237, 252)
+                                })
+                                .corner_radius(CornerRadius::same(4))
+                                .inner_margin(egui::Margin::symmetric(6, 1));
+                            badge.show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new(format!("RAM: {:.0} MB", self.ram_mb))
+                                        .font(bold_font(10.5))
+                                        .color(pal.word_blue_bright),
+                                );
+                            });
+                            used += 95.0;
+                        }
+
+                        // Türkçe dil etiketi
+                        if avail_right - used > 100.0 {
+                            ui.label(
+                                egui::RichText::new("Türkçe (TR)")
+                                    .font(regular_font(10.5))
+                                    .color(pal.text_muted),
+                            );
+                            used += 75.0;
+                        }
+
+                        self.telemetry.status_right_start_x = (full_rect.max.x - used).max(left_end_x);
+                    });
+                });
+            });
+    }
+}
+
+impl eframe::App for AnvilWriteApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.render_frame(ctx);
+    }
+}
+
+fn read_rss_mb() -> f64 {
+    memory_stats::memory_stats()
+        .map(|m| m.physical_mem as f64 / (1024.0 * 1024.0))
+        .unwrap_or(0.0)
+}
+
+fn current_date_tr() -> String {
+    // Basit dış bağımlılıksız UTC+3 (Türkiye) tarih damgası
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() + 3 * 3600)
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let (y, m, d) = civil_from_days(days);
+    let hh = (secs % 86_400) / 3600;
+    let mm = (secs % 3600) / 60;
+    format!("{:02}.{:02}.{:04} {:02}:{:02}", d, m, y, hh, mm)
+}
+
+/// Howard Hinnant algoritması — Unix gün sayısından `(yıl, ay, gün)` döndürür.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (y + if m <= 2 { 1 } else { 0 }, m as u32, d as u32)
+}

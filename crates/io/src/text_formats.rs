@@ -1,0 +1,381 @@
+//! `.txt`, `.md` (Markdown) ve yazdırmaya/PDF'e hazır `.html` okuyucu/yazıcıları.
+
+use std::fs;
+use std::path::Path;
+
+use anvilwrite_core::{
+    Alignment, Block, Document, ListKind, Orientation, Paragraph, ParagraphStyle, TextRun,
+    TextStyle,
+};
+use encoding_rs::{UTF_16BE, UTF_16LE, WINDOWS_1254};
+
+use crate::docx_writer::push_xml_escaped;
+use crate::IoError;
+
+/// Ham baytları UTF-8, UTF-16 veya Windows-1254 (Türkçe) olarak güvenle çözer.
+fn decode_bytes_smart(raw: &[u8]) -> String {
+    if raw.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(&raw[3..]).into_owned();
+    }
+    if raw.starts_with(&[0xFF, 0xFE]) {
+        return UTF_16LE.decode(&raw[2..]).0.into_owned();
+    }
+    if raw.starts_with(&[0xFE, 0xFF]) {
+        return UTF_16BE.decode(&raw[2..]).0.into_owned();
+    }
+    if let Ok(s) = std::str::from_utf8(raw) {
+        return s.to_string();
+    }
+    WINDOWS_1254.decode(raw).0.into_owned()
+}
+
+pub fn read_txt(path: &Path) -> Result<Document, IoError> {
+    let raw = fs::read(path)?;
+    let text = decode_bytes_smart(&raw);
+    let title = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Belge")
+        .to_string();
+
+    let mut doc = Document::new_blank(&title, "Calibri", 11.0);
+    doc.blocks.clear();
+    for line in text.replace("\r\n", "\n").split('\n') {
+        doc.push_paragraph(line, ParagraphStyle::Normal);
+    }
+    doc.ensure_non_empty();
+    Ok(doc)
+}
+
+pub fn write_txt(doc: &Document, path: &Path) -> Result<(), IoError> {
+    fs::write(path, doc.to_plain_text())?;
+    Ok(())
+}
+
+pub fn read_markdown(path: &Path) -> Result<Document, IoError> {
+    let raw = fs::read(path)?;
+    let text = decode_bytes_smart(&raw).replace("\r\n", "\n");
+    let title = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Belge")
+        .to_string();
+
+    let mut doc = Document::new_blank(&title, "Calibri", 11.0);
+    doc.blocks.clear();
+
+    let mut in_code_fence = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_code_fence = !in_code_fence;
+            continue;
+        }
+        if in_code_fence {
+            doc.push_paragraph(line, ParagraphStyle::Code);
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+            doc.blocks.push(Block::HorizontalRule);
+            continue;
+        }
+
+        let (p_style, list_kind, content) = if let Some(rest) = trimmed.strip_prefix("#### ") {
+            (ParagraphStyle::Heading4, ListKind::None, rest)
+        } else if let Some(rest) = trimmed.strip_prefix("### ") {
+            (ParagraphStyle::Heading3, ListKind::None, rest)
+        } else if let Some(rest) = trimmed.strip_prefix("## ") {
+            (ParagraphStyle::Heading2, ListKind::None, rest)
+        } else if let Some(rest) = trimmed.strip_prefix("# ") {
+            (ParagraphStyle::Heading1, ListKind::None, rest)
+        } else if let Some(rest) = trimmed.strip_prefix("> ") {
+            (ParagraphStyle::Quote, ListKind::None, rest)
+        } else if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+        {
+            (ParagraphStyle::Normal, ListKind::Bullet, rest)
+        } else if let Some(rest) = strip_md_numbered(trimmed) {
+            (ParagraphStyle::Normal, ListKind::Numbered, rest)
+        } else {
+            (ParagraphStyle::Normal, ListKind::None, line)
+        };
+
+        let id = doc.alloc_id();
+        let mut p = Paragraph::new(id);
+        p.list_kind = list_kind;
+        if p_style != ParagraphStyle::Normal {
+            p.apply_paragraph_style(p_style, &doc.default_font);
+        }
+        let base_style = p.primary_style();
+        p.runs = parse_md_inline(content, &base_style);
+        p.merge_adjacent_runs();
+        doc.blocks.push(Block::Paragraph(p));
+    }
+
+    doc.ensure_non_empty();
+    Ok(doc)
+}
+
+fn strip_md_numbered(s: &str) -> Option<&str> {
+    let dot = s.find(". ")?;
+    if dot > 0 && dot <= 4 && s[..dot].chars().all(|c| c.is_ascii_digit()) {
+        Some(&s[dot + 2..])
+    } else {
+        None
+    }
+}
+
+fn parse_md_inline(input: &str, base: &TextStyle) -> Vec<TextRun> {
+    let mut runs = Vec::new();
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0usize;
+    let mut bold = base.bold;
+    let mut italic = base.italic;
+    let mut strike = base.strikethrough;
+    let mut buf = String::new();
+
+    let flush = |buf: &mut String, runs: &mut Vec<TextRun>, b: bool, it: bool, st: bool| {
+        if !buf.is_empty() {
+            let mut style = base.clone();
+            style.bold = b;
+            style.italic = it;
+            style.strikethrough = st;
+            runs.push(TextRun::new(std::mem::take(buf), style));
+        }
+    };
+
+    while i < chars.len() {
+        if i + 1 < chars.len() && chars[i] == '*' && chars[i + 1] == '*' {
+            flush(&mut buf, &mut runs, bold, italic, strike);
+            bold = !bold;
+            i += 2;
+        } else if i + 1 < chars.len() && chars[i] == '~' && chars[i + 1] == '~' {
+            flush(&mut buf, &mut runs, bold, italic, strike);
+            strike = !strike;
+            i += 2;
+        } else if chars[i] == '*' {
+            flush(&mut buf, &mut runs, bold, italic, strike);
+            italic = !italic;
+            i += 1;
+        } else {
+            buf.push(chars[i]);
+            i += 1;
+        }
+    }
+    flush(&mut buf, &mut runs, bold, italic, strike);
+    if runs.is_empty() {
+        runs.push(TextRun::new("", base.clone()));
+    }
+    runs
+}
+
+pub fn write_markdown(doc: &Document, path: &Path) -> Result<(), IoError> {
+    let mut out = String::new();
+    for (idx, block) in doc.blocks.iter().enumerate() {
+        match block {
+            Block::PageBreak => out.push_str("\n---\n\n"),
+            Block::HorizontalRule => out.push_str("\n---\n\n"),
+            Block::Paragraph(p) => {
+                let prefix = match p.style {
+                    ParagraphStyle::Title | ParagraphStyle::Heading1 => "# ".to_string(),
+                    ParagraphStyle::Heading2 => "## ".to_string(),
+                    ParagraphStyle::Heading3 => "### ".to_string(),
+                    ParagraphStyle::Heading4 => "#### ".to_string(),
+                    ParagraphStyle::Quote => "> ".to_string(),
+                    _ => match p.list_kind {
+                        ListKind::Bullet => format!("{}- ", "  ".repeat(p.list_level as usize)),
+                        ListKind::Numbered => {
+                            format!(
+                                "{}{}. ",
+                                "  ".repeat(p.list_level as usize),
+                                doc.numbered_list_index(idx)
+                            )
+                        }
+                        ListKind::None => String::new(),
+                    },
+                };
+                if p.style == ParagraphStyle::Code {
+                    out.push_str("```\n");
+                    out.push_str(&p.plain_text());
+                    out.push_str("\n```\n\n");
+                } else {
+                    out.push_str(&prefix);
+                    for run in &p.runs {
+                        if run.text.is_empty() {
+                            continue;
+                        }
+                        let mut seg = run.text.clone();
+                        if run.style.bold && !p.style.default_bold() {
+                            seg = format!("**{}**", seg);
+                        }
+                        if run.style.italic && !p.style.default_italic() {
+                            seg = format!("*{}*", seg);
+                        }
+                        if run.style.strikethrough {
+                            seg = format!("~~{}~~", seg);
+                        }
+                        if let Some(url) = &run.style.hyperlink {
+                            seg = format!("[{}]({})", seg, url);
+                        }
+                        out.push_str(&seg);
+                    }
+                    out.push_str("\n\n");
+                }
+            }
+        }
+    }
+    fs::write(path, out)?;
+    Ok(())
+}
+
+/// Yazdırma ve Tarayıcıdan PDF Kaydetme için tam biçimlendirilmiş A4/Letter HTML üretir.
+pub fn write_printable_html(doc: &Document, path: &Path) -> Result<(), IoError> {
+    let (w_mm, h_mm) = doc.page_setup.dimensions_mm();
+    let m = doc.page_setup.margins;
+    let orient = if doc.page_setup.orientation == Orientation::Landscape {
+        "landscape"
+    } else {
+        "portrait"
+    };
+
+    let mut html = String::with_capacity(8192);
+    html.push_str("<!DOCTYPE html><html lang=\"tr\"><head><meta charset=\"UTF-8\"><title>");
+    push_xml_escaped(&mut html, &doc.title);
+    html.push_str("</title><style>");
+    html.push_str(&format!(
+        "@page {{ size: {}mm {}mm {}; margin: {}mm {}mm {}mm {}mm; }}\n",
+        w_mm, h_mm, orient, m.top_mm, m.right_mm, m.bottom_mm, m.left_mm
+    ));
+    html.push_str(&format!(
+        "body {{ font-family: '{}', 'Segoe UI', Calibri, sans-serif; font-size: {}pt; color: #1b1f24; background: #e8ecf1; margin: 0; padding: 24px; }}\n",
+        doc.default_font, doc.default_font_size
+    ));
+    html.push_str(&format!(
+        ".page {{ width: {}mm; min-height: {}mm; margin: 0 auto; background: #fff; box-shadow: 0 4px 20px rgba(0,0,0,0.12); padding: {}mm {}mm {}mm {}mm; box-sizing: border-box; }}\n",
+        w_mm, h_mm, m.top_mm, m.right_mm, m.bottom_mm, m.left_mm
+    ));
+    html.push_str("@media print { body { background: #fff; padding: 0; } .page { box-shadow: none; width: auto; min-height: auto; padding: 0; } .page-break { page-break-before: always; } }\n");
+    html.push_str(".doc-header { color: #7f7f7f; font-size: 9pt; text-align: right; border-bottom: 1px solid #e6e9ef; padding-bottom: 6px; margin-bottom: 14px; }\n");
+    html.push_str(".doc-footer { color: #7f7f7f; font-size: 9pt; text-align: center; border-top: 1px solid #e6e9ef; padding-top: 6px; margin-top: 24px; }\n");
+    html.push_str("hr { border: none; border-top: 1px solid #c4cbd4; margin: 12px 0; }\n");
+    html.push_str("</style></head><body><div class=\"page\">");
+
+    if !doc.page_setup.header_text.trim().is_empty() {
+        html.push_str("<div class=\"doc-header\">");
+        push_xml_escaped(&mut html, &doc.page_setup.header_text);
+        html.push_str("</div>");
+    }
+
+    for (idx, block) in doc.blocks.iter().enumerate() {
+        match block {
+            Block::PageBreak => html.push_str("<div class=\"page-break\"></div>"),
+            Block::HorizontalRule => html.push_str("<hr/>"),
+            Block::Paragraph(p) => {
+                let tag = match p.style {
+                    ParagraphStyle::Title | ParagraphStyle::Heading1 => "h1",
+                    ParagraphStyle::Heading2 => "h2",
+                    ParagraphStyle::Heading3 => "h3",
+                    ParagraphStyle::Heading4 => "h4",
+                    ParagraphStyle::Quote => "blockquote",
+                    ParagraphStyle::Code => "pre",
+                    _ => "p",
+                };
+                let align = match p.alignment {
+                    Alignment::Left => "left",
+                    Alignment::Center => "center",
+                    Alignment::Right => "right",
+                    Alignment::Justify => "justify",
+                };
+                let indent = p.indent_left_pt
+                    + if p.list_kind != ListKind::None {
+                        22.0 * (p.list_level as f32 + 1.0)
+                    } else {
+                        0.0
+                    };
+                let bg = p
+                    .shading
+                    .map(|c| format!("background-color:#{};padding:6px 10px;border-radius:4px;", c.to_hex()))
+                    .unwrap_or_default();
+                html.push_str(&format!(
+                    "<{} style=\"text-align:{};margin:{}pt 0 {}pt {}pt;line-height:{};text-indent:{}pt;{}\">",
+                    tag, align, p.space_before_pt, p.space_after_pt, indent, p.line_spacing, p.first_line_indent_pt, bg
+                ));
+                match p.list_kind {
+                    ListKind::Bullet => html.push_str("•&nbsp;"),
+                    ListKind::Numbered => {
+                        html.push_str(&format!("{}.&nbsp;", doc.numbered_list_index(idx)));
+                    }
+                    ListKind::None => {}
+                }
+                if p.is_empty() {
+                    html.push_str("&nbsp;");
+                } else {
+                    for run in &p.runs {
+                        if run.text.is_empty() {
+                            continue;
+                        }
+                        let st = &run.style;
+                        let mut css = format!(
+                            "font-family:'{}',sans-serif;font-size:{}pt;",
+                            st.font_family, st.font_size
+                        );
+                        if st.bold {
+                            css.push_str("font-weight:700;");
+                        }
+                        if st.italic {
+                            css.push_str("font-style:italic;");
+                        }
+                        if st.underline && st.strikethrough {
+                            css.push_str("text-decoration:underline line-through;");
+                        } else if st.underline {
+                            css.push_str("text-decoration:underline;");
+                        } else if st.strikethrough {
+                            css.push_str("text-decoration:line-through;");
+                        }
+                        if st.superscript {
+                            css.push_str("vertical-align:super;font-size:0.72em;");
+                        } else if st.subscript {
+                            css.push_str("vertical-align:sub;font-size:0.72em;");
+                        }
+                        if let Some(c) = st.color {
+                            css.push_str(&format!("color:#{};", c.to_hex()));
+                        }
+                        if let Some(h) = st.highlight {
+                            css.push_str(&format!("background-color:#{};", h.to_hex()));
+                        }
+                        if let Some(url) = &st.hyperlink {
+                            html.push_str("<a href=\"");
+                            push_xml_escaped(&mut html, url);
+                            html.push_str("\" style=\"");
+                            html.push_str(&css);
+                            html.push_str("\">");
+                            push_xml_escaped(&mut html, &run.text);
+                            html.push_str("</a>");
+                        } else {
+                            html.push_str("<span style=\"");
+                            html.push_str(&css);
+                            html.push_str("\">");
+                            push_xml_escaped(&mut html, &run.text);
+                            html.push_str("</span>");
+                        }
+                    }
+                }
+                html.push_str(&format!("</{}>", tag));
+            }
+        }
+    }
+
+    if !doc.page_setup.footer_text.trim().is_empty() {
+        html.push_str("<div class=\"doc-footer\">");
+        push_xml_escaped(&mut html, &doc.page_setup.footer_text);
+        html.push_str("</div>");
+    }
+
+    html.push_str("</div></body></html>");
+    fs::write(path, html)?;
+    Ok(())
+}

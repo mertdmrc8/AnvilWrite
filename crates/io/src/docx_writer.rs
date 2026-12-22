@@ -1,0 +1,524 @@
+//! Yüksek hızlı ve gerçek MS Word 365 ile %100 uyumlu OOXML `.docx` yazıcı.
+
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::path::Path;
+
+use anvilwrite_core::{
+    Alignment, Block, ColorRgb, Document, ListKind, Orientation, Paragraph, ParagraphStyle, TextRun,
+};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
+
+use crate::IoError;
+
+/// Belgeyi tam uyumlu OOXML `.docx` dosyasına yazar.
+pub fn write_docx(doc: &Document, path: &Path) -> Result<(), IoError> {
+    let file = File::create(path)?;
+    let writer = BufWriter::with_capacity(256 * 1024, file);
+    let mut zip = ZipWriter::new(writer);
+    let opts = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .compression_level(Some(1));
+
+    let has_header = !doc.page_setup.header_text.trim().is_empty();
+    let has_footer =
+        !doc.page_setup.footer_text.trim().is_empty() || doc.page_setup.show_page_numbers;
+
+    // Köprü (hyperlink) ilişkilerini önceden topla
+    let mut hyperlinks: Vec<(String, String)> = Vec::new();
+    let mut next_rel = 10usize;
+    for block in &doc.blocks {
+        if let Block::Paragraph(p) = block {
+            for r in &p.runs {
+                if let Some(url) = &r.style.hyperlink {
+                    if !url.trim().is_empty()
+                        && !hyperlinks.iter().any(|(_, existing)| existing == url)
+                    {
+                        hyperlinks.push((format!("rId{}", next_rel), url.clone()));
+                        next_rel += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // 1. `[Content_Types].xml`
+    zip.start_file("[Content_Types].xml", opts)?;
+    zip.write_all(build_content_types(has_header, has_footer).as_bytes())?;
+
+    // 2. `_rels/.rels`
+    zip.start_file("_rels/.rels", opts)?;
+    zip.write_all(ROOT_RELS_XML.as_bytes())?;
+
+    // 3. `docProps/core.xml` ve `docProps/app.xml`
+    zip.start_file("docProps/core.xml", opts)?;
+    zip.write_all(build_core_props(doc).as_bytes())?;
+    zip.start_file("docProps/app.xml", opts)?;
+    zip.write_all(APP_PROPS_XML.as_bytes())?;
+
+    // 4. `word/_rels/document.xml.rels`
+    zip.start_file("word/_rels/document.xml.rels", opts)?;
+    zip.write_all(build_document_rels(has_header, has_footer, &hyperlinks).as_bytes())?;
+
+    // 5. `word/styles.xml`
+    zip.start_file("word/styles.xml", opts)?;
+    zip.write_all(build_styles_xml(doc).as_bytes())?;
+
+    // 6. `word/numbering.xml`
+    zip.start_file("word/numbering.xml", opts)?;
+    zip.write_all(NUMBERING_XML.as_bytes())?;
+
+    // 7. İsteğe bağlı `word/header1.xml` ve `word/footer1.xml`
+    if has_header {
+        zip.start_file("word/header1.xml", opts)?;
+        zip.write_all(build_header_xml(&doc.page_setup.header_text).as_bytes())?;
+    }
+    if has_footer {
+        zip.start_file("word/footer1.xml", opts)?;
+        zip.write_all(
+            build_footer_xml(&doc.page_setup.footer_text, doc.page_setup.show_page_numbers)
+                .as_bytes(),
+        )?;
+    }
+
+    // 8. `word/document.xml` (doğrudan akış halinde yaz — büyük belgelerde RAM sıfıra yakın!)
+    zip.start_file("word/document.xml", opts)?;
+    write_document_xml(&mut zip, doc, has_header, has_footer, &hyperlinks)?;
+
+    zip.finish()?;
+    Ok(())
+}
+
+fn build_content_types(has_header: bool, has_footer: bool) -> String {
+    let mut s = String::with_capacity(1024);
+    s.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
+    s.push_str(r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">"#);
+    s.push_str(r#"<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>"#);
+    s.push_str(r#"<Default Extension="xml" ContentType="application/xml"/>"#);
+    s.push_str(r#"<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>"#);
+    s.push_str(r#"<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>"#);
+    s.push_str(r#"<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>"#);
+    if has_header {
+        s.push_str(r#"<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>"#);
+    }
+    if has_footer {
+        s.push_str(r#"<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>"#);
+    }
+    s.push_str(r#"<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>"#);
+    s.push_str(r#"<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>"#);
+    s.push_str("</Types>");
+    s
+}
+
+const ROOT_RELS_XML: &str = concat!(
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+    r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+    r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>"#,
+    r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>"#,
+    r#"<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>"#,
+    r#"</Relationships>"#,
+);
+
+const APP_PROPS_XML: &str = concat!(
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+    r#"<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">"#,
+    r#"<Application>AnvilWrite</Application>"#,
+    r#"</Properties>"#,
+);
+
+fn build_core_props(doc: &Document) -> String {
+    let mut s = String::with_capacity(512);
+    s.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
+    s.push_str(r#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">"#);
+    s.push_str("<dc:title>");
+    push_xml_escaped(&mut s, &doc.title);
+    s.push_str("</dc:title><dc:creator>");
+    push_xml_escaped(&mut s, &doc.author);
+    s.push_str("</dc:creator></cp:coreProperties>");
+    s
+}
+
+fn build_document_rels(
+    has_header: bool,
+    has_footer: bool,
+    hyperlinks: &[(String, String)],
+) -> String {
+    let mut s = String::with_capacity(1024);
+    s.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
+    s.push_str(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#);
+    s.push_str(r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#);
+    s.push_str(r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>"#);
+    if has_header {
+        s.push_str(r#"<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>"#);
+    }
+    if has_footer {
+        s.push_str(r#"<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>"#);
+    }
+    for (rid, url) in hyperlinks {
+        s.push_str(r#"<Relationship Id=""#);
+        s.push_str(rid);
+        s.push_str(r#"" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target=""#);
+        push_xml_escaped(&mut s, url);
+        s.push_str(r#"" TargetMode="External"/>"#);
+    }
+    s.push_str("</Relationships>");
+    s
+}
+
+fn build_styles_xml(doc: &Document) -> String {
+    let sz_half = (doc.default_font_size * 2.0).round() as u32;
+    let mut s = String::with_capacity(4096);
+    s.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
+    s.push_str(r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#);
+    s.push_str(r#"<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=""#);
+    push_xml_escaped(&mut s, &doc.default_font);
+    s.push_str(r#"" w:hAnsi=""#);
+    push_xml_escaped(&mut s, &doc.default_font);
+    s.push_str(r#"" w:cs=""#);
+    push_xml_escaped(&mut s, &doc.default_font);
+    s.push_str(&format!(
+        r#""/><w:sz w:val="{}"/><w:szCs w:val="{}"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>"#,
+        sz_half, sz_half
+    ));
+
+    for &ps in ParagraphStyle::ALL {
+        let id = ps.ooxml_style_id();
+        let default_attr = if ps == ParagraphStyle::Normal {
+            r#" w:default="1""#
+        } else {
+            ""
+        };
+        s.push_str(&format!(
+            r#"<w:style w:type="paragraph"{} w:styleId="{}"><w:name w:val="{}"/>"#,
+            default_attr, id, id
+        ));
+        if ps != ParagraphStyle::Normal {
+            s.push_str(r#"<w:basedOn w:val="Normal"/><w:next w:val="Normal"/>"#);
+        }
+        s.push_str("<w:pPr>");
+        s.push_str(&format!(
+            r#"<w:spacing w:before="{}" w:after="{}"/>"#,
+            (ps.default_space_before_pt() * 20.0).round() as u32,
+            (ps.default_space_after_pt() * 20.0).round() as u32
+        ));
+        if let Some(lvl) = ps.heading_level() {
+            s.push_str(&format!(r#"<w:outlineLvl w:val="{}"/>"#, lvl - 1));
+        }
+        s.push_str("</w:pPr><w:rPr>");
+        if ps == ParagraphStyle::Code {
+            s.push_str(r#"<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/>"#);
+        }
+        if ps.default_bold() {
+            s.push_str("<w:b/>");
+        }
+        if ps.default_italic() {
+            s.push_str("<w:i/>");
+        }
+        if let Some(c) = ps.default_color() {
+            s.push_str(&format!(r#"<w:color w:val="{}"/>"#, c.to_hex()));
+        }
+        let sh = (ps.default_font_size() * 2.0).round() as u32;
+        s.push_str(&format!(r#"<w:sz w:val="{}"/><w:szCs w:val="{}"/>"#, sh, sh));
+        s.push_str("</w:rPr></w:style>");
+    }
+
+    s.push_str("</w:styles>");
+    s
+}
+
+const NUMBERING_XML: &str = concat!(
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+    r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+    r#"<w:abstractNum w:abstractNumId="0">"#,
+    r#"<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl>"#,
+    r#"<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="◦"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="1440" w:hanging="360"/></w:pPr></w:lvl>"#,
+    r#"<w:lvl w:ilvl="2"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="▪"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="2160" w:hanging="360"/></w:pPr></w:lvl>"#,
+    r#"</w:abstractNum>"#,
+    r#"<w:abstractNum w:abstractNumId="1">"#,
+    r#"<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl>"#,
+    r#"<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%2)"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="1440" w:hanging="360"/></w:pPr></w:lvl>"#,
+    r#"<w:lvl w:ilvl="2"><w:start w:val="1"/><w:numFmt w:val="lowerRoman"/><w:lvlText w:val="%3."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="2160" w:hanging="360"/></w:pPr></w:lvl>"#,
+    r#"</w:abstractNum>"#,
+    r#"<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#,
+    r#"<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>"#,
+    r#"</w:numbering>"#,
+);
+
+fn build_header_xml(text: &str) -> String {
+    let mut s = String::with_capacity(512);
+    s.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
+    s.push_str(r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:rPr><w:color w:val="7F7F7F"/><w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">"#);
+    push_xml_escaped(&mut s, text);
+    s.push_str("</w:t></w:r></w:p></w:hdr>");
+    s
+}
+
+fn build_footer_xml(text: &str, show_page_numbers: bool) -> String {
+    let mut s = String::with_capacity(768);
+    s.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
+    s.push_str(r#"<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:pPr><w:jc w:val="center"/></w:pPr>"#);
+    if !text.trim().is_empty() {
+        s.push_str(r#"<w:r><w:rPr><w:color w:val="7F7F7F"/><w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">"#);
+        push_xml_escaped(&mut s, text);
+        if show_page_numbers {
+            s.push_str("  —  Sayfa ");
+        }
+        s.push_str("</w:t></w:r>");
+    }
+    if show_page_numbers {
+        s.push_str(r#"<w:fldSimple w:instr=" PAGE "><w:r><w:rPr><w:color w:val="7F7F7F"/><w:sz w:val="18"/></w:rPr><w:t>1</w:t></w:r></w:fldSimple>"#);
+    }
+    s.push_str("</w:p></w:ftr>");
+    s
+}
+
+fn write_document_xml<W: Write>(
+    w: &mut W,
+    doc: &Document,
+    has_header: bool,
+    has_footer: bool,
+    hyperlinks: &[(String, String)],
+) -> Result<(), IoError> {
+    w.write_all(br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#)?;
+    w.write_all(br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>"#)?;
+
+    let mut chunk = String::with_capacity(64 * 1024);
+    for block in &doc.blocks {
+        match block {
+            Block::Paragraph(p) => write_paragraph_xml(&mut chunk, p, hyperlinks),
+            Block::PageBreak => {
+                chunk.push_str(r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#);
+            }
+            Block::HorizontalRule => {
+                chunk.push_str(r#"<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="BFBFBF"/></w:pBdr></w:pPr></w:p>"#);
+            }
+        }
+        if chunk.len() >= 48 * 1024 {
+            w.write_all(chunk.as_bytes())?;
+            chunk.clear();
+        }
+    }
+
+    // Bölüm ve sayfa ayarları (`w:sectPr`)
+    let (pg_w, pg_h) = doc.page_setup.dimensions_twips();
+    let (mt, mr, mb, ml) = doc.page_setup.margins_twips();
+    chunk.push_str("<w:sectPr>");
+    if has_header {
+        chunk.push_str(r#"<w:headerReference w:type="default" r:id="rId3"/>"#);
+    }
+    if has_footer {
+        chunk.push_str(r#"<w:footerReference w:type="default" r:id="rId4"/>"#);
+    }
+    if doc.page_setup.orientation == Orientation::Landscape {
+        chunk.push_str(&format!(
+            r#"<w:pgSz w:w="{}" w:h="{}" w:orient="landscape"/>"#,
+            pg_w, pg_h
+        ));
+    } else {
+        chunk.push_str(&format!(r#"<w:pgSz w:w="{}" w:h="{}"/>"#, pg_w, pg_h));
+    }
+    chunk.push_str(&format!(
+        r#"<w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="708" w:footer="708" w:gutter="0"/>"#,
+        mt, mr, mb, ml
+    ));
+    if doc.page_setup.different_first_page {
+        chunk.push_str("<w:titlePg/>");
+    }
+    chunk.push_str("</w:sectPr></w:body></w:document>");
+    w.write_all(chunk.as_bytes())?;
+    Ok(())
+}
+
+fn write_paragraph_xml(out: &mut String, p: &Paragraph, hyperlinks: &[(String, String)]) {
+    let mut ibuf = itoa::Buffer::new();
+    out.push_str("<w:p><w:pPr>");
+    if p.style != ParagraphStyle::Normal {
+        out.push_str(r#"<w:pStyle w:val=""#);
+        out.push_str(p.style.ooxml_style_id());
+        out.push_str(r#""/>"#);
+    }
+    if p.page_break_before {
+        out.push_str("<w:pageBreakBefore/>");
+    }
+    if p.list_kind != ListKind::None {
+        let num_id = match p.list_kind {
+            ListKind::Bullet => "1",
+            ListKind::Numbered => "2",
+            ListKind::None => "0",
+        };
+        out.push_str(r#"<w:numPr><w:ilvl w:val=""#);
+        out.push_str(ibuf.format(p.list_level));
+        out.push_str(r#""/><w:numId w:val=""#);
+        out.push_str(num_id);
+        out.push_str(r#""/></w:numPr>"#);
+    }
+    if p.border_bottom {
+        out.push_str(r#"<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="4" w:color="BFBFBF"/></w:pBdr>"#);
+    }
+    if let Some(shd) = p.shading {
+        out.push_str(r#"<w:shd w:val="clear" w:color="auto" w:fill=""#);
+        out.push_str(&shd.to_hex());
+        out.push_str(r#""/>"#);
+    }
+
+    // Boşluk ve satır aralığı
+    let before = (p.space_before_pt * 20.0).round() as u32;
+    let after = (p.space_after_pt * 20.0).round() as u32;
+    let line = (p.line_spacing * 240.0).round() as u32;
+    out.push_str(r#"<w:spacing w:before=""#);
+    out.push_str(ibuf.format(before));
+    out.push_str(r#"" w:after=""#);
+    out.push_str(ibuf.format(after));
+    out.push_str(r#"" w:line=""#);
+    out.push_str(ibuf.format(line));
+    out.push_str(r#"" w:lineRule="auto"/>"#);
+
+    if p.indent_left_pt > 0.1 || p.first_line_indent_pt > 0.1 {
+        out.push_str("<w:ind");
+        if p.indent_left_pt > 0.1 {
+            out.push_str(r#" w:left=""#);
+            out.push_str(ibuf.format((p.indent_left_pt * 20.0).round() as u32));
+            out.push('"');
+        }
+        if p.first_line_indent_pt > 0.1 {
+            out.push_str(r#" w:firstLine=""#);
+            out.push_str(ibuf.format((p.first_line_indent_pt * 20.0).round() as u32));
+            out.push('"');
+        }
+        out.push_str("/>");
+    }
+
+    if p.alignment != Alignment::Left {
+        out.push_str(r#"<w:jc w:val=""#);
+        out.push_str(p.alignment.ooxml_val());
+        out.push_str(r#""/>"#);
+    }
+    out.push_str("</w:pPr>");
+
+    for run in &p.runs {
+        if run.text.is_empty() {
+            continue;
+        }
+        let link_rid = run.style.hyperlink.as_deref().and_then(|u| {
+            hyperlinks
+                .iter()
+                .find(|(_, target)| target == u)
+                .map(|(rid, _)| rid.as_str())
+        });
+        if let Some(rid) = link_rid {
+            out.push_str(r#"<w:hyperlink r:id=""#);
+            out.push_str(rid);
+            out.push_str(r#"">"#);
+        }
+        write_run_xml(out, run, link_rid.is_some());
+        if link_rid.is_some() {
+            out.push_str("</w:hyperlink>");
+        }
+    }
+    out.push_str("</w:p>");
+}
+
+fn write_run_xml(out: &mut String, run: &TextRun, is_hyperlink: bool) {
+    let mut ibuf = itoa::Buffer::new();
+    let st = &run.style;
+    out.push_str("<w:r><w:rPr>");
+    if !st.font_family.is_empty() {
+        out.push_str(r#"<w:rFonts w:ascii=""#);
+        push_xml_escaped(out, &st.font_family);
+        out.push_str(r#"" w:hAnsi=""#);
+        push_xml_escaped(out, &st.font_family);
+        out.push_str(r#"" w:cs=""#);
+        push_xml_escaped(out, &st.font_family);
+        out.push_str(r#""/>"#);
+    }
+    if st.bold {
+        out.push_str("<w:b/>");
+    }
+    if st.italic {
+        out.push_str("<w:i/>");
+    }
+    if st.underline || is_hyperlink {
+        out.push_str(r#"<w:u w:val="single"/>"#);
+    }
+    if st.strikethrough {
+        out.push_str("<w:strike/>");
+    }
+    if st.superscript {
+        out.push_str(r#"<w:vertAlign w:val="superscript"/>"#);
+    } else if st.subscript {
+        out.push_str(r#"<w:vertAlign w:val="subscript"/>"#);
+    }
+    if let Some(c) = st.color {
+        out.push_str(r#"<w:color w:val=""#);
+        out.push_str(&c.to_hex());
+        out.push_str(r#""/>"#);
+    } else if is_hyperlink {
+        out.push_str(r#"<w:color w:val="0563C1"/>"#);
+    }
+    if let Some(hi) = st.highlight {
+        if let Some(named) = rgb_to_ooxml_highlight(hi) {
+            out.push_str(r#"<w:highlight w:val=""#);
+            out.push_str(named);
+            out.push_str(r#""/>"#);
+        } else {
+            out.push_str(r#"<w:shd w:val="clear" w:color="auto" w:fill=""#);
+            out.push_str(&hi.to_hex());
+            out.push_str(r#""/>"#);
+        }
+    }
+    let sz_half = (st.font_size * 2.0).round().max(12.0) as u32;
+    out.push_str(r#"<w:sz w:val=""#);
+    out.push_str(ibuf.format(sz_half));
+    out.push_str(r#""/><w:szCs w:val=""#);
+    out.push_str(ibuf.format(sz_half));
+    out.push_str(r#""/></w:rPr>"#);
+
+    // Satır sonları (`\n`) ve sekmeler (`\t`) için gerçek OOXML etiketleri kullan
+    let mut parts = run.text.split('\n').peekable();
+    while let Some(line) = parts.next() {
+        let mut tab_parts = line.split('\t').peekable();
+        while let Some(seg) = tab_parts.next() {
+            if !seg.is_empty() {
+                out.push_str(r#"<w:t xml:space="preserve">"#);
+                push_xml_escaped(out, seg);
+                out.push_str("</w:t>");
+            }
+            if tab_parts.peek().is_some() {
+                out.push_str("<w:tab/>");
+            }
+        }
+        if parts.peek().is_some() {
+            out.push_str("<w:br/>");
+        }
+    }
+    out.push_str("</w:r>");
+}
+
+fn rgb_to_ooxml_highlight(c: ColorRgb) -> Option<&'static str> {
+    match (c.r, c.g, c.b) {
+        (255, 255, 0) => Some("yellow"),
+        (0, 255, 0) => Some("green"),
+        (0, 255, 255) => Some("cyan"),
+        (255, 0, 255) => Some("magenta"),
+        (255, 0, 0) => Some("red"),
+        (0, 0, 255) => Some("blue"),
+        (211, 211, 211) => Some("lightGray"),
+        _ => None,
+    }
+}
+
+pub fn push_xml_escaped(out: &mut String, s: &str) {
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            // XML 1.0 geçersiz kontrol karakterlerini temizle
+            '\x00'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F' => {}
+            _ => out.push(c),
+        }
+    }
+}

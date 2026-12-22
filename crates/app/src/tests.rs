@@ -1,0 +1,182 @@
+//! Headless `egui` arayüz, sıfır-çakışma, bağlam menüsü, Geri Al/Yinele, tema ve ayarlar test paketi.
+
+use anvilwrite_core::{Alignment, CaseTransform, ListKind, ParagraphStyle};
+use egui::{Pos2, RawInput, Rect, Vec2};
+
+use crate::app::{AnvilWriteApp, RibbonTab};
+use crate::theme::ThemeMode;
+
+fn run_frame_at(app: &mut AnvilWriteApp, ctx: &egui::Context, size: Vec2) {
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+        ..Default::default()
+    };
+    let _ = ctx.run(input, |c| app.render_frame(c));
+}
+
+#[test]
+fn test_responsive_zero_overlap_all_tabs_and_themes() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+    app.doc.push_paragraph("Başlık 1 Denemesi", ParagraphStyle::Heading1);
+    app.doc.push_paragraph(
+        "AnvilWrite dar ve geniş pencere düzeni sıfır çakışma regresyon testi.",
+        ParagraphStyle::Normal,
+    );
+
+    for &mode in ThemeMode::ALL {
+        app.settings.theme = mode;
+        for &(w, h) in &[(920.0, 560.0), (1040.0, 660.0), (1360.0, 820.0)] {
+            for &tab in RibbonTab::ALL {
+                app.active_tab = tab;
+                run_frame_at(&mut app, &ctx, Vec2::new(w, h));
+                assert_eq!(app.applied_theme, mode);
+                assert!(
+                    app.telemetry.top_bar_left_end_x <= app.telemetry.top_bar_right_start_x + 1.0,
+                    "Üst bar çakışması! size={}x{}, tab={:?}, mode={:?}, left={:.1}, right={:.1}",
+                    w,
+                    h,
+                    tab,
+                    mode,
+                    app.telemetry.top_bar_left_end_x,
+                    app.telemetry.top_bar_right_start_x
+                );
+                assert!(
+                    app.telemetry.status_left_end_x <= app.telemetry.status_right_start_x + 1.0,
+                    "Durum çubuğu çakışması! size={}x{}, left={:.1}, right={:.1}",
+                    w,
+                    h,
+                    app.telemetry.status_left_end_x,
+                    app.telemetry.status_right_start_x
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_context_menu_and_mini_toolbar_never_overlap() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    for &(w, h) in &[(920.0, 560.0), (1360.0, 820.0)] {
+        for anchor in [
+            Pos2::new(100.0, 180.0),
+            Pos2::new(w * 0.5, h * 0.5),
+            Pos2::new(w - 40.0, h - 40.0),
+        ] {
+            app.context_menu_pos = Some(anchor);
+            app.context_menu_block = 0;
+            run_frame_at(&mut app, &ctx, Vec2::new(w, h));
+            run_frame_at(&mut app, &ctx, Vec2::new(w, h));
+
+            let mini = app
+                .telemetry
+                .mini_toolbar_rect
+                .expect("Mini araç çubuğu çizilmeli");
+            let menu = app
+                .telemetry
+                .context_menu_rect
+                .expect("Bağlam menüsü çizilmeli");
+
+            assert!(
+                mini.max.y <= menu.min.y + 0.5,
+                "Mini araç çubuğu ve bağlam menüsü üst üste bindi! mini={:?}, menu={:?}, anchor={:?}",
+                mini,
+                menu,
+                anchor
+            );
+            assert!(
+                !mini.intersects(menu),
+                "Dikdörtgenler kesişiyor: mini={:?}, menu={:?}",
+                mini,
+                menu
+            );
+        }
+    }
+}
+
+#[test]
+fn test_blank_document_dirty_state_and_save_lifecycle() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+    run_frame_at(&mut app, &ctx, Vec2::new(1200.0, 760.0));
+
+    // Boş belgede değişiklik sormamalı!
+    assert!(!app.has_unsaved_changes());
+
+    // Metin eklenince kirli olmalı
+    app.snapshot_before_edit();
+    app.doc.blocks[0]
+        .as_paragraph_mut()
+        .unwrap()
+        .set_plain_text_preserving_style("Merhaba AnvilWrite!".to_string());
+    assert!(app.has_unsaved_changes());
+
+    // Kaydedince tekrar temiz olmalı
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("kayit_testi.docx");
+    assert!(app.save_to_path(path.clone()));
+    assert!(!app.has_unsaved_changes());
+    assert!(path.exists());
+}
+
+#[test]
+fn test_undo_redo_formatting_alignment_lists_and_turkish_case() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+    app.doc.blocks[0]
+        .as_paragraph_mut()
+        .unwrap()
+        .set_plain_text_preserving_style("istanbul ofis".to_string());
+
+    app.mutate_active_paragraph_style(|st| st.bold = true);
+    app.set_active_alignment(Alignment::Center);
+    app.toggle_active_list(ListKind::Bullet);
+    app.transform_active_case(CaseTransform::Uppercase);
+
+    let p = app.doc.blocks[0].as_paragraph().unwrap();
+    assert_eq!(p.plain_text(), "İSTANBUL OFİS");
+    assert!(p.primary_style().bold);
+    assert_eq!(p.alignment, Alignment::Center);
+    assert_eq!(p.list_kind, ListKind::Bullet);
+
+    // 4 kez Geri Al tüm işlemleri geri sarmalı
+    for _ in 0..4 {
+        app.undo();
+    }
+    let p_back = app.doc.blocks[0].as_paragraph().unwrap();
+    assert_eq!(p_back.plain_text(), "istanbul ofis");
+    assert!(!p_back.primary_style().bold);
+    assert_eq!(p_back.alignment, Alignment::Left);
+    assert_eq!(p_back.list_kind, ListKind::None);
+
+    // 4 kez Yinele her şeyi geri getirmeli
+    for _ in 0..4 {
+        app.redo();
+    }
+    assert_eq!(
+        app.doc.blocks[0].as_paragraph().unwrap().plain_text(),
+        "İSTANBUL OFİS"
+    );
+}
+
+#[test]
+fn test_all_modals_and_system_fonts_render_cleanly() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+    assert!(
+        app.font_mgr.family_names.len() >= 15,
+        "Windows sistem fontları taranmalıydı, bulunan: {}",
+        app.font_mgr.family_names.len()
+    );
+
+    // Tüm modalları açıp kare çizerek panik olmadığını doğrula
+    app.show_find_replace = true;
+    app.show_word_count = true;
+    app.show_header_footer = true;
+    app.show_hyperlink = true;
+    app.show_settings = true;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+}

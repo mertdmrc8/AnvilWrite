@@ -1,0 +1,253 @@
+//! `.docx` / `.md` / `.txt` / `.html` gidiş-dönüş (roundtrip) ve ağır yük stres/RAM testleri.
+
+use std::time::Instant;
+
+use anvilwrite_core::{
+    Alignment, Block, ColorRgb, Document, FindReplaceOptions, ListKind, Orientation, PageMargins,
+    PageSize, ParagraphStyle, TextRun, TextStyle,
+};
+use anvilwrite_io::{open_document, save_document};
+
+#[test]
+fn test_docx_full_feature_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let docx_path = dir.path().join("tam_ozellik_test.docx");
+
+    let mut doc = Document::new_blank("AnvilWrite Kurumsal Raporu", "Calibri", 11.0);
+    doc.author = "mertdmrc8".to_string();
+    doc.page_setup.size = PageSize::A4;
+    doc.page_setup.orientation = Orientation::Portrait;
+    doc.page_setup.margins = PageMargins::moderate();
+    doc.page_setup.header_text = "Anvil Office Suite — Gizli".to_string();
+    doc.page_setup.footer_text = "AnvilWrite v1.0.0".to_string();
+    doc.page_setup.show_page_numbers = true;
+    doc.blocks.clear();
+
+    // Başlık 1
+    doc.push_paragraph("1. Yönetici Özeti (İstanbul & Şanlıurfa)", ParagraphStyle::Heading1);
+
+    // Çoklu run'lı zengin paragraf + köprü
+    let idx = doc.push_paragraph("", ParagraphStyle::Normal);
+    if let Some(p) = doc.blocks[idx].as_paragraph_mut() {
+        p.alignment = Alignment::Justify;
+        p.line_spacing = 1.5;
+        let mut bold_st = TextStyle::with_defaults("Calibri", 12.0);
+        bold_st.bold = true;
+        bold_st.color = Some(ColorRgb::WORD_BLUE);
+
+        let mut hi_st = TextStyle::with_defaults("Calibri", 11.0);
+        hi_st.italic = true;
+        hi_st.underline = true;
+        hi_st.highlight = Some(ColorRgb::new(255, 255, 0));
+
+        let mut link_st = TextStyle::with_defaults("Calibri", 11.0);
+        link_st.hyperlink = Some("https://github.com/mertdmrc8/AnvilWrite".to_string());
+
+        p.runs = vec![
+            TextRun::new("Önemli Not: ", bold_st),
+            TextRun::new("Türkçe karakterler çğıöşüÇĞİÖŞÜ ", hi_st),
+            TextRun::new("AnvilWrite GitHub", link_st),
+        ];
+    }
+
+    // Madde işaretli ve numaralı listeler
+    let b1 = doc.push_paragraph("Birinci madde", ParagraphStyle::Normal);
+    doc.blocks[b1].as_paragraph_mut().unwrap().list_kind = ListKind::Bullet;
+    let n1 = doc.push_paragraph("Numaralı adım 1", ParagraphStyle::Normal);
+    doc.blocks[n1].as_paragraph_mut().unwrap().list_kind = ListKind::Numbered;
+    let n2 = doc.push_paragraph("Numaralı adım 2", ParagraphStyle::Normal);
+    doc.blocks[n2].as_paragraph_mut().unwrap().list_kind = ListKind::Numbered;
+
+    // Yatay çizgi ve sayfa sonu
+    doc.blocks.push(Block::HorizontalRule);
+    doc.blocks.push(Block::PageBreak);
+    doc.push_paragraph("İkinci Sayfa Başlığı", ParagraphStyle::Heading2);
+
+    save_document(&doc, &docx_path).expect("DOCX yazımı başarısız");
+    assert!(docx_path.exists());
+
+    let loaded = open_document(&docx_path).expect("DOCX okuması başarısız");
+    assert_eq!(loaded.title, "AnvilWrite Kurumsal Raporu");
+    assert_eq!(loaded.author, "mertdmrc8");
+    assert_eq!(loaded.page_setup.size, PageSize::A4);
+    assert_eq!(loaded.page_setup.header_text, "Anvil Office Suite — Gizli");
+    assert!(loaded.page_setup.show_page_numbers);
+
+    // Paragraf, stil, run ve liste doğrulamaları
+    let p0 = loaded.blocks[0].as_paragraph().unwrap();
+    assert_eq!(p0.style, ParagraphStyle::Heading1);
+    assert_eq!(p0.plain_text(), "1. Yönetici Özeti (İstanbul & Şanlıurfa)");
+
+    let p1 = loaded.blocks[1].as_paragraph().unwrap();
+    assert_eq!(p1.alignment, Alignment::Justify);
+    assert!((p1.line_spacing - 1.5).abs() < 0.05);
+    assert_eq!(p1.runs.len(), 3);
+    assert!(p1.runs[0].style.bold);
+    assert_eq!(p1.runs[0].style.color, Some(ColorRgb::WORD_BLUE));
+    assert!(p1.runs[1].style.italic && p1.runs[1].style.underline);
+    assert_eq!(
+        p1.runs[2].style.hyperlink.as_deref(),
+        Some("https://github.com/mertdmrc8/AnvilWrite")
+    );
+
+    assert_eq!(
+        loaded.blocks[2].as_paragraph().unwrap().list_kind,
+        ListKind::Bullet
+    );
+    assert_eq!(
+        loaded.blocks[3].as_paragraph().unwrap().list_kind,
+        ListKind::Numbered
+    );
+    assert!(loaded
+        .blocks
+        .iter()
+        .any(|b| matches!(b, Block::PageBreak)));
+    assert!(loaded
+        .blocks
+        .iter()
+        .any(|b| matches!(b, Block::HorizontalRule)));
+}
+
+#[test]
+fn test_markdown_txt_and_html_io() {
+    let dir = tempfile::tempdir().unwrap();
+    let md_path = dir.path().join("notlar.md");
+    let html_path = dir.path().join("rapor.html");
+    let txt_path = dir.path().join("duz.txt");
+
+    let mut doc = Document::new_blank("Notlar", "Calibri", 11.0);
+    doc.blocks.clear();
+    doc.push_paragraph("Ana Başlık", ParagraphStyle::Heading1);
+    doc.push_paragraph("Alt Başlık", ParagraphStyle::Heading2);
+    let idx = doc.push_paragraph("Normal metin satırı", ParagraphStyle::Normal);
+    doc.blocks[idx].as_paragraph_mut().unwrap().list_kind = ListKind::Bullet;
+
+    save_document(&doc, &md_path).unwrap();
+    let md_loaded = open_document(&md_path).unwrap();
+    assert_eq!(md_loaded.heading_outline().len(), 2);
+    assert_eq!(
+        md_loaded.blocks[2].as_paragraph().unwrap().list_kind,
+        ListKind::Bullet
+    );
+
+    save_document(&doc, &txt_path).unwrap();
+    let txt_loaded = open_document(&txt_path).unwrap();
+    assert!(txt_loaded.to_plain_text().contains("Ana Başlık"));
+
+    save_document(&doc, &html_path).unwrap();
+    let html_str = std::fs::read_to_string(&html_path).unwrap();
+    assert!(html_str.contains("@page"));
+    assert!(html_str.contains("Ana Başlık"));
+}
+
+#[test]
+fn test_stress_150k_words_docx_speed_and_low_ram() {
+    let dir = tempfile::tempdir().unwrap();
+    let big_docx = dir.path().join("stres_150k.docx");
+
+    let ram_before = memory_stats::memory_stats()
+        .map(|m| m.physical_mem)
+        .unwrap_or(0);
+
+    let mut doc = Document::new_blank("Ağır Yük Belgesi", "Calibri", 11.0);
+    doc.blocks.clear();
+    let sample_sentence = "AnvilWrite yüksek performanslı yerel Rust kelime işlemci motoru büyük belgelerde dahi düşük bellek tüketimi ve anlık tepki süresi sunar. ";
+    let para_text = format!("{}{}{}", sample_sentence, sample_sentence, sample_sentence);
+
+    for i in 0..3_000 {
+        if i % 100 == 0 {
+            doc.push_paragraph(format!("Bölüm {}", i / 100 + 1), ParagraphStyle::Heading1);
+        }
+        doc.push_paragraph(&para_text, ParagraphStyle::Normal);
+    }
+
+    let stats = doc.compute_stats();
+    assert!(stats.words >= 150_000, "Kelime sayısı: {}", stats.words);
+    assert!(stats.estimated_pages >= 200, "Tahmini sayfa: {}", stats.estimated_pages);
+
+    let t_find = Instant::now();
+    let matches = doc.find_all("AnvilWrite", &FindReplaceOptions::default());
+    let find_ms = t_find.elapsed().as_millis();
+    assert_eq!(matches.len(), 9_000);
+
+    let t_write = Instant::now();
+    save_document(&doc, &big_docx).unwrap();
+    let write_ms = t_write.elapsed().as_millis();
+
+    let t_read = Instant::now();
+    let reloaded = open_document(&big_docx).unwrap();
+    let read_ms = t_read.elapsed().as_millis();
+    assert_eq!(reloaded.blocks.len(), doc.blocks.len());
+
+    let ram_after = memory_stats::memory_stats()
+        .map(|m| m.physical_mem)
+        .unwrap_or(0);
+    let ram_mb = ram_after as f64 / (1024.0 * 1024.0);
+    let delta_mb = ram_after.saturating_sub(ram_before) as f64 / (1024.0 * 1024.0);
+
+    println!(
+        "STRESS 150K WORDS (~{} pages): find={}ms, write={}ms, read={}ms, RSS={:.1} MB (+{:.1} MB)",
+        stats.estimated_pages, find_ms, write_ms, read_ms, ram_mb, delta_mb
+    );
+    assert!(write_ms < 5_000, "DOCX yazımı çok yavaş: {}ms", write_ms);
+    assert!(read_ms < 5_000, "DOCX okuması çok yavaş: {}ms", read_ms);
+    assert!(delta_mb < 180.0, "RAM artışı çok yüksek: {:.1} MB", delta_mb);
+}
+
+#[test]
+fn test_real_ms_word_com_opens_anvilwrite_docx_cleanly() {
+    if cfg!(not(windows)) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let docx_path = dir.path().join("ms_word_com_verify.docx");
+
+    let mut doc = Document::new_blank("MS Word COM Doğrulama", "Calibri", 11.0);
+    doc.page_setup.header_text = "AnvilWrite Üstbilgi".to_string();
+    doc.page_setup.footer_text = "AnvilWrite Altbilgi".to_string();
+    doc.page_setup.show_page_numbers = true;
+    doc.blocks.clear();
+    doc.push_paragraph("1. Yönetici Özeti (İstanbul)", ParagraphStyle::Heading1);
+    doc.push_paragraph(
+        "Türkçe karakter doğrulaması: çğıöşüÇĞİÖŞÜ — AnvilWrite v1.0.0",
+        ParagraphStyle::Normal,
+    );
+    let b1 = doc.push_paragraph("Madde bir", ParagraphStyle::Normal);
+    doc.blocks[b1].as_paragraph_mut().unwrap().list_kind = ListKind::Bullet;
+
+    save_document(&doc, &docx_path).expect("DOCX yazımı başarısız");
+
+    let escaped = docx_path.display().to_string().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference='Stop'; \
+         if (-not [Type]::GetTypeFromProgID('Word.Application')) {{ Write-Output 'SKIP_NO_WORD'; exit 0 }}; \
+         $w = New-Object -ComObject Word.Application; \
+         $w.Visible = $false; \
+         $w.DisplayAlerts = 0; \
+         try {{ \
+             $d = $w.Documents.Open('{p}', $false, $true); \
+             $cnt = $d.Paragraphs.Count; \
+             $txt = $d.Content.Text; \
+             $noSave = 0; $d.Close([ref]$noSave); \
+             Write-Output \"OK|PARAS=$cnt|HAS_TR=$($txt.Contains('çğıöşüÇĞİÖŞÜ'))|HAS_H1=$($txt.Contains('Yönetici Özeti'))\"; \
+         }} finally {{ $noSave = 0; $w.Quit([ref]$noSave); [System.Runtime.Interopservices.Marshal]::ReleaseComObject($w) | Out-Null }}",
+        p = escaped
+    );
+
+    let out = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+        .output()
+        .expect("PowerShell çalıştırılamadı");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    println!("MS WORD COM VERIFY: stdout={} stderr={}", stdout.trim(), stderr.trim());
+    if stdout.contains("SKIP_NO_WORD") {
+        return;
+    }
+    assert!(out.status.success(), "MS Word COM hatası: {}", stderr);
+    assert!(
+        stdout.contains("OK|") && stdout.contains("HAS_TR=True") && stdout.contains("HAS_H1=True"),
+        "MS Word doğrulama başarısız: {}",
+        stdout
+    );
+}
