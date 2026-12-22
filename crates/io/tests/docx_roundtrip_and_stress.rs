@@ -233,15 +233,31 @@ fn test_real_ms_word_com_opens_anvilwrite_docx_cleanly() {
     ];
     doc.insert_image_after(tidx, "logo.png".to_string(), "image/png".to_string(), tiny_png.clone(), 120.0, 80.0);
 
+    // Faz 3: Yorum (comments.xml), Filigran, Sayfa Rengi, Kenarlık, 2 Sütun ve Dipnot
+    doc.page_setup.watermark = Some(anvilwrite_core::Watermark::preset("TASLAK"));
+    doc.page_setup.page_color = Some(ColorRgb::new(252, 253, 255));
+    doc.page_setup.page_border = anvilwrite_core::PageBorderStyle::Thin;
+    doc.page_setup.column_count = 2;
+    let first_pid = doc.blocks[0].as_paragraph().unwrap().id;
+    doc.add_comment(
+        first_pid,
+        "mertdmrc8".to_string(),
+        "22.12.2026".to_string(),
+        "MS Word COM yorum doğrulaması".to_string(),
+    );
+    doc.add_footnote(first_pid, "AnvilWrite Dipnot Kaynağı".to_string());
+
     save_document(&doc, &docx_path).expect("DOCX yazımı başarısız");
 
-    // Kendi okuyucumuzda tablo + görsel roundtrip doğrulaması
+    // Kendi okuyucumuzda tablo + görsel + yorum + sütun + kenarlık roundtrip doğrulaması
     let roundtripped = open_document(&docx_path).expect("DOCX okuma başarısız");
     let tbl_back = roundtripped.blocks.iter().find_map(|b| b.as_table()).expect("Tablo okunmalıydı");
     assert_eq!(tbl_back.rows.len(), 2);
     assert_eq!(tbl_back.rows[1][1].text, "Değer 2");
     let img_back = roundtripped.blocks.iter().find_map(|b| b.as_image()).expect("Görsel okunmalıydı");
     assert_eq!(img_back.bytes, tiny_png);
+    assert_eq!(roundtripped.comments.len(), 1);
+    assert_eq!(roundtripped.page_setup.column_count, 2);
 
     let escaped = docx_path.display().to_string().replace('\'', "''");
     let script = format!(
@@ -255,9 +271,10 @@ fn test_real_ms_word_com_opens_anvilwrite_docx_cleanly() {
              $cnt = $d.Paragraphs.Count; \
              $tbls = $d.Tables.Count; \
              $imgs = $d.InlineShapes.Count; \
+             $cmts = $d.Comments.Count; \
              $txt = $d.Content.Text; \
              $noSave = 0; $d.Close([ref]$noSave); \
-             Write-Output \"OK|PARAS=$cnt|TABLES=$tbls|IMAGES=$imgs|HAS_TR=$($txt.Contains('çğıöşüÇĞİÖŞÜ'))|HAS_H1=$($txt.Contains('Yönetici Özeti'))\"; \
+             Write-Output \"OK|PARAS=$cnt|TABLES=$tbls|IMAGES=$imgs|COMMENTS=$cmts|HAS_TR=$($txt.Contains('çğıöşüÇĞİÖŞÜ'))|HAS_H1=$($txt.Contains('Yönetici Özeti'))\"; \
          }} finally {{ $noSave = 0; $w.Quit([ref]$noSave); [System.Runtime.Interopservices.Marshal]::ReleaseComObject($w) | Out-Null }}",
         p = escaped
     );
@@ -277,6 +294,7 @@ fn test_real_ms_word_com_opens_anvilwrite_docx_cleanly() {
         stdout.contains("OK|")
             && stdout.contains("TABLES=1")
             && stdout.contains("IMAGES=1")
+            && stdout.contains("COMMENTS=1")
             && stdout.contains("HAS_TR=True")
             && stdout.contains("HAS_H1=True"),
         "MS Word doğrulama başarısız: {}",

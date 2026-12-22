@@ -6,8 +6,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
 use anvilwrite_core::{
-    Alignment, Block, CaseTransform, Document, DocumentStats, DocumentTemplate, FindReplaceOptions,
-    ListKind, ParagraphStyle, SearchMatch, TextStyle, UndoHistory,
+    Alignment, Block, CaseTransform, ChangeKind, DiffLine, Document, DocumentStats,
+    DocumentTemplate, FindReplaceOptions, ListKind, ParagraphStyle, SearchMatch, TextStyle,
+    UndoHistory,
 };
 use anvilwrite_io::{open_document, save_document};
 use egui::{Color32, CornerRadius, Key, Pos2, Rect, Stroke, Vec2};
@@ -80,6 +81,8 @@ pub enum ActivePopup {
     PageSizePicker,
     TablePicker,
     SymbolPicker,
+    PageColorPicker,
+    PageBorderPicker,
 }
 
 /// Çoklu sekmede bekleyen arka plan belgesi durumu.
@@ -155,6 +158,18 @@ pub struct AnvilWriteApp {
     pub show_header_footer: bool,
     pub show_hyperlink: bool,
     pub show_templates: bool,
+    pub show_review_panel: bool,
+    pub show_watermark_modal: bool,
+    pub watermark_draft: String,
+    pub show_comment_modal: bool,
+    pub comment_draft: String,
+    pub show_footnote_modal: bool,
+    pub footnote_draft: String,
+    pub show_bookmark_modal: bool,
+    pub bookmark_draft: String,
+    pub show_diff_modal: bool,
+    pub diff_other_name: String,
+    pub diff_lines: Vec<DiffLine>,
     pub hyperlink_url: String,
     pub hyperlink_label: String,
 
@@ -235,6 +250,18 @@ impl AnvilWriteApp {
             show_header_footer: false,
             show_hyperlink: false,
             show_templates: false,
+            show_review_panel: false,
+            show_watermark_modal: false,
+            watermark_draft: "TASLAK".to_string(),
+            show_comment_modal: false,
+            comment_draft: String::new(),
+            show_footnote_modal: false,
+            footnote_draft: String::new(),
+            show_bookmark_modal: false,
+            bookmark_draft: String::new(),
+            show_diff_modal: false,
+            diff_other_name: String::new(),
+            diff_lines: Vec::new(),
             hyperlink_url: String::new(),
             hyperlink_label: String::new(),
             tabs: Vec::new(),
@@ -407,6 +434,39 @@ impl AnvilWriteApp {
                 p.set_plain_text_preserving_style(t);
             }
             self.status_message = format!("Simge eklendi: {}", sym);
+        }
+    }
+
+    /// Aktif paragrafa yapılan metin değişikliğini Track Changes açıksa kaydeder.
+    pub fn record_para_edit_if_tracked(&mut self, block_idx: usize, before: String, after: String) {
+        if self.doc.track_changes_enabled && before != after {
+            let author = self.settings.author_name.clone();
+            self.doc
+                .record_tracked_change(block_idx, author, ChangeKind::Edit, before, after);
+        }
+    }
+
+    /// Diskten başka bir belge seçip aktif belgeyle paragraf bazında karşılaştırır (Diff).
+    pub fn compare_with_file_dialog(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Karşılaştırılacak Belgeyi Seç")
+            .add_filter("Belgeler", &["docx", "md", "txt"])
+            .pick_file()
+        {
+            match open_document(&path) {
+                Ok(other) => {
+                    self.diff_other_name = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Diğer Belge")
+                        .to_string();
+                    self.diff_lines = anvilwrite_core::diff_documents(&self.doc, &other);
+                    self.show_diff_modal = true;
+                }
+                Err(e) => {
+                    self.status_message = format!("Karşılaştırma dosyası açılamadı: {}", e);
+                }
+            }
         }
     }
 
@@ -989,9 +1049,14 @@ impl AnvilWriteApp {
             self.draw_status_bar(ctx);
         }
 
-        // 3. Sol Gezinti Bölmesi (Başlıklar)
+        // 3. Sol Gezinti Bölmesi (Başlıklar & Yer İşaretleri)
         if self.settings.show_navigation_pane {
             editor::draw_navigation_pane(self, ctx);
+        }
+
+        // 3b. Sağ Gözden Geçir Paneli (Yorumlar & İzlenen Değişiklikler)
+        if self.show_review_panel {
+            editor::draw_review_panel(self, ctx);
         }
 
         // 4. Ana Sayfalanmış Belge Tuvali + Cetvel + Sağ Tık Menüsü + Mini Araç Çubuğu

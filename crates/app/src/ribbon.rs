@@ -1,7 +1,8 @@
 //! MS Word 365 Responsive Üst Bar, 8 Sekmeli Ribbon Şeridi ve Açılır Seçiciler.
 
 use anvilwrite_core::{
-    Alignment, Block, CaseTransform, ListKind, Orientation, PageMargins, PageSize, ParagraphStyle,
+    Alignment, Block, CaseTransform, ListKind, Orientation, PageBorderStyle, PageMargins, PageSize,
+    ParagraphStyle,
 };
 use egui::{
     Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2,
@@ -667,6 +668,56 @@ fn draw_insert_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
 }
 
 fn draw_design_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
+    ribbon_group(ui, pal, "Sayfa Arka Planı", |ui| {
+        if big_ribbon_btn(
+            ui,
+            pal,
+            IconKind::HeaderFooter,
+            "Filigran",
+            app.doc.page_setup.watermark.is_some(),
+        )
+        .clicked()
+        {
+            app.watermark_draft = app
+                .doc
+                .page_setup
+                .watermark
+                .as_ref()
+                .map(|w| w.text.clone())
+                .unwrap_or_else(|| "TASLAK".to_string());
+            app.show_watermark_modal = true;
+        }
+        let pc_resp = big_ribbon_btn(
+            ui,
+            pal,
+            IconKind::Theme,
+            "Sayfa\nRengi",
+            app.doc.page_setup.page_color.is_some(),
+        );
+        if pc_resp.clicked() {
+            toggle_popup(app, ActivePopup::PageColorPicker, pc_resp.rect.left_bottom());
+        }
+        let pb_resp = big_ribbon_btn(
+            ui,
+            pal,
+            IconKind::Margins,
+            "Sayfa\nKenarlığı",
+            app.doc.page_setup.page_border != PageBorderStyle::None,
+        );
+        if pb_resp.clicked() {
+            toggle_popup(app, ActivePopup::PageBorderPicker, pb_resp.rect.left_bottom());
+        }
+        if big_ribbon_btn(ui, pal, IconKind::Template, "Kapak\nSayfası", false).clicked() {
+            app.snapshot_before_edit();
+            let title = app.doc.title.clone();
+            let author = app.settings.author_name.clone();
+            app.doc
+                .insert_cover_page(&title, "Anvil Office Suite Belgesi", &author);
+            app.active_block = 0;
+            app.scroll_to_block = Some(0);
+            app.status_message = "Kapak sayfası belge başına eklendi.".to_string();
+        }
+    });
     ribbon_group(ui, pal, "Uygulama Teması", |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -739,6 +790,18 @@ fn draw_layout_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
         }
     });
 
+    ribbon_group(ui, pal, "Sütunlar", |ui| {
+        ui.horizontal(|ui| {
+            for (lbl, cols) in [("1 Sütun", 1u8), ("2 Sütun", 2u8), ("3 Sütun", 3u8)] {
+                if small_ribbon_row_btn(ui, pal, lbl, app.doc.page_setup.column_count == cols).clicked() {
+                    app.snapshot_before_edit();
+                    app.doc.page_setup.column_count = cols;
+                    app.status_message = format!("Sayfa düzeni {} sütun olarak ayarlandı.", cols);
+                }
+            }
+        });
+    });
+
     ribbon_group(ui, pal, "Paragraf Aralığı", |ui| {
         if let Some(p) = app
             .doc
@@ -775,7 +838,14 @@ fn draw_layout_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
 }
 
 fn draw_references_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
-    ribbon_group(ui, pal, "Belge Yapısı", |ui| {
+    ribbon_group(ui, pal, "İçindekiler Tablosu", |ui| {
+        if big_ribbon_btn(ui, pal, IconKind::Template, "İçindekiler\n(TOC)", false).clicked() {
+            app.snapshot_before_edit();
+            let n = app.doc.insert_or_update_toc();
+            app.active_block = 0;
+            app.scroll_to_block = Some(0);
+            app.status_message = format!("İçindekiler tablosu güncellendi ({} başlık).", n);
+        }
         if big_ribbon_btn(
             ui,
             pal,
@@ -788,8 +858,15 @@ fn draw_references_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalett
             app.settings.show_navigation_pane = !app.settings.show_navigation_pane;
             app.settings.save();
         }
-        if big_ribbon_btn(ui, pal, IconKind::Hyperlink, "Köprü\nEkle", false).clicked() {
-            app.show_hyperlink = true;
+    });
+    ribbon_group(ui, pal, "Dipnot ve Yer İşareti", |ui| {
+        if big_ribbon_btn(ui, pal, IconKind::WordCount, "Dipnot\nEkle", app.show_footnote_modal).clicked() {
+            app.footnote_draft.clear();
+            app.show_footnote_modal = true;
+        }
+        if big_ribbon_btn(ui, pal, IconKind::Hyperlink, "Yer\nİşareti", app.show_bookmark_modal).clicked() {
+            app.bookmark_draft.clear();
+            app.show_bookmark_modal = true;
         }
     });
     ribbon_group(ui, pal, "Hızlı Başlık Ekle", |ui| {
@@ -808,22 +885,72 @@ fn draw_references_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalett
 }
 
 fn draw_review_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
-    ribbon_group(ui, pal, "Yazım ve İstatistik", |ui| {
+    ribbon_group(ui, pal, "Yorumlar", |ui| {
+        if big_ribbon_btn(ui, pal, IconKind::NewDoc, "Yeni\nYorum", app.show_comment_modal).clicked() {
+            app.comment_draft.clear();
+            app.show_comment_modal = true;
+        }
+        if big_ribbon_btn(
+            ui,
+            pal,
+            IconKind::NavPane,
+            &format!("Panel\n({})", app.doc.comments.len() + app.doc.tracked_changes.len()),
+            app.show_review_panel,
+        )
+        .clicked()
+        {
+            app.show_review_panel = !app.show_review_panel;
+        }
+    });
+    ribbon_group(ui, pal, "Değişiklikleri İzle", |ui| {
+        if big_ribbon_btn(
+            ui,
+            pal,
+            IconKind::Replace,
+            if app.doc.track_changes_enabled { "İzleme:\nAÇIK" } else { "İzleme:\nKapalı" },
+            app.doc.track_changes_enabled,
+        )
+        .clicked()
+        {
+            app.doc.track_changes_enabled = !app.doc.track_changes_enabled;
+            if app.doc.track_changes_enabled {
+                app.show_review_panel = true;
+            }
+            app.status_message = if app.doc.track_changes_enabled {
+                "Değişiklikleri İzle etkinleştirildi.".to_string()
+            } else {
+                "Değişiklikleri İzle kapatıldı.".to_string()
+            };
+        }
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            if small_ribbon_row_btn(ui, pal, "Tümünü Kabul Et", false).clicked() {
+                app.snapshot_before_edit();
+                app.doc.accept_all_tracked_changes();
+                app.status_message = "Tüm izlenen değişiklikler kabul edildi.".to_string();
+            }
+            if small_ribbon_row_btn(ui, pal, "Tümünü Reddet", false).clicked() {
+                app.snapshot_before_edit();
+                app.doc.reject_all_tracked_changes();
+                app.status_message = "Tüm izlenen değişiklikler geri alındı.".to_string();
+            }
+        });
+    });
+    ribbon_group(ui, pal, "Karşılaştır ve Say", |ui| {
+        if big_ribbon_btn(ui, pal, IconKind::OpenFolder, "Belge\nKarşılaştır", app.show_diff_modal).clicked() {
+            app.compare_with_file_dialog();
+        }
         if big_ribbon_btn(ui, pal, IconKind::WordCount, "Sözcük\nSayımı", app.show_word_count).clicked() {
             app.show_word_count = true;
         }
-        if big_ribbon_btn(ui, pal, IconKind::Search, "Bul ve\nDeğiştir", app.show_find_replace).clicked() {
-            app.show_find_replace = true;
-            app.refresh_search();
-        }
     });
-    ribbon_group(ui, pal, "Türkçe Harf Dönüştürücü", |ui| {
+    ribbon_group(ui, pal, "Türkçe Harf", |ui| {
         ui.horizontal(|ui| {
             for &(label, mode) in &[
-                ("TÜMÜ BÜYÜK", CaseTransform::Uppercase),
-                ("tümü küçük", CaseTransform::Lowercase),
-                ("Her Sözcük Büyük", CaseTransform::TitleCase),
-                ("Tümce düzeni", CaseTransform::SentenceCase),
+                ("BÜYÜK", CaseTransform::Uppercase),
+                ("küçük", CaseTransform::Lowercase),
+                ("Başlık", CaseTransform::TitleCase),
+                ("Tümce", CaseTransform::SentenceCase),
             ] {
                 if small_ribbon_row_btn(ui, pal, label, false).clicked() {
                     app.transform_active_case(mode);
@@ -1161,6 +1288,49 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         }
                         if let Some(s) = picked {
                             app.insert_symbol(s);
+                            app.active_popup = ActivePopup::None;
+                        }
+                    }
+                    ActivePopup::PageColorPicker => {
+                        ui.label(egui::RichText::new("Sayfa Arka Plan Rengi").font(bold_font(11.5)));
+                        ui.add_space(4.0);
+                        if ui.button("Varsayılan (Beyaz)").clicked() {
+                            app.snapshot_before_edit();
+                            app.doc.page_setup.page_color = None;
+                            app.active_popup = ActivePopup::None;
+                        }
+                        ui.add_space(4.0);
+                        if let Some(col) = draw_color_grid(ui) {
+                            app.snapshot_before_edit();
+                            app.doc.page_setup.page_color = Some(col);
+                            app.active_popup = ActivePopup::None;
+                        }
+                    }
+                    ActivePopup::PageBorderPicker => {
+                        ui.label(egui::RichText::new("Sayfa Kenarlığı").font(bold_font(11.5)));
+                        for &st in &[
+                            PageBorderStyle::None,
+                            PageBorderStyle::Thin,
+                            PageBorderStyle::Double,
+                            PageBorderStyle::Accent,
+                        ] {
+                            if ui
+                                .selectable_label(app.doc.page_setup.page_border == st, st.label_tr())
+                                .clicked()
+                            {
+                                app.snapshot_before_edit();
+                                app.doc.page_setup.page_border = st;
+                                app.active_popup = ActivePopup::None;
+                            }
+                        }
+                        ui.separator();
+                        ui.label(egui::RichText::new("Kenarlık Rengi").font(regular_font(10.5)));
+                        if let Some(col) = draw_color_grid(ui) {
+                            app.snapshot_before_edit();
+                            app.doc.page_setup.page_border_color = col;
+                            if app.doc.page_setup.page_border == PageBorderStyle::None {
+                                app.doc.page_setup.page_border = PageBorderStyle::Thin;
+                            }
                             app.active_popup = ActivePopup::None;
                         }
                     }

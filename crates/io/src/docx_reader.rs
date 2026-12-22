@@ -6,9 +6,9 @@ use std::io::Read;
 use std::path::Path;
 
 use anvilwrite_core::{
-    Alignment, Block, ColorRgb, Document, ImageBlock, ListKind, Orientation, PageMargins,
-    PageSetup, PageSize, Paragraph, ParagraphStyle, TableBlock, TableCell, TextRun, TextStyle,
-    PT_PER_MM, TWIPS_PER_PT,
+    Alignment, Block, ColorRgb, Document, DocumentComment, ImageBlock, ListKind, Orientation,
+    PageBorderStyle, PageMargins, PageSetup, PageSize, Paragraph, ParagraphStyle, TableBlock,
+    TableCell, TextRun, TextStyle, PT_PER_MM, TWIPS_PER_PT,
 };
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -78,8 +78,71 @@ pub fn read_docx(path: &Path) -> Result<Document, IoError> {
         .ok_or_else(|| IoError::InvalidFormat("word/document.xml bulunamadı".to_string()))?;
 
     parse_document_xml(&doc_xml, &rels, &numbering_map, &media_files, &mut doc)?;
+
+    // 6. Yorumlar (`word/comments.xml`)
+    if let Some(comments_xml) = read_zip_string(&mut archive, "word/comments.xml") {
+        parse_comments_xml(&comments_xml, &mut doc);
+    }
+
     doc.ensure_non_empty();
     Ok(doc)
+}
+
+fn parse_comments_xml(xml: &str, doc: &mut Document) {
+    let mut reader = Reader::from_str(xml);
+    let mut buf = Vec::new();
+    let mut cur_author = String::new();
+    let mut cur_date = String::new();
+    let mut cur_text = String::new();
+    let mut in_comment = false;
+    let mut in_t = false;
+    let first_pid = doc
+        .blocks
+        .first()
+        .and_then(|b| b.as_paragraph())
+        .map(|p| p.id)
+        .unwrap_or(1);
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => {
+                let tag = local_name_str(e.name().as_ref());
+                if tag == "comment" {
+                    in_comment = true;
+                    cur_author = get_attr(&e, "author").unwrap_or_else(|| "Yazar".to_string());
+                    cur_date = get_attr(&e, "date").unwrap_or_default();
+                    cur_text.clear();
+                } else if tag == "t" && in_comment {
+                    in_t = true;
+                }
+            }
+            Ok(Event::Text(t)) if in_t => {
+                if let Ok(s) = t.unescape() {
+                    cur_text.push_str(&s);
+                }
+            }
+            Ok(Event::End(e)) => {
+                let tag = local_name_str(e.name().as_ref());
+                if tag == "t" {
+                    in_t = false;
+                } else if tag == "comment" && in_comment {
+                    let id = doc.alloc_id();
+                    doc.comments.push(DocumentComment {
+                        id,
+                        paragraph_id: first_pid,
+                        author: std::mem::take(&mut cur_author),
+                        date: std::mem::take(&mut cur_date),
+                        text: std::mem::take(&mut cur_text),
+                        resolved: false,
+                    });
+                    in_comment = false;
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
 }
 
 fn read_zip_string(archive: &mut ZipArchive<File>, name: &str) -> Option<String> {
@@ -352,6 +415,11 @@ fn parse_document_xml(
                             cur_drawing_rid = Some(rid);
                         }
                     }
+                    "background" => {
+                        if let Some(col) = get_attr(&e, "color") {
+                            doc.page_setup.page_color = ColorRgb::from_hex(&col);
+                        }
+                    }
                     "sectPr" => in_sectpr = true,
                     _ => {
                         if in_tcpr {
@@ -394,6 +462,10 @@ fn parse_document_xml(
                     apply_rpr_element(&tag, &e, &mut cur_run_style);
                 } else if in_sectpr {
                     apply_sectpr_element(&tag, &e, &mut doc.page_setup);
+                } else if tag == "background" {
+                    if let Some(col) = get_attr(&e, "color") {
+                        doc.page_setup.page_color = ColorRgb::from_hex(&col);
+                    }
                 } else if in_r {
                     if tag == "br" {
                         if get_attr(&e, "type").as_deref() == Some("page") {
@@ -716,6 +788,23 @@ fn apply_sectpr_element(tag: &str, e: &quick_xml::events::BytesStart<'_>, setup:
         }
         "titlePg" => {
             setup.different_first_page = is_ooxml_bool_on(e);
+        }
+        "cols" => {
+            if let Some(n) = get_attr(e, "num").and_then(|s| s.parse::<u8>().ok()) {
+                setup.column_count = n.clamp(1, 3);
+            }
+        }
+        "top" | "bottom" | "left" | "right" => {
+            if let Some(val) = get_attr(e, "val") {
+                if val.eq_ignore_ascii_case("double") {
+                    setup.page_border = PageBorderStyle::Double;
+                } else if !val.eq_ignore_ascii_case("none") && !val.eq_ignore_ascii_case("nil") {
+                    setup.page_border = PageBorderStyle::Thin;
+                }
+                if let Some(col) = get_attr(e, "color").and_then(|c| ColorRgb::from_hex(&c)) {
+                    setup.page_border_color = col;
+                }
+            }
         }
         _ => {}
     }

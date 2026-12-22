@@ -276,21 +276,55 @@ pub fn write_printable_html(doc: &Document, path: &Path) -> Result<(), IoError> 
         "body {{ font-family: '{}', 'Segoe UI', Calibri, sans-serif; font-size: {}pt; color: #1b1f24; background: #e8ecf1; margin: 0; padding: 24px; }}\n",
         doc.default_font, doc.default_font_size
     ));
+    let page_bg_css = doc
+        .page_setup
+        .page_color
+        .map(|c| format!("#{}", c.to_hex()))
+        .unwrap_or_else(|| "#fff".to_string());
+    let border_css = match doc.page_setup.page_border {
+        anvilwrite_core::PageBorderStyle::None => String::new(),
+        anvilwrite_core::PageBorderStyle::Thin => {
+            format!("border:1px solid #{};", doc.page_setup.page_border_color.to_hex())
+        }
+        anvilwrite_core::PageBorderStyle::Double => {
+            format!("border:4px double #{};", doc.page_setup.page_border_color.to_hex())
+        }
+        anvilwrite_core::PageBorderStyle::Accent => {
+            format!("border:3px solid #{};", doc.page_setup.page_border_color.to_hex())
+        }
+    };
+    let cols_css = if doc.page_setup.column_count > 1 {
+        format!("column-count:{};column-gap:24pt;", doc.page_setup.column_count)
+    } else {
+        String::new()
+    };
     html.push_str(&format!(
-        ".page {{ width: {}mm; min-height: {}mm; margin: 0 auto; background: #fff; box-shadow: 0 4px 20px rgba(0,0,0,0.12); padding: {}mm {}mm {}mm {}mm; box-sizing: border-box; }}\n",
-        w_mm, h_mm, m.top_mm, m.right_mm, m.bottom_mm, m.left_mm
+        ".page {{ position:relative; width: {}mm; min-height: {}mm; margin: 0 auto; background: {}; box-shadow: 0 4px 20px rgba(0,0,0,0.12); padding: {}mm {}mm {}mm {}mm; box-sizing: border-box; {} }}\n",
+        w_mm, h_mm, page_bg_css, m.top_mm, m.right_mm, m.bottom_mm, m.left_mm, border_css
     ));
+    html.push_str(&format!(".content {{ {} }}\n", cols_css));
+    html.push_str(".watermark { position:absolute; top:42%; left:50%; transform:translate(-50%,-50%) rotate(-35deg); font-size:64pt; font-weight:700; pointer-events:none; user-select:none; white-space:nowrap; }\n");
     html.push_str("@media print { body { background: #fff; padding: 0; } .page { box-shadow: none; width: auto; min-height: auto; padding: 0; } .page-break { page-break-before: always; } }\n");
     html.push_str(".doc-header { color: #7f7f7f; font-size: 9pt; text-align: right; border-bottom: 1px solid #e6e9ef; padding-bottom: 6px; margin-bottom: 14px; }\n");
     html.push_str(".doc-footer { color: #7f7f7f; font-size: 9pt; text-align: center; border-top: 1px solid #e6e9ef; padding-top: 6px; margin-top: 24px; }\n");
     html.push_str("hr { border: none; border-top: 1px solid #c4cbd4; margin: 12px 0; }\n");
     html.push_str("</style></head><body><div class=\"page\">");
+    if let Some(wm) = &doc.page_setup.watermark {
+        html.push_str(&format!(
+            "<div class=\"watermark\" style=\"color:#{};opacity:{:.2};\">",
+            wm.color.to_hex(),
+            wm.opacity
+        ));
+        push_xml_escaped(&mut html, &wm.text);
+        html.push_str("</div>");
+    }
 
     if !doc.page_setup.header_text.trim().is_empty() {
         html.push_str("<div class=\"doc-header\">");
         push_xml_escaped(&mut html, &doc.page_setup.header_text);
         html.push_str("</div>");
     }
+    html.push_str("<div class=\"content\">");
 
     for (idx, block) in doc.blocks.iter().enumerate() {
         match block {
@@ -446,6 +480,16 @@ pub fn write_printable_html(doc: &Document, path: &Path) -> Result<(), IoError> 
         }
     }
 
+    html.push_str("</div>");
+    if !doc.footnotes.is_empty() {
+        html.push_str("<hr/><div style=\"font-size:9pt;color:#555;\">");
+        for (i, f) in doc.footnotes.iter().enumerate() {
+            html.push_str(&format!("<div><sup>{}</sup> ", i + 1));
+            push_xml_escaped(&mut html, &f.text);
+            html.push_str("</div>");
+        }
+        html.push_str("</div>");
+    }
     if !doc.page_setup.footer_text.trim().is_empty() {
         html.push_str("<div class=\"doc-footer\">");
         push_xml_escaped(&mut html, &doc.page_setup.footer_text);

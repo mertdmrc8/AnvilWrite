@@ -2,6 +2,7 @@
 
 pub mod document;
 pub mod page;
+pub mod review;
 pub mod style;
 pub mod templates;
 
@@ -10,7 +11,13 @@ pub use document::{
     SearchMatch, TableBlock, TableCell, TextRun, UndoHistory,
 };
 pub use templates::DocumentTemplate;
-pub use page::{Orientation, PageMargins, PageSetup, PageSize, PT_PER_MM, PX_PER_PT, TWIPS_PER_PT};
+pub use page::{
+    Orientation, PageBorderStyle, PageMargins, PageSetup, PageSize, Watermark, PT_PER_MM,
+    PX_PER_PT, TWIPS_PER_PT,
+};
+pub use review::{
+    diff_documents, Bookmark, ChangeKind, DiffLine, DocumentComment, Footnote, TrackedChange,
+};
 pub use style::{
     to_lower_tr, to_upper_tr, transform_text_tr, Alignment, CaseTransform, ColorRgb, ListKind,
     ParagraphStyle, TextStyle,
@@ -160,5 +167,42 @@ mod tests {
             let built = tpl.build("Calibri", "Test");
             assert!(!built.blocks.is_empty());
         }
+    }
+
+    #[test]
+    fn test_phase3_toc_cover_comments_footnotes_track_changes_and_diff() {
+        let mut doc = Document::new_blank("Rapor", "Calibri", 11.0);
+        doc.blocks.clear();
+        doc.push_paragraph("Giriş Bölümü", ParagraphStyle::Heading1);
+        let p1_idx = doc.push_paragraph("İlk paragraf metni.", ParagraphStyle::Normal);
+        doc.push_paragraph("Sonuç Bölümü", ParagraphStyle::Heading1);
+
+        let toc_count = doc.insert_or_update_toc();
+        assert_eq!(toc_count, 2);
+        assert_eq!(doc.blocks[0].as_paragraph().unwrap().plain_text(), "İÇİNDEKİLER");
+
+        doc.insert_cover_page("AnvilWrite Raporu", "2026 Değerlendirmesi", "mertdmrc8");
+        assert!(doc.blocks.iter().any(|b| matches!(b, Block::PageBreak)));
+
+        let pid = doc.blocks[p1_idx].as_paragraph().map(|p| p.id).unwrap_or(1);
+        doc.add_comment(pid, "mertdmrc8".into(), "22.12.2026".into(), "Kontrol edildi.".into());
+        assert_eq!(doc.comments.len(), 1);
+        let fn_num = doc.add_footnote(pid, "Kaynak: Anvil Teknik Notu".into());
+        assert_eq!(fn_num, 1);
+        doc.add_bookmark("ozet".into(), 0);
+        assert_eq!(doc.bookmarks.len(), 1);
+
+        doc.track_changes_enabled = true;
+        let idx = doc.push_paragraph("Yeni metin", ParagraphStyle::Normal);
+        doc.record_tracked_change(idx, "mertdmrc8".into(), ChangeKind::Edit, "Eski metin".into(), "Yeni metin".into());
+        assert_eq!(doc.tracked_changes.len(), 1);
+        let cid = doc.tracked_changes[0].id;
+        doc.reject_tracked_change(cid);
+        assert_eq!(doc.blocks[idx].as_paragraph().unwrap().plain_text(), "Eski metin");
+
+        let mut doc_b = doc.clone();
+        doc_b.push_paragraph("Eklenen yeni satır", ParagraphStyle::Normal);
+        let diff = diff_documents(&doc, &doc_b);
+        assert!(diff.iter().any(|d| matches!(d, DiffLine::Added(s) if s == "Eklenen yeni satır")));
     }
 }

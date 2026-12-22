@@ -228,3 +228,37 @@ fn test_phase2_multitab_templates_tables_images_and_symbols() {
     app.close_doc_tab(2);
     assert_eq!(app.tabs.len(), 2);
 }
+
+#[test]
+fn test_phase3_design_toc_review_panel_and_diff_ui() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+    app.doc.push_paragraph("Bölüm 1", ParagraphStyle::Heading1);
+    app.doc.push_paragraph("Detay paragrafı.", ParagraphStyle::Normal);
+    app.doc.insert_or_update_toc();
+    app.doc.insert_cover_page("Test Kapak", "Alt Başlık", "mertdmrc8");
+    app.doc.page_setup.watermark = Some(anvilwrite_core::Watermark::preset("TASLAK"));
+    app.doc.page_setup.page_color = Some(anvilwrite_core::ColorRgb::new(250, 252, 255));
+    app.doc.page_setup.page_border = anvilwrite_core::PageBorderStyle::Double;
+    app.doc.page_setup.column_count = 2;
+
+    let pid = app.doc.blocks[0].as_paragraph().unwrap().id;
+    app.doc.add_comment(pid, "mertdmrc8".into(), "22.12.2026".into(), "Harika".into());
+    app.doc.add_footnote(pid, "Kaynak 1".into());
+    app.doc.add_bookmark("Giris".into(), 0);
+    app.doc.track_changes_enabled = true;
+    app.record_para_edit_if_tracked(0, "Eski".into(), "Yeni".into());
+
+    app.show_review_panel = true;
+    app.show_watermark_modal = true;
+    app.show_comment_modal = true;
+    app.show_footnote_modal = true;
+    app.show_bookmark_modal = true;
+    app.diff_other_name = "karsilastirma.docx".into();
+    app.diff_lines = anvilwrite_core::diff_documents(&app.doc, &app.doc);
+    app.show_diff_modal = true;
+
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    run_frame_at(&mut app, &ctx, Vec2::new(920.0, 560.0));
+    assert!(app.telemetry.top_bar_left_end_x <= app.telemetry.top_bar_right_start_x + 1.0);
+}

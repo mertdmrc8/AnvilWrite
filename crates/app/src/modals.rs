@@ -1,6 +1,6 @@
 //! AnvilWrite Modalları: Bul & Değiştir, Sözcük Sayımı, Üst/Alt Bilgi, Köprü, Ayarlar (Ctrl+,), Güncelleme ve Kapanış Onayı.
 
-use anvilwrite_core::{Block, DocumentTemplate, PageSize, TextRun, TextStyle};
+use anvilwrite_core::{Block, DiffLine, DocumentTemplate, PageSize, TextRun, TextStyle, Watermark};
 use egui::{Align2, Color32, CornerRadius, Stroke, Vec2};
 
 use crate::app::{AnvilWriteApp, SettingsCategory};
@@ -16,6 +16,11 @@ pub fn draw_all_modals(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     draw_header_footer_modal(app, ctx);
     draw_hyperlink_modal(app, ctx);
     draw_templates_modal(app, ctx);
+    draw_watermark_modal(app, ctx);
+    draw_comment_modal(app, ctx);
+    draw_footnote_modal(app, ctx);
+    draw_bookmark_modal(app, ctx);
+    draw_diff_modal(app, ctx);
     draw_settings_modal(app, ctx);
     draw_update_modal(app, ctx);
     draw_close_confirm_modal(app, ctx);
@@ -337,6 +342,262 @@ fn draw_templates_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     }
     if !open {
         app.show_templates = false;
+    }
+}
+
+fn draw_watermark_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_watermark_modal {
+        return;
+    }
+    let pal = app.palette();
+    let mut open = true;
+    egui::Window::new("Filigran (Watermark) Ayarları")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(egui::RichText::new("Hazır Filigranlar:").font(bold_font(11.5)));
+            ui.horizontal(|ui| {
+                for preset in ["TASLAK", "GİZLİ", "ÖRNEK", "KOPYALAMAYIN"] {
+                    if ui.button(preset).clicked() {
+                        app.watermark_draft = preset.to_string();
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            ui.label("Özel Filigran Metni:");
+            ui.add(egui::TextEdit::singleline(&mut app.watermark_draft).desired_width(340.0));
+            ui.add_space(10.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if fluent_primary_btn(ui, &pal, "Uygula").clicked() {
+                    let txt = app.watermark_draft.trim().to_string();
+                    app.snapshot_before_edit();
+                    app.doc.page_setup.watermark = if txt.is_empty() {
+                        None
+                    } else {
+                        Some(Watermark::preset(txt))
+                    };
+                    app.show_watermark_modal = false;
+                }
+                if fluent_danger_btn(ui, &pal, "Kaldır").clicked() {
+                    app.snapshot_before_edit();
+                    app.doc.page_setup.watermark = None;
+                    app.show_watermark_modal = false;
+                }
+            });
+        });
+    if !open {
+        app.show_watermark_modal = false;
+    }
+}
+
+fn draw_comment_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_comment_modal {
+        return;
+    }
+    let pal = app.palette();
+    let mut open = true;
+    egui::Window::new("Yeni Yorum Ekle")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label("Aktif paragraf için yorumunuz:");
+            ui.add(
+                egui::TextEdit::multiline(&mut app.comment_draft)
+                    .desired_width(340.0)
+                    .desired_rows(3),
+            );
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if fluent_primary_btn(ui, &pal, "Yorum Ekle").clicked()
+                    && !app.comment_draft.trim().is_empty()
+                {
+                    let pid = app
+                        .doc
+                        .blocks
+                        .get(app.active_block)
+                        .and_then(|b| b.as_paragraph())
+                        .map(|p| p.id)
+                        .unwrap_or(1);
+                    let txt = app.comment_draft.trim().to_string();
+                    let author = app.settings.author_name.clone();
+                    app.snapshot_before_edit();
+                    app.doc.add_comment(pid, author, "22.12.2026".to_string(), txt);
+                    app.show_review_panel = true;
+                    app.show_comment_modal = false;
+                }
+                if fluent_secondary_btn(ui, &pal, "İptal").clicked() {
+                    app.show_comment_modal = false;
+                }
+            });
+        });
+    if !open {
+        app.show_comment_modal = false;
+    }
+}
+
+fn draw_footnote_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_footnote_modal {
+        return;
+    }
+    let pal = app.palette();
+    let mut open = true;
+    egui::Window::new("Dipnot Ekle")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label("Dipnot metni (sayfa altında numaralanır):");
+            ui.add(egui::TextEdit::singleline(&mut app.footnote_draft).desired_width(340.0));
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if fluent_primary_btn(ui, &pal, "Ekle").clicked()
+                    && !app.footnote_draft.trim().is_empty()
+                {
+                    let pid = app
+                        .doc
+                        .blocks
+                        .get(app.active_block)
+                        .and_then(|b| b.as_paragraph())
+                        .map(|p| p.id)
+                        .unwrap_or(1);
+                    let txt = app.footnote_draft.trim().to_string();
+                    app.snapshot_before_edit();
+                    let n = app.doc.add_footnote(pid, txt);
+                    app.status_message = format!("Dipnot [{}] eklendi.", n);
+                    app.show_footnote_modal = false;
+                }
+                if fluent_secondary_btn(ui, &pal, "İptal").clicked() {
+                    app.show_footnote_modal = false;
+                }
+            });
+        });
+    if !open {
+        app.show_footnote_modal = false;
+    }
+}
+
+fn draw_bookmark_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_bookmark_modal {
+        return;
+    }
+    let pal = app.palette();
+    let mut open = true;
+    egui::Window::new("Yer İşareti (Bookmark) Ekle")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.label("Yer işareti adı:");
+            ui.add(
+                egui::TextEdit::singleline(&mut app.bookmark_draft)
+                    .hint_text("Ör: YoneticiOzeti")
+                    .desired_width(320.0),
+            );
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if fluent_primary_btn(ui, &pal, "Ekle").clicked()
+                    && !app.bookmark_draft.trim().is_empty()
+                {
+                    let name = app.bookmark_draft.trim().to_string();
+                    let idx = app.active_block;
+                    app.snapshot_before_edit();
+                    app.doc.add_bookmark(name.clone(), idx);
+                    app.settings.show_navigation_pane = true;
+                    app.status_message = format!("Yer işareti eklendi: {}", name);
+                    app.show_bookmark_modal = false;
+                }
+                if fluent_secondary_btn(ui, &pal, "İptal").clicked() {
+                    app.show_bookmark_modal = false;
+                }
+            });
+        });
+    if !open {
+        app.show_bookmark_modal = false;
+    }
+}
+
+fn draw_diff_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_diff_modal {
+        return;
+    }
+    let pal = app.palette();
+    let mut open = true;
+    egui::Window::new(format!("Belge Karşılaştırma — {}", app.diff_other_name))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(580.0);
+            let added = app
+                .diff_lines
+                .iter()
+                .filter(|d| matches!(d, DiffLine::Added(_) | DiffLine::Modified { .. }))
+                .count();
+            let removed = app
+                .diff_lines
+                .iter()
+                .filter(|d| matches!(d, DiffLine::Removed(_) | DiffLine::Modified { .. }))
+                .count();
+            ui.label(
+                egui::RichText::new(format!(
+                    "Fark Özeti: +{} ekleme/değişiklik, -{} silme/eski satır",
+                    added, removed
+                ))
+                .font(bold_font(12.0))
+                .color(pal.word_blue_bright),
+            );
+            ui.separator();
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                for line in &app.diff_lines {
+                    match line {
+                        DiffLine::Unchanged(s) => {
+                            ui.label(egui::RichText::new(format!("  {}", s)).color(pal.text_muted));
+                        }
+                        DiffLine::Added(s) => {
+                            ui.label(
+                                egui::RichText::new(format!("+ {}", s))
+                                    .color(Color32::from_rgb(34, 197, 94)),
+                            );
+                        }
+                        DiffLine::Removed(s) => {
+                            ui.label(
+                                egui::RichText::new(format!("- {}", s))
+                                    .color(Color32::from_rgb(239, 68, 68)),
+                            );
+                        }
+                        DiffLine::Modified { left, right } => {
+                            ui.label(
+                                egui::RichText::new(format!("- {}", left))
+                                    .color(Color32::from_rgb(239, 68, 68)),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!("+ {}", right))
+                                    .color(Color32::from_rgb(34, 197, 94)),
+                            );
+                        }
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if fluent_primary_btn(ui, &pal, "Kapat").clicked() {
+                    app.show_diff_modal = false;
+                }
+            });
+        });
+    if !open {
+        app.show_diff_modal = false;
     }
 }
 

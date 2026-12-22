@@ -5,8 +5,8 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use anvilwrite_core::{
-    Alignment, Block, ColorRgb, Document, ImageBlock, ListKind, Orientation, Paragraph,
-    ParagraphStyle, TableBlock, TextRun,
+    Alignment, Block, ColorRgb, Document, ImageBlock, ListKind, Orientation, PageBorderStyle,
+    Paragraph, ParagraphStyle, TableBlock, TextRun,
 };
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -22,9 +22,11 @@ pub fn write_docx(doc: &Document, path: &Path) -> Result<(), IoError> {
         .compression_method(CompressionMethod::Deflated)
         .compression_level(Some(1));
 
-    let has_header = !doc.page_setup.header_text.trim().is_empty();
+    let has_header = !doc.page_setup.header_text.trim().is_empty()
+        || doc.page_setup.watermark.is_some();
     let has_footer =
         !doc.page_setup.footer_text.trim().is_empty() || doc.page_setup.show_page_numbers;
+    let has_comments = !doc.comments.is_empty();
 
     // Köprü (hyperlink) ve gömülü görsel ilişkilerini önceden topla
     let mut hyperlinks: Vec<(String, String)> = Vec::new();
@@ -57,7 +59,9 @@ pub fn write_docx(doc: &Document, path: &Path) -> Result<(), IoError> {
 
     // 1. `[Content_Types].xml`
     zip.start_file("[Content_Types].xml", opts)?;
-    zip.write_all(build_content_types(has_header, has_footer, !images.is_empty()).as_bytes())?;
+    zip.write_all(
+        build_content_types(has_header, has_footer, !images.is_empty(), has_comments).as_bytes(),
+    )?;
 
     // 2. `_rels/.rels`
     zip.start_file("_rels/.rels", opts)?;
@@ -71,7 +75,9 @@ pub fn write_docx(doc: &Document, path: &Path) -> Result<(), IoError> {
 
     // 4. `word/_rels/document.xml.rels`
     zip.start_file("word/_rels/document.xml.rels", opts)?;
-    zip.write_all(build_document_rels(has_header, has_footer, &hyperlinks, &images).as_bytes())?;
+    zip.write_all(
+        build_document_rels(has_header, has_footer, has_comments, &hyperlinks, &images).as_bytes(),
+    )?;
 
     // 4b. Gömülü görseller (`word/media/*`)
     let store_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
@@ -90,10 +96,19 @@ pub fn write_docx(doc: &Document, path: &Path) -> Result<(), IoError> {
     zip.start_file("word/numbering.xml", opts)?;
     zip.write_all(NUMBERING_XML.as_bytes())?;
 
-    // 7. İsteğe bağlı `word/header1.xml` ve `word/footer1.xml`
+    // 7. İsteğe bağlı `word/header1.xml`, `word/footer1.xml` ve `word/comments.xml`
     if has_header {
         zip.start_file("word/header1.xml", opts)?;
-        zip.write_all(build_header_xml(&doc.page_setup.header_text).as_bytes())?;
+        let hdr_text = if let Some(wm) = &doc.page_setup.watermark {
+            if doc.page_setup.header_text.trim().is_empty() {
+                format!("[{}]", wm.text)
+            } else {
+                format!("{}  [{}]", doc.page_setup.header_text.trim(), wm.text)
+            }
+        } else {
+            doc.page_setup.header_text.clone()
+        };
+        zip.write_all(build_header_xml(&hdr_text).as_bytes())?;
     }
     if has_footer {
         zip.start_file("word/footer1.xml", opts)?;
@@ -101,6 +116,10 @@ pub fn write_docx(doc: &Document, path: &Path) -> Result<(), IoError> {
             build_footer_xml(&doc.page_setup.footer_text, doc.page_setup.show_page_numbers)
                 .as_bytes(),
         )?;
+    }
+    if has_comments {
+        zip.start_file("word/comments.xml", opts)?;
+        zip.write_all(build_comments_xml(doc).as_bytes())?;
     }
 
     // 8. `word/document.xml` (doğrudan akış halinde yaz — büyük belgelerde RAM sıfıra yakın!)
@@ -111,8 +130,13 @@ pub fn write_docx(doc: &Document, path: &Path) -> Result<(), IoError> {
     Ok(())
 }
 
-fn build_content_types(has_header: bool, has_footer: bool, has_images: bool) -> String {
-    let mut s = String::with_capacity(1280);
+fn build_content_types(
+    has_header: bool,
+    has_footer: bool,
+    has_images: bool,
+    has_comments: bool,
+) -> String {
+    let mut s = String::with_capacity(1400);
     s.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
     s.push_str(r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">"#);
     s.push_str(r#"<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>"#);
@@ -130,6 +154,9 @@ fn build_content_types(has_header: bool, has_footer: bool, has_images: bool) -> 
     }
     if has_footer {
         s.push_str(r#"<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>"#);
+    }
+    if has_comments {
+        s.push_str(r#"<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>"#);
     }
     s.push_str(r#"<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>"#);
     s.push_str(r#"<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>"#);
@@ -168,10 +195,11 @@ fn build_core_props(doc: &Document) -> String {
 fn build_document_rels(
     has_header: bool,
     has_footer: bool,
+    has_comments: bool,
     hyperlinks: &[(String, String)],
     images: &[(String, String, usize)],
 ) -> String {
-    let mut s = String::with_capacity(1280);
+    let mut s = String::with_capacity(1400);
     s.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
     s.push_str(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#);
     s.push_str(r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#);
@@ -181,6 +209,9 @@ fn build_document_rels(
     }
     if has_footer {
         s.push_str(r#"<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>"#);
+    }
+    if has_comments {
+        s.push_str(r#"<Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>"#);
     }
     for (rid, url) in hyperlinks {
         s.push_str(r#"<Relationship Id=""#);
@@ -307,6 +338,21 @@ fn build_footer_xml(text: &str, show_page_numbers: bool) -> String {
     s
 }
 
+fn build_comments_xml(doc: &Document) -> String {
+    let mut s = String::with_capacity(1024);
+    s.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
+    s.push_str(r#"<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#);
+    for (idx, c) in doc.comments.iter().enumerate() {
+        s.push_str(&format!(r#"<w:comment w:id="{}" w:author=""#, idx + 1));
+        push_xml_escaped(&mut s, &c.author);
+        s.push_str(r#"" w:date="2026-12-22T12:00:00Z"><w:p><w:r><w:t xml:space="preserve">"#);
+        push_xml_escaped(&mut s, &c.text);
+        s.push_str("</w:t></w:r></w:p></w:comment>");
+    }
+    s.push_str("</w:comments>");
+    s
+}
+
 fn write_document_xml<W: Write>(
     w: &mut W,
     doc: &Document,
@@ -316,12 +362,25 @@ fn write_document_xml<W: Write>(
     images: &[(String, String, usize)],
 ) -> Result<(), IoError> {
     w.write_all(br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#)?;
-    w.write_all(br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>"#)?;
+    w.write_all(br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">"#)?;
+    if let Some(bg) = doc.page_setup.page_color {
+        w.write_all(format!(r#"<w:background w:color="{}"/>"#, bg.to_hex()).as_bytes())?;
+    }
+    w.write_all(b"<w:body>")?;
 
     let mut chunk = String::with_capacity(64 * 1024);
     for (b_idx, block) in doc.blocks.iter().enumerate() {
         match block {
-            Block::Paragraph(p) => write_paragraph_xml(&mut chunk, p, hyperlinks),
+            Block::Paragraph(p) => {
+                let c_ids: Vec<usize> = doc
+                    .comments
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| c.paragraph_id == p.id)
+                    .map(|(i, _)| i + 1)
+                    .collect();
+                write_paragraph_xml(&mut chunk, p, hyperlinks, &c_ids);
+            }
             Block::PageBreak => {
                 chunk.push_str(r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#);
             }
@@ -338,6 +397,18 @@ fn write_document_xml<W: Write>(
         if chunk.len() >= 48 * 1024 {
             w.write_all(chunk.as_bytes())?;
             chunk.clear();
+        }
+    }
+
+    if !doc.footnotes.is_empty() {
+        chunk.push_str(r#"<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="4" w:space="1" w:color="BFBFBF"/></w:pBdr></w:pPr></w:p>"#);
+        for (idx, f) in doc.footnotes.iter().enumerate() {
+            chunk.push_str(&format!(
+                r#"<w:p><w:pPr><w:spacing w:before="20" w:after="40"/></w:pPr><w:r><w:rPr><w:sz w:val="18"/><w:color w:val="595959"/></w:rPr><w:t xml:space="preserve">[{}] "#,
+                idx + 1
+            ));
+            push_xml_escaped(&mut chunk, &f.text);
+            chunk.push_str("</w:t></w:r></w:p>");
         }
     }
 
@@ -363,6 +434,25 @@ fn write_document_xml<W: Write>(
         r#"<w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="708" w:footer="708" w:gutter="0"/>"#,
         mt, mr, mb, ml
     ));
+    if doc.page_setup.page_border != PageBorderStyle::None {
+        let (val, sz) = match doc.page_setup.page_border {
+            PageBorderStyle::Thin => ("single", "6"),
+            PageBorderStyle::Double => ("double", "8"),
+            PageBorderStyle::Accent => ("single", "18"),
+            PageBorderStyle::None => ("none", "0"),
+        };
+        let col = doc.page_setup.page_border_color.to_hex();
+        chunk.push_str(&format!(
+            r#"<w:pgBorders w:offsetFrom="page"><w:top w:val="{v}" w:sz="{s}" w:space="24" w:color="{c}"/><w:left w:val="{v}" w:sz="{s}" w:space="24" w:color="{c}"/><w:bottom w:val="{v}" w:sz="{s}" w:space="24" w:color="{c}"/><w:right w:val="{v}" w:sz="{s}" w:space="24" w:color="{c}"/></w:pgBorders>"#,
+            v = val, s = sz, c = col
+        ));
+    }
+    if doc.page_setup.column_count > 1 {
+        chunk.push_str(&format!(
+            r#"<w:cols w:num="{}" w:space="708"/>"#,
+            doc.page_setup.column_count.clamp(1, 3)
+        ));
+    }
     if doc.page_setup.different_first_page {
         chunk.push_str("<w:titlePg/>");
     }
@@ -371,7 +461,12 @@ fn write_document_xml<W: Write>(
     Ok(())
 }
 
-fn write_paragraph_xml(out: &mut String, p: &Paragraph, hyperlinks: &[(String, String)]) {
+fn write_paragraph_xml(
+    out: &mut String,
+    p: &Paragraph,
+    hyperlinks: &[(String, String)],
+    comment_ids: &[usize],
+) {
     let mut ibuf = itoa::Buffer::new();
     out.push_str("<w:p><w:pPr>");
     if p.style != ParagraphStyle::Normal {
@@ -437,6 +532,9 @@ fn write_paragraph_xml(out: &mut String, p: &Paragraph, hyperlinks: &[(String, S
     }
     out.push_str("</w:pPr>");
 
+    for &cid in comment_ids {
+        out.push_str(&format!(r#"<w:commentRangeStart w:id="{}"/>"#, cid));
+    }
     for run in &p.runs {
         if run.text.is_empty() {
             continue;
@@ -456,6 +554,12 @@ fn write_paragraph_xml(out: &mut String, p: &Paragraph, hyperlinks: &[(String, S
         if link_rid.is_some() {
             out.push_str("</w:hyperlink>");
         }
+    }
+    for &cid in comment_ids {
+        out.push_str(&format!(
+            r#"<w:commentRangeEnd w:id="{}"/><w:r><w:commentReference w:id="{}"/></w:r>"#,
+            cid, cid
+        ));
     }
     out.push_str("</w:p>");
 }

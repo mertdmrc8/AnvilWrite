@@ -1,6 +1,8 @@
 //! Gerçek sayfalanmış A4/Letter WYSIWYG Belge Tuvali, Üst Cetvel, Gezinti Bölmesi ve Sıfır-Çakışmalı Sağ Tık Menüsü.
 
-use anvilwrite_core::{Alignment, Block, ListKind, ParagraphStyle, PT_PER_MM, PX_PER_PT};
+use anvilwrite_core::{
+    Alignment, Block, ListKind, PageBorderStyle, ParagraphStyle, PT_PER_MM, PX_PER_PT,
+};
 use egui::{
     text::{LayoutJob, TextFormat},
     Color32, CornerRadius, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2,
@@ -81,6 +83,171 @@ pub fn draw_navigation_pane(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     }
                 });
             }
+
+            if !app.doc.bookmarks.is_empty() {
+                ui.add_space(10.0);
+                ui.separator();
+                ui.label(
+                    egui::RichText::new("Yer İşaretleri")
+                        .font(bold_font(12.0))
+                        .color(pal.word_blue_bright),
+                );
+                let bms = app.doc.bookmarks.clone();
+                for bm in bms {
+                    if ui.selectable_label(false, format!("🔖 {}", bm.name)).clicked() {
+                        let target = bm.block_index.min(app.doc.blocks.len().saturating_sub(1));
+                        app.active_block = target;
+                        app.scroll_to_block = Some(target);
+                        app.focus_block = Some(target);
+                    }
+                }
+            }
+        });
+}
+
+/// Sağ Gözden Geçir Paneli: Belge İçi Yorumlar (`comments.xml`) ve İzlenen Değişiklikler (Track Changes).
+pub fn draw_review_panel(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    let pal = app.palette();
+    egui::SidePanel::right("anvilwrite_review_panel")
+        .resizable(true)
+        .default_width(250.0)
+        .min_width(190.0)
+        .max_width(360.0)
+        .frame(
+            egui::Frame::new()
+                .fill(pal.nav_bg)
+                .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+                .inner_margin(egui::Margin::same(10)),
+        )
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("Gözden Geçir")
+                        .font(bold_font(13.0))
+                        .color(pal.text_primary),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("✕").clicked() {
+                        app.show_review_panel = false;
+                    }
+                });
+            });
+            ui.separator();
+
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(format!("Yorumlar ({})", app.doc.comments.len()))
+                        .font(bold_font(11.8))
+                        .color(pal.word_blue_bright),
+                );
+                ui.add_space(4.0);
+                let mut resolve_id = None;
+                let mut delete_comment_id = None;
+                for c in &app.doc.comments {
+                    egui::Frame::new()
+                        .fill(pal.ribbon_card_bg)
+                        .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(egui::Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(&c.author).font(bold_font(11.0)));
+                                if c.resolved {
+                                    ui.label(
+                                        egui::RichText::new("(Çözüldü)")
+                                            .font(regular_font(10.0))
+                                            .color(Color32::from_rgb(34, 197, 94)),
+                                    );
+                                }
+                            });
+                            ui.label(egui::RichText::new(&c.text).font(regular_font(11.2)));
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .small_button(if c.resolved { "Yeniden Aç" } else { "Çöz" })
+                                    .clicked()
+                                {
+                                    resolve_id = Some(c.id);
+                                }
+                                if ui.small_button("Sil").clicked() {
+                                    delete_comment_id = Some(c.id);
+                                }
+                            });
+                        });
+                    ui.add_space(4.0);
+                }
+                if let Some(cid) = resolve_id {
+                    app.snapshot_before_edit();
+                    if let Some(c) = app.doc.comments.iter_mut().find(|x| x.id == cid) {
+                        c.resolved = !c.resolved;
+                    }
+                }
+                if let Some(cid) = delete_comment_id {
+                    app.snapshot_before_edit();
+                    app.doc.comments.retain(|x| x.id != cid);
+                }
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.label(
+                    egui::RichText::new(format!(
+                        "İzlenen Değişiklikler ({})",
+                        app.doc.tracked_changes.len()
+                    ))
+                    .font(bold_font(11.8))
+                    .color(pal.word_blue_bright),
+                );
+                ui.add_space(4.0);
+                let mut accept_id = None;
+                let mut reject_id = None;
+                for ch in &app.doc.tracked_changes {
+                    egui::Frame::new()
+                        .fill(pal.ribbon_card_bg)
+                        .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(egui::Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} — Paragraf #{}",
+                                    ch.author,
+                                    ch.block_index + 1
+                                ))
+                                .font(bold_font(10.8)),
+                            );
+                            if !ch.before_text.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(format!("- {}", ch.before_text))
+                                        .font(regular_font(10.5))
+                                        .color(Color32::from_rgb(239, 68, 68)),
+                                );
+                            }
+                            ui.label(
+                                egui::RichText::new(format!("+ {}", ch.after_text))
+                                    .font(regular_font(10.5))
+                                    .color(Color32::from_rgb(34, 197, 94)),
+                            );
+                            ui.horizontal(|ui| {
+                                if ui.small_button("Kabul Et").clicked() {
+                                    accept_id = Some(ch.id);
+                                }
+                                if ui.small_button("Reddet").clicked() {
+                                    reject_id = Some(ch.id);
+                                }
+                            });
+                        });
+                    ui.add_space(4.0);
+                }
+                if let Some(id) = accept_id {
+                    app.snapshot_before_edit();
+                    app.doc.accept_tracked_change(id);
+                }
+                if let Some(id) = reject_id {
+                    app.snapshot_before_edit();
+                    app.doc.reject_tracked_change(id);
+                }
+            });
         });
 }
 
@@ -118,9 +285,13 @@ pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     ui.horizontal(|ui| {
                         ui.add_space(side_space);
 
-                        // Sayfa kağıt rengi (isteğe bağlı koyu mod kağıdı veya klasik beyaz kağıt)
-                        let dark_paper = pal.dark && app.settings.dark_page_in_dark_mode;
-                        let paper_bg = if dark_paper {
+                        // Sayfa kağıt rengi (özel sayfa rengi > koyu mod kağıdı > klasik beyaz)
+                        let dark_paper = pal.dark
+                            && app.settings.dark_page_in_dark_mode
+                            && app.doc.page_setup.page_color.is_none();
+                        let paper_bg = if let Some(custom_bg) = app.doc.page_setup.page_color {
+                            rgb_to_c32(custom_bg)
+                        } else if dark_paper {
                             Color32::from_rgb(30, 34, 41)
                         } else {
                             Color32::WHITE
@@ -131,16 +302,23 @@ pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             Color32::from_rgb(24, 28, 34)
                         };
 
-                        let page_frame = egui::Frame::new()
-                            .fill(paper_bg)
-                            .stroke(Stroke::new(
+                        let (border_w, border_col) = match app.doc.page_setup.page_border {
+                            PageBorderStyle::None => (
                                 1.0_f32,
                                 if pal.dark {
                                     Color32::from_rgb(66, 73, 84)
                                 } else {
                                     Color32::from_rgb(196, 204, 214)
                                 },
-                            ))
+                            ),
+                            PageBorderStyle::Thin => (1.5_f32, rgb_to_c32(app.doc.page_setup.page_border_color)),
+                            PageBorderStyle::Double => (2.5_f32, rgb_to_c32(app.doc.page_setup.page_border_color)),
+                            PageBorderStyle::Accent => (3.5_f32, rgb_to_c32(app.doc.page_setup.page_border_color)),
+                        };
+
+                        let page_frame = egui::Frame::new()
+                            .fill(paper_bg)
+                            .stroke(Stroke::new(border_w, border_col))
                             .shadow(egui::Shadow {
                                 offset: [0, 4],
                                 blur: 18,
@@ -154,11 +332,30 @@ pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                 bottom: (pad_b * 0.65).min(120.0) as i8,
                             });
 
-                        page_frame.show(ui, |ui| {
-                            let content_w = (page_w - pad_l - pad_r).max(200.0);
-                            ui.set_min_width(content_w);
-                            ui.set_max_width(content_w);
+                        let page_resp = page_frame.show(ui, |ui| {
+                            let base_content_w = (page_w - pad_l - pad_r).max(200.0);
+                            ui.set_min_width(base_content_w);
+                            ui.set_max_width(base_content_w);
                             ui.set_min_height((page_min_h - pad_t - pad_b).max(320.0));
+
+                            if app.doc.page_setup.column_count > 1 {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "▤ {} Sütunlu Sayfa Düzeni (.docx / HTML çıktıda çoklu sütun uygulanır)",
+                                        app.doc.page_setup.column_count
+                                    ))
+                                    .font(regular_font(9.5 * app.zoom))
+                                    .color(pal.word_blue_bright),
+                                );
+                                ui.add_space(4.0);
+                            }
+
+                            let content_w = if app.doc.page_setup.column_count > 1 {
+                                (base_content_w / (app.doc.page_setup.column_count as f32).min(2.2))
+                                    .max(220.0)
+                            } else {
+                                base_content_w
+                            };
 
                             // Üstbilgi alanı
                             if !app.doc.page_setup.header_text.trim().is_empty() {
@@ -182,6 +379,19 @@ pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                 paper_text,
                                 scroll_target,
                             );
+
+                            // Sayfa altı Dipnotlar bölümü
+                            if !app.doc.footnotes.is_empty() {
+                                ui.add_space(16.0);
+                                ui.separator();
+                                for (fi, fn_item) in app.doc.footnotes.iter().enumerate() {
+                                    ui.label(
+                                        egui::RichText::new(format!("[{}] {}", fi + 1, fn_item.text))
+                                            .font(regular_font(9.2 * app.zoom))
+                                            .color(Color32::from_gray(105)),
+                                    );
+                                }
+                            }
 
                             // Altbilgi + Sayfa Numarası
                             if !app.doc.page_setup.footer_text.trim().is_empty()
@@ -212,6 +422,43 @@ pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                 });
                             }
                         });
+
+                        // Çift çizgili kenarlık iç halkası + Yarı saydam Filigran (Watermark) katmanı
+                        let pr = page_resp.response.rect;
+                        if app.doc.page_setup.page_border == PageBorderStyle::Double {
+                            ui.painter().rect_stroke(
+                                pr.shrink(5.0),
+                                CornerRadius::ZERO,
+                                Stroke::new(1.0_f32, rgb_to_c32(app.doc.page_setup.page_border_color)),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        if let Some(wm) = &app.doc.page_setup.watermark {
+                            let alpha = (wm.opacity.clamp(0.06, 0.55) * 255.0).round() as u8;
+                            let wm_col = Color32::from_rgba_unmultiplied(
+                                wm.color.r,
+                                wm.color.g,
+                                wm.color.b,
+                                alpha,
+                            );
+                            let wm_font = bold_font((54.0 * app.zoom).clamp(24.0, 92.0));
+                            let g = ui
+                                .painter()
+                                .layout_no_wrap(wm.text.clone(), wm_font, wm_col);
+                            let shape = egui::epaint::TextShape {
+                                pos: Pos2::new(
+                                    (pr.center().x - g.size().x * 0.38).round(),
+                                    (pr.min.y + (pr.height().min(720.0) * 0.45)).round(),
+                                ),
+                                galley: g,
+                                underline: Stroke::NONE,
+                                fallback_color: wm_col,
+                                override_text_color: Some(wm_col),
+                                opacity_factor: 1.0,
+                                angle: if wm.diagonal { -0.45 } else { 0.0 },
+                            };
+                            ui.painter().add(shape);
+                        }
 
                         ui.add_space(side_space);
                     });
@@ -518,19 +765,22 @@ fn draw_document_blocks(
                     }
 
                     if resp.changed() {
+                        let before_txt = p_clone.plain_text();
                         // Enter ile gelen yeni satır yeni paragraf açsın!
                         if enter_pressed && text_buf.contains('\n') {
                             let cleaned = text_buf.replace('\n', "");
                             app.snapshot_before_edit();
                             if let Some(p) = app.doc.blocks[idx].as_paragraph_mut() {
-                                p.set_plain_text_preserving_style(cleaned);
+                                p.set_plain_text_preserving_style(cleaned.clone());
                             }
+                            app.record_para_edit_if_tracked(idx, before_txt, cleaned);
                             action = BlockAction::InsertParagraphAfter(idx);
                         } else {
                             app.snapshot_before_edit();
                             if let Some(p) = app.doc.blocks[idx].as_paragraph_mut() {
-                                p.set_plain_text_preserving_style(text_buf);
+                                p.set_plain_text_preserving_style(text_buf.clone());
                             }
+                            app.record_para_edit_if_tracked(idx, before_txt, text_buf);
                         }
                     } else if resp.has_focus() {
                         if backspace_empty && idx > 0 {

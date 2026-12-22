@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::page::PageSetup;
+use crate::review::{Bookmark, ChangeKind, DocumentComment, Footnote, TrackedChange};
 use crate::style::{
     transform_text_tr, Alignment, CaseTransform, ColorRgb, ListKind, ParagraphStyle, TextStyle,
 };
@@ -524,6 +525,16 @@ pub struct Document {
     pub default_font_size: f32,
     pub page_setup: PageSetup,
     pub blocks: Vec<Block>,
+    #[serde(default)]
+    pub comments: Vec<DocumentComment>,
+    #[serde(default)]
+    pub footnotes: Vec<Footnote>,
+    #[serde(default)]
+    pub bookmarks: Vec<Bookmark>,
+    #[serde(default)]
+    pub track_changes_enabled: bool,
+    #[serde(default)]
+    pub tracked_changes: Vec<TrackedChange>,
     next_id: u64,
 }
 
@@ -550,6 +561,11 @@ impl Document {
             default_font_size: sz,
             page_setup: PageSetup::default(),
             blocks: vec![Block::Paragraph(first)],
+            comments: Vec::new(),
+            footnotes: Vec::new(),
+            bookmarks: Vec::new(),
+            track_changes_enabled: false,
+            tracked_changes: Vec::new(),
             next_id: 2,
         }
     }
@@ -770,6 +786,233 @@ impl Document {
             }
         }
         items
+    }
+
+    /// Belge başına şık bir Kapak Sayfası + Sayfa Sonu ekler.
+    pub fn insert_cover_page(&mut self, title: &str, subtitle: &str, author: &str) {
+        let mut cover_blocks = Vec::new();
+        let id1 = self.alloc_id();
+        let mut t = Paragraph::with_text(
+            id1,
+            title,
+            TextStyle::with_defaults(self.default_font.clone(), 28.0),
+        );
+        t.apply_paragraph_style(ParagraphStyle::Title, &self.default_font);
+        t.alignment = Alignment::Center;
+        t.space_before_pt = 90.0;
+        t.space_after_pt = 12.0;
+        cover_blocks.push(Block::Paragraph(t));
+
+        let id2 = self.alloc_id();
+        let mut sub = Paragraph::with_text(
+            id2,
+            subtitle,
+            TextStyle::with_defaults(self.default_font.clone(), 14.0),
+        );
+        sub.apply_paragraph_style(ParagraphStyle::Subtitle, &self.default_font);
+        sub.alignment = Alignment::Center;
+        sub.space_after_pt = 28.0;
+        cover_blocks.push(Block::Paragraph(sub));
+
+        cover_blocks.push(Block::HorizontalRule);
+
+        let id3 = self.alloc_id();
+        let mut au = Paragraph::with_text(
+            id3,
+            format!("Hazırlayan: {}", author),
+            TextStyle::with_defaults(self.default_font.clone(), 12.0),
+        );
+        au.alignment = Alignment::Center;
+        au.space_before_pt = 24.0;
+        cover_blocks.push(Block::Paragraph(au));
+        cover_blocks.push(Block::PageBreak);
+
+        for (i, b) in cover_blocks.into_iter().enumerate() {
+            self.blocks.insert(i, b);
+        }
+    }
+
+    /// Başlık 1–4 yapısından tahmini sayfa numaralı Otomatik İçindekiler Tablosu (TOC) üretir / günceller.
+    pub fn insert_or_update_toc(&mut self) -> usize {
+        let outline = self.heading_outline();
+        let total_blocks = self.blocks.len().max(1);
+        let total_pages = self.compute_stats().estimated_pages.max(1);
+
+        // Eski TOC bloğu varsa temizle ("İÇİNDEKİLER" işaretli)
+        if let Some(toc_start) = self.blocks.iter().position(|b| {
+            b.as_paragraph()
+                .map(|p| p.plain_text().trim() == "İÇİNDEKİLER")
+                .unwrap_or(false)
+        }) {
+            let mut end = toc_start + 1;
+            while end < self.blocks.len() {
+                if let Some(p) = self.blocks[end].as_paragraph() {
+                    if p.shading == Some(ColorRgb::new(244, 247, 252)) {
+                        end += 1;
+                        continue;
+                    }
+                }
+                break;
+            }
+            self.blocks.drain(toc_start..end);
+        }
+
+        let mut toc_blocks = Vec::new();
+        let hdr_id = self.alloc_id();
+        let mut hdr = Paragraph::with_text(
+            hdr_id,
+            "İÇİNDEKİLER",
+            TextStyle::with_defaults(self.default_font.clone(), 14.0),
+        );
+        hdr.apply_paragraph_style(ParagraphStyle::Heading2, &self.default_font);
+        hdr.shading = Some(ColorRgb::new(244, 247, 252));
+        toc_blocks.push(Block::Paragraph(hdr));
+
+        let mut entries_added = 0usize;
+        for item in outline {
+            if item.text.trim() == "İÇİNDEKİLER" {
+                continue;
+            }
+            let est_page = ((item.block_index + 1) * total_pages)
+                .div_ceil(total_blocks)
+                .clamp(1, total_pages);
+            let indent_spaces = "    ".repeat(item.level.saturating_sub(1) as usize);
+            let line = format!("{}{}  ··········  Sayfa {}", indent_spaces, item.text, est_page);
+            let id = self.alloc_id();
+            let mut p = Paragraph::with_text(
+                id,
+                line,
+                TextStyle::with_defaults(self.default_font.clone(), 10.5),
+            );
+            p.space_before_pt = 1.0;
+            p.space_after_pt = 2.0;
+            p.shading = Some(ColorRgb::new(244, 247, 252));
+            toc_blocks.push(Block::Paragraph(p));
+            entries_added += 1;
+        }
+        if entries_added == 0 {
+            let id = self.alloc_id();
+            let mut p = Paragraph::with_text(
+                id,
+                "(Belgede henüz Başlık 1–4 stili uygulanmış satır bulunmuyor.)",
+                TextStyle::with_defaults(self.default_font.clone(), 10.0),
+            );
+            p.shading = Some(ColorRgb::new(244, 247, 252));
+            toc_blocks.push(Block::Paragraph(p));
+        }
+
+        for (i, b) in toc_blocks.into_iter().enumerate() {
+            self.blocks.insert(i, b);
+        }
+        entries_added
+    }
+
+    pub fn add_comment(&mut self, paragraph_id: u64, author: String, date: String, text: String) -> u64 {
+        let id = self.alloc_id();
+        self.comments.push(DocumentComment {
+            id,
+            paragraph_id,
+            author,
+            date,
+            text,
+            resolved: false,
+        });
+        id
+    }
+
+    pub fn add_footnote(&mut self, paragraph_id: u64, text: String) -> usize {
+        let id = self.alloc_id();
+        self.footnotes.push(Footnote {
+            id,
+            paragraph_id,
+            text,
+        });
+        let num = self.footnotes.len();
+        // Paragraf sonuna üst simge dipnot işareti ekle
+        if let Some(p) = self
+            .blocks
+            .iter_mut()
+            .find_map(|b| b.as_paragraph_mut().filter(|p| p.id == paragraph_id))
+        {
+            let mut st = p.primary_style();
+            st.superscript = true;
+            st.color = Some(ColorRgb::WORD_BLUE);
+            p.runs.push(TextRun::new(format!("[{}]", num), st));
+        }
+        num
+    }
+
+    pub fn add_bookmark(&mut self, name: String, block_index: usize) -> u64 {
+        let id = self.alloc_id();
+        self.bookmarks.push(Bookmark {
+            id,
+            name,
+            block_index,
+        });
+        id
+    }
+
+    pub fn record_tracked_change(
+        &mut self,
+        block_index: usize,
+        author: String,
+        kind: ChangeKind,
+        before_text: String,
+        after_text: String,
+    ) {
+        if !self.track_changes_enabled || before_text == after_text {
+            return;
+        }
+        // Aynı blokta art arda yazım değişikliklerini tek izlenen değişiklikte topla
+        if let Some(last) = self.tracked_changes.last_mut() {
+            if last.block_index == block_index && last.kind == kind {
+                last.after_text = after_text;
+                return;
+            }
+        }
+        let id = self.alloc_id();
+        self.tracked_changes.push(TrackedChange {
+            id,
+            block_index,
+            author,
+            kind,
+            before_text,
+            after_text,
+        });
+    }
+
+    pub fn accept_tracked_change(&mut self, id: u64) {
+        self.tracked_changes.retain(|c| c.id != id);
+    }
+
+    pub fn reject_tracked_change(&mut self, id: u64) {
+        if let Some(pos) = self.tracked_changes.iter().position(|c| c.id == id) {
+            let ch = self.tracked_changes.remove(pos);
+            if let Some(p) = self
+                .blocks
+                .get_mut(ch.block_index)
+                .and_then(|b| b.as_paragraph_mut())
+            {
+                p.set_plain_text_preserving_style(ch.before_text);
+            }
+        }
+    }
+
+    pub fn accept_all_tracked_changes(&mut self) {
+        self.tracked_changes.clear();
+    }
+
+    pub fn reject_all_tracked_changes(&mut self) {
+        let list: Vec<TrackedChange> = self.tracked_changes.drain(..).collect();
+        for ch in list.into_iter().rev() {
+            if let Some(p) = self
+                .blocks
+                .get_mut(ch.block_index)
+                .and_then(|b| b.as_paragraph_mut())
+            {
+                p.set_plain_text_preserving_style(ch.before_text);
+            }
+        }
     }
 
     /// Tüm belge istatistiklerini ve tahmini sayfa / okuma süresini hesaplar.

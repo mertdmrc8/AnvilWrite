@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::ColorRgb;
+
 /// 1 mm = 2.83464567 pt (1 inç = 25.4 mm = 72 pt)
 pub const PT_PER_MM: f32 = 72.0 / 25.4;
 /// 1 pt = 20 twips (OOXML `w:pgSz` ve `w:pgMar` birimi)
@@ -161,7 +163,48 @@ impl PageMargins {
     }
 }
 
-/// Belgenin sayfa yapısı, üstbilgi ve altbilgi yapılandırması.
+/// Sayfa kenarlığı stili.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PageBorderStyle {
+    #[default]
+    None,
+    Thin,
+    Double,
+    Accent,
+}
+
+impl PageBorderStyle {
+    pub fn label_tr(self) -> &'static str {
+        match self {
+            Self::None => "Yok",
+            Self::Thin => "İnce Çizgi",
+            Self::Double => "Çift Çizgi",
+            Self::Accent => "Vurgulu Çerçeve",
+        }
+    }
+}
+
+/// Sayfa arkası filigranı (Watermark).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Watermark {
+    pub text: String,
+    pub color: ColorRgb,
+    pub opacity: f32,
+    pub diagonal: bool,
+}
+
+impl Watermark {
+    pub fn preset(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            color: ColorRgb::new(150, 160, 175),
+            opacity: 0.22,
+            diagonal: true,
+        }
+    }
+}
+
+/// Belgenin sayfa yapısı, üstbilgi/altbilgi, filigran, sayfa rengi, kenarlığı ve sütun ayarları.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PageSetup {
     pub size: PageSize,
@@ -171,6 +214,11 @@ pub struct PageSetup {
     pub footer_text: String,
     pub show_page_numbers: bool,
     pub different_first_page: bool,
+    pub watermark: Option<Watermark>,
+    pub page_color: Option<ColorRgb>,
+    pub page_border: PageBorderStyle,
+    pub page_border_color: ColorRgb,
+    pub column_count: u8,
 }
 
 impl Default for PageSetup {
@@ -183,6 +231,11 @@ impl Default for PageSetup {
             footer_text: String::new(),
             show_page_numbers: true,
             different_first_page: false,
+            watermark: None,
+            page_color: None,
+            page_border: PageBorderStyle::None,
+            page_border_color: ColorRgb::WORD_BLUE,
+            column_count: 1,
         }
     }
 }
