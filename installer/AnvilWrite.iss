@@ -45,8 +45,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Masaüstünde kısayol oluştur"; GroupDescription: "Ek simgeler:"
-Name: "contextmenu"; Description: "Sağ tık menüsüne 'AnvilWrite ile Aç' ekle (.docx, .md, .txt)"; GroupDescription: "Windows entegrasyonu:"
-Name: "assoc_docx"; Description: ".docx ve .md dosyalarını varsayılan olarak AnvilWrite ile ilişkilendir"; GroupDescription: "Dosya ilişkilendirmeleri (İsteğe bağlı):"; Flags: unchecked
+Name: "contextmenu"; Description: "Sağ tık menüsüne 'AnvilWrite ile Aç' ekle (.docx, .rtf, .md, .txt)"; GroupDescription: "Windows entegrasyonu:"
+Name: "assoc_docx"; Description: ".docx, .rtf ve .md dosyalarını varsayılan olarak AnvilWrite ile ilişkilendir"; GroupDescription: "Dosya ilişkilendirmeleri (İsteğe bağlı):"; Flags: unchecked
 
 [Files]
 Source: "..\target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
@@ -70,6 +70,9 @@ Root: HKLM; Subkey: "Software\Classes\SystemFileAssociations\.md\shell\AnvilWrit
 
 Root: HKLM; Subkey: "Software\Classes\SystemFileAssociations\.txt\shell\AnvilWrite"; ValueType: string; ValueData: "AnvilWrite ile Aç"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKLM; Subkey: "Software\Classes\SystemFileAssociations\.txt\shell\AnvilWrite\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: contextmenu
+
+Root: HKLM; Subkey: "Software\Classes\SystemFileAssociations\.rtf\shell\AnvilWrite"; ValueType: string; ValueData: "AnvilWrite ile Aç"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKLM; Subkey: "Software\Classes\SystemFileAssociations\.rtf\shell\AnvilWrite\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: contextmenu
 
 Root: HKLM; Subkey: "Software\Classes\AnvilWrite.Document"; ValueType: string; ValueData: "AnvilWrite Belgesi"; Tasks: assoc_docx; Flags: uninsdeletekey
 Root: HKLM; Subkey: "Software\Classes\AnvilWrite.Document\DefaultIcon"; ValueType: string; ValueData: "{app}\anvilwrite.ico"; Tasks: assoc_docx

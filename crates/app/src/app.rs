@@ -195,6 +195,12 @@ pub struct AnvilWriteApp {
     pub update_dialog_open: bool,
     pub update_message: Option<String>,
 
+    // Odak Modu (F11), Bölünmüş Görünüm ve Otomatik Kurtarma (Auto-Recover)
+    pub focus_mode: bool,
+    pub split_view: bool,
+    pub pending_recovery: Option<Document>,
+    pub last_autorecover: Instant,
+
     // Canlı durum & RAM
     pub status_message: String,
     pub ram_mb: f64,
@@ -280,7 +286,11 @@ impl AnvilWriteApp {
             update_release: None,
             update_dialog_open: false,
             update_message: None,
-            status_message: "Hazır — Yazmaya başlayın veya Ctrl+O ile .docx / .md / .txt açın."
+            focus_mode: false,
+            split_view: false,
+            pending_recovery: None,
+            last_autorecover: Instant::now(),
+            status_message: "Hazır — Yazmaya başlayın veya Ctrl+O ile .docx / .rtf / .md / .txt açın."
                 .to_string(),
             ram_mb: read_rss_mb(),
             last_ram_poll: Instant::now(),
@@ -289,6 +299,8 @@ impl AnvilWriteApp {
 
         if let Some(path) = startup_file {
             app.open_path(path);
+        } else if !cfg!(test) {
+            app.pending_recovery = load_autorecover_snapshot();
         }
         // Aktif belgeyi sekme listesinin 0. yuvasıyla senkronize başlat
         app.tabs.push(DocumentTab {
@@ -680,9 +692,10 @@ impl AnvilWriteApp {
             .set_title("Belge Aç")
             .add_filter(
                 "Desteklenen Belgeler",
-                &["docx", "md", "markdown", "txt"],
+                &["docx", "rtf", "md", "markdown", "txt"],
             )
             .add_filter("Word Belgesi (*.docx)", &["docx"])
+            .add_filter("Zengin Metin (*.rtf)", &["rtf"])
             .add_filter("Markdown (*.md)", &["md", "markdown"])
             .add_filter("Düz Metin (*.txt)", &["txt"])
             .pick_file()
@@ -734,6 +747,8 @@ impl AnvilWriteApp {
             .set_title("Belgeyi Kaydet")
             .set_file_name(&suggested)
             .add_filter("Word Belgesi (*.docx)", &["docx"])
+            .add_filter("PDF Belgesi (*.pdf)", &["pdf"])
+            .add_filter("Zengin Metin (*.rtf)", &["rtf"])
             .add_filter("Markdown (*.md)", &["md"])
             .add_filter("Düz Metin (*.txt)", &["txt"])
             .add_filter("Yazdırılabilir HTML (*.html)", &["html"])
@@ -742,6 +757,25 @@ impl AnvilWriteApp {
             return self.save_to_path(path);
         }
         false
+    }
+
+    pub fn export_pdf_dialog(&mut self) {
+        let suggested = format!("{}.pdf", self.doc.title.replace(' ', "_"));
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Doğrudan PDF Dışa Aktar")
+            .set_file_name(&suggested)
+            .add_filter("PDF Belgesi (*.pdf)", &["pdf"])
+            .save_file()
+        {
+            match anvilwrite_io::pdf_writer::write_pdf(&self.doc, &path) {
+                Ok(()) => {
+                    self.status_message = format!("PDF başarıyla oluşturuldu: {}", path.display());
+                }
+                Err(e) => {
+                    self.status_message = format!("PDF dışa aktarma hatası: {}", e);
+                }
+            }
+        }
     }
 
     pub fn save_to_path(&mut self, path: PathBuf) -> bool {
@@ -755,6 +789,7 @@ impl AnvilWriteApp {
                 }
                 self.file_path = Some(path.clone());
                 self.is_dirty = false;
+                clear_autorecover_snapshot();
                 self.settings.push_recent_file(&path.display().to_string());
                 self.settings.save();
                 self.status_message = format!(
@@ -936,10 +971,16 @@ impl AnvilWriteApp {
         let ctrl = ctx.input(|i| i.modifiers.ctrl && !i.modifiers.alt);
         let shift = ctx.input(|i| i.modifiers.shift);
         if !ctrl {
+            if ctx.input(|i| i.key_pressed(Key::F11)) {
+                self.focus_mode = !self.focus_mode;
+            }
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.active_popup = ActivePopup::None;
                 self.context_menu_pos = None;
                 self.format_painter = None;
+                if self.focus_mode {
+                    self.focus_mode = false;
+                }
             }
             return;
         }
@@ -1006,6 +1047,16 @@ impl AnvilWriteApp {
             self.stats_dirty = false;
         }
 
+        // Periyodik Otomatik Kurtarma (Auto-Recover) yedeği
+        let ar_secs = (self.settings.auto_recover_minutes.max(1) as u64) * 60;
+        if !cfg!(test)
+            && self.has_unsaved_changes()
+            && self.last_autorecover.elapsed().as_secs() >= ar_secs
+        {
+            save_autorecover_snapshot(&self.doc);
+            self.last_autorecover = Instant::now();
+        }
+
         self.poll_update_events(ctx);
         self.handle_shortcuts(ctx);
 
@@ -1038,29 +1089,50 @@ impl AnvilWriteApp {
             doc_label, dirty_mark, CURRENT_VERSION
         )));
 
-        // 1. Üst Sekme Çubuğu + MS Word 365 Ribbon
-        ribbon::draw_top_and_ribbon(self, ctx);
-
-        // 1b. Çoklu Belge Sekme Çubuğu
-        self.draw_doc_tab_bar(ctx);
+        // 1. Üst Sekme Çubuğu + MS Word 365 Ribbon + Sekmeler (Odak Modunda gizlenir!)
+        if !self.focus_mode {
+            ribbon::draw_top_and_ribbon(self, ctx);
+            self.draw_doc_tab_bar(ctx);
+        }
 
         // 2. Durum Çubuğu
-        if self.settings.show_status_bar {
+        if self.settings.show_status_bar && !self.focus_mode {
             self.draw_status_bar(ctx);
         }
 
         // 3. Sol Gezinti Bölmesi (Başlıklar & Yer İşaretleri)
-        if self.settings.show_navigation_pane {
+        if self.settings.show_navigation_pane && !self.focus_mode {
             editor::draw_navigation_pane(self, ctx);
         }
 
         // 3b. Sağ Gözden Geçir Paneli (Yorumlar & İzlenen Değişiklikler)
-        if self.show_review_panel {
+        if self.show_review_panel && !self.focus_mode {
             editor::draw_review_panel(self, ctx);
+        }
+
+        // 3c. Bölünmüş Görünüm (Alt bağımsız önizleme bölmesi)
+        if self.split_view {
+            editor::draw_split_preview_pane(self, ctx);
         }
 
         // 4. Ana Sayfalanmış Belge Tuvali + Cetvel + Sağ Tık Menüsü + Mini Araç Çubuğu
         editor::draw_document_workspace(self, ctx);
+
+        // Odak Modu çıkış kapsülü
+        if self.focus_mode {
+            let screen = ctx.screen_rect();
+            egui::Area::new(egui::Id::new("anvilwrite_focus_exit"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(Pos2::new(screen.max.x - 196.0, 12.0))
+                .show(ctx, |ui| {
+                    let pal = self.palette();
+                    if crate::theme::fluent_secondary_btn(ui, &pal, "Odak Modundan Çık (F11)")
+                        .clicked()
+                    {
+                        self.focus_mode = false;
+                    }
+                });
+        }
 
         // 5. Açılır Seçiciler & Modallar
         ribbon::draw_active_popup(self, ctx);
@@ -1356,6 +1428,33 @@ fn read_rss_mb() -> f64 {
     memory_stats::memory_stats()
         .map(|m| m.physical_mem as f64 / (1024.0 * 1024.0))
         .unwrap_or(0.0)
+}
+
+pub fn autorecover_path() -> PathBuf {
+    let base = std::env::var("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    base.join("AnvilWrite").join("autorecover.json")
+}
+
+pub fn save_autorecover_snapshot(doc: &Document) {
+    let path = autorecover_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string(doc) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+pub fn load_autorecover_snapshot() -> Option<Document> {
+    let path = autorecover_path();
+    let raw = std::fs::read_to_string(&path).ok()?;
+    serde_json::from_str::<Document>(&raw).ok()
+}
+
+pub fn clear_autorecover_snapshot() {
+    let _ = std::fs::remove_file(autorecover_path());
 }
 
 fn current_date_tr() -> String {

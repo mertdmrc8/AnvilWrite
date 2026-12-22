@@ -23,6 +23,7 @@ pub fn draw_all_modals(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     draw_diff_modal(app, ctx);
     draw_settings_modal(app, ctx);
     draw_update_modal(app, ctx);
+    draw_autorecover_modal(app, ctx);
     draw_close_confirm_modal(app, ctx);
 }
 
@@ -883,6 +884,7 @@ fn draw_close_confirm_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     app.show_close_confirm = false;
                 }
                 if fluent_danger_btn(ui, &pal, "Kaydetme").clicked() {
+                    crate::app::clear_autorecover_snapshot();
                     app.allow_close = true;
                     app.show_close_confirm = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -895,4 +897,45 @@ fn draw_close_confirm_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
             });
         });
     let _ = Color32::TRANSPARENT;
+}
+
+fn draw_autorecover_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    let Some(recovered) = app.pending_recovery.clone() else {
+        return;
+    };
+    let pal = app.palette();
+    egui::Window::new("AnvilWrite — Otomatik Belge Kurtarma")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.label(
+                egui::RichText::new(format!(
+                    "\"{}\" için kaydedilmemiş otomatik kurtarma yedeği bulundu.",
+                    recovered.title
+                ))
+                .font(bold_font(12.8)),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new("Bu belgeyi kaldığınız yerden geri yüklemek ister misiniz?")
+                    .color(pal.text_muted),
+            );
+            ui.add_space(12.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if fluent_primary_btn(ui, &pal, "Belgeyi Kurtar").clicked() {
+                    app.doc = recovered;
+                    app.is_dirty = true;
+                    app.stats_dirty = true;
+                    app.pending_recovery = None;
+                    crate::app::clear_autorecover_snapshot();
+                    app.status_message = "Otomatik kurtarma belgesi geri yüklendi.".to_string();
+                }
+                if fluent_danger_btn(ui, &pal, "Yedeği Sil").clicked() {
+                    app.pending_recovery = None;
+                    crate::app::clear_autorecover_snapshot();
+                }
+            });
+        });
 }

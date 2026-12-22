@@ -299,7 +299,10 @@ fn draw_file_ribbon(
         }
     });
     ribbon_group(ui, pal, "Dışa Aktar", |ui| {
-        if big_ribbon_btn(ui, pal, IconKind::Print, "HTML / PDF\nYazdır", false).clicked() {
+        if big_ribbon_btn(ui, pal, IconKind::Print, "Doğrudan\nPDF Kaydet", false).clicked() {
+            app.export_pdf_dialog();
+        }
+        if big_ribbon_btn(ui, pal, IconKind::SaveAs, "HTML\nYazdır", false).clicked() {
             app.export_printable_html();
         }
     });
@@ -961,6 +964,14 @@ fn draw_review_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
 }
 
 fn draw_view_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
+    ribbon_group(ui, pal, "Görünümler", |ui| {
+        if big_ribbon_btn(ui, pal, IconKind::PageSize, "Odak Modu\n(F11)", app.focus_mode).clicked() {
+            app.focus_mode = !app.focus_mode;
+        }
+        if big_ribbon_btn(ui, pal, IconKind::Table, "Bölünmüş\nGörünüm", app.split_view).clicked() {
+            app.split_view = !app.split_view;
+        }
+    });
     ribbon_group(ui, pal, "Göster", |ui| {
         if big_ribbon_btn(ui, pal, IconKind::Ruler, "Cetvel", app.settings.show_ruler).clicked() {
             app.settings.show_ruler = !app.settings.show_ruler;

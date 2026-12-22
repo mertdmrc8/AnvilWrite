@@ -1,7 +1,9 @@
-//! `anvilwrite-io` — `.docx` (OOXML), `.txt`, `.md` ve `.html` belge giriş/çıkış motoru.
+//! `anvilwrite-io` — `.docx` (OOXML), `.pdf`, `.rtf`, `.txt`, `.md` ve `.html` belge giriş/çıkış motoru.
 
 pub mod docx_reader;
 pub mod docx_writer;
+pub mod pdf_writer;
+pub mod rtf_io;
 pub mod text_formats;
 
 use std::path::Path;
@@ -19,7 +21,7 @@ pub enum IoError {
     InvalidFormat(String),
 }
 
-/// Dosya uzantısına göre belgeyi açar (`.docx`, `.txt`, `.md`).
+/// Dosya uzantısına göre belgeyi açar (`.docx`, `.rtf`, `.md`, `.txt`).
 pub fn open_document(path: &Path) -> Result<Document, IoError> {
     let ext = path
         .extension()
@@ -28,6 +30,7 @@ pub fn open_document(path: &Path) -> Result<Document, IoError> {
         .to_ascii_lowercase();
     match ext.as_str() {
         "docx" => docx_reader::read_docx(path),
+        "rtf" => rtf_io::read_rtf(path),
         "md" | "markdown" => text_formats::read_markdown(path),
         "txt" | "log" | "csv" | "json" | "rs" | "toml" => text_formats::read_txt(path),
         other => Err(IoError::InvalidFormat(format!(
@@ -37,7 +40,7 @@ pub fn open_document(path: &Path) -> Result<Document, IoError> {
     }
 }
 
-/// Dosya uzantısına göre belgeyi kaydeder (`.docx`, `.txt`, `.md`, `.html`).
+/// Dosya uzantısına göre belgeyi kaydeder (`.docx`, `.pdf`, `.rtf`, `.md`, `.txt`, `.html`).
 pub fn save_document(doc: &Document, path: &Path) -> Result<(), IoError> {
     let ext = path
         .extension()
@@ -46,6 +49,8 @@ pub fn save_document(doc: &Document, path: &Path) -> Result<(), IoError> {
         .to_ascii_lowercase();
     match ext.as_str() {
         "docx" => docx_writer::write_docx(doc, path),
+        "pdf" => pdf_writer::write_pdf(doc, path),
+        "rtf" => rtf_io::write_rtf(doc, path),
         "md" | "markdown" => text_formats::write_markdown(doc, path),
         "txt" => text_formats::write_txt(doc, path),
         "html" | "htm" => text_formats::write_printable_html(doc, path),

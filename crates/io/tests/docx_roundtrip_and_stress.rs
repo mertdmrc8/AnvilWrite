@@ -301,3 +301,37 @@ fn test_real_ms_word_com_opens_anvilwrite_docx_cleanly() {
         stdout
     );
 }
+
+#[test]
+fn test_phase4_native_pdf_and_rtf_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf_path = dir.path().join("rapor.pdf");
+    let rtf_path = dir.path().join("belge.rtf");
+
+    let mut doc = anvilwrite_core::DocumentTemplate::CorporateReport.build("Calibri", "mertdmrc8");
+    doc.page_setup.watermark = Some(anvilwrite_core::Watermark::preset("TASLAK"));
+    doc.page_setup.page_border = anvilwrite_core::PageBorderStyle::Double;
+    doc.push_paragraph("Türkçe doğrulama: çğıöşüÇĞİÖŞÜ — ₺1.250", ParagraphStyle::Normal);
+    let pid = doc.blocks[0].as_paragraph().unwrap().id;
+    doc.add_footnote(pid, "PDF Dipnotu".into());
+
+    // 1. Doğrudan Native PDF dışa aktarım
+    save_document(&doc, &pdf_path).expect("PDF yazımı başarısız");
+    let pdf_bytes = std::fs::read(&pdf_path).unwrap();
+    let pdf_str = String::from_utf8_lossy(&pdf_bytes);
+    assert!(pdf_str.starts_with("%PDF-1.4"), "Geçerli PDF başlığı eksik");
+    assert!(pdf_str.contains("/Type /Catalog"));
+    assert!(pdf_str.contains("/Differences [128 /Gbreve /gbreve /Scedilla /scedilla /Idotaccent /dotlessi]"));
+    assert!(pdf_str.contains("xref") && pdf_str.contains("%%EOF"));
+
+    // 2. RTF yazma ve geri okuma (Türkçe Unicode dahil)
+    save_document(&doc, &rtf_path).expect("RTF yazımı başarısız");
+    let rtf_loaded = open_document(&rtf_path).expect("RTF okuma başarısız");
+    let plain = rtf_loaded.to_plain_text();
+    assert!(
+        plain.contains("çğıöşüÇĞİÖŞÜ"),
+        "RTF Türkçe karakter roundtrip başarısız: {}",
+        plain
+    );
+    assert!(plain.contains("YILLIK PERFORMANS"));
+}

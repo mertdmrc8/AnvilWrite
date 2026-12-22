@@ -262,3 +262,21 @@ fn test_phase3_design_toc_review_panel_and_diff_ui() {
     run_frame_at(&mut app, &ctx, Vec2::new(920.0, 560.0));
     assert!(app.telemetry.top_bar_left_end_x <= app.telemetry.top_bar_right_start_x + 1.0);
 }
+
+#[test]
+fn test_phase4_focus_mode_split_view_and_autorecover_ui() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+    app.open_template_tab(anvilwrite_core::DocumentTemplate::CorporateReport);
+
+    // Bölünmüş Görünüm + Odak Modu + Kurtarma modalı
+    app.split_view = true;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+
+    app.focus_mode = true;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    app.focus_mode = false;
+
+    app.pending_recovery = Some(app.doc.clone());
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+}

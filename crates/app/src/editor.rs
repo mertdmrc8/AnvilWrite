@@ -251,6 +251,102 @@ pub fn draw_review_panel(app: &mut AnvilWriteApp, ctx: &egui::Context) {
         });
 }
 
+/// Bölünmüş Görünüm (Split View): aynı belgenin bağımsız kaydırılabilir referans bölmesi.
+pub fn draw_split_preview_pane(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    let pal = app.palette();
+    egui::TopBottomPanel::bottom("anvilwrite_split_pane")
+        .resizable(true)
+        .default_height(210.0)
+        .min_height(120.0)
+        .max_height(420.0)
+        .frame(
+            egui::Frame::new()
+                .fill(pal.nav_bg)
+                .stroke(Stroke::new(1.5_f32, pal.word_blue_bright))
+                .inner_margin(egui::Margin::same(10)),
+        )
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Bölünmüş Görünüm (Bağımsız Önizleme) — {}",
+                        app.doc.title
+                    ))
+                    .font(bold_font(12.0))
+                    .color(pal.word_blue_bright),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Bölünmüş Görünümü Kapat").clicked() {
+                        app.split_view = false;
+                    }
+                });
+            });
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .id_salt("anvilwrite_split_scroll")
+                .show(ui, |ui| {
+                    for (idx, block) in app.doc.blocks.iter().enumerate() {
+                        match block {
+                            Block::Paragraph(p) => {
+                                let txt = p.plain_text();
+                                if txt.is_empty() {
+                                    ui.add_space(4.0);
+                                } else {
+                                    let font = if p.style.default_bold() {
+                                        bold_font(p.style.default_font_size().clamp(11.0, 16.0))
+                                    } else {
+                                        regular_font(11.5)
+                                    };
+                                    if ui
+                                        .add(
+                                            egui::Label::new(
+                                                egui::RichText::new(txt)
+                                                    .font(font)
+                                                    .color(pal.text_primary),
+                                            )
+                                            .sense(Sense::click()),
+                                        )
+                                        .clicked()
+                                    {
+                                        app.active_block = idx;
+                                        app.scroll_to_block = Some(idx);
+                                    }
+                                }
+                            }
+                            Block::Table(t) => {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "[Tablo: {} satır × {} sütun]",
+                                        t.rows.len(),
+                                        t.col_count()
+                                    ))
+                                    .font(regular_font(11.0))
+                                    .color(pal.word_blue_bright),
+                                );
+                            }
+                            Block::Image(im) => {
+                                ui.label(
+                                    egui::RichText::new(format!("[Görsel: {}]", im.filename))
+                                        .font(regular_font(11.0))
+                                        .color(pal.text_muted),
+                                );
+                            }
+                            Block::PageBreak => {
+                                ui.label(
+                                    egui::RichText::new("─── Sayfa Sonu ───")
+                                        .font(regular_font(10.0))
+                                        .color(pal.text_muted),
+                                );
+                            }
+                            Block::HorizontalRule => {
+                                ui.separator();
+                            }
+                        }
+                    }
+                });
+        });
+}
+
 /// Ana çalışma alanı: Üst Cetvel + Ortalanmış Sayfalı A4 Belge + Sağ Tık Menüsü + Mini Araç Çubuğu.
 pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     let pal = app.palette();

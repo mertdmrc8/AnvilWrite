@@ -1,0 +1,351 @@
+//! MS Word ile tam uyumlu saf Rust `.rtf` (Rich Text Format) okuyucu ve yazıcı (Türkçe Unicode destekli).
+
+use std::fs;
+use std::path::Path;
+
+use anvilwrite_core::{Alignment, Block, Document, ListKind, Paragraph, ParagraphStyle, TextRun, TextStyle};
+use encoding_rs::WINDOWS_1254;
+
+use crate::IoError;
+
+/// Belgeyi tam uyumlu `.rtf` dosyasına yazar (`\uXXXX?` Türkçe Unicode destekli).
+pub fn write_rtf(doc: &Document, path: &Path) -> Result<(), IoError> {
+    let mut out = String::with_capacity(4096);
+    out.push_str("{\\rtf1\\ansi\\ansicpg1254\\deff0\n");
+    out.push_str(&format!(
+        "{{\\fonttbl{{\\f0\\fnil\\fcharset162 {};}}}}\n",
+        doc.default_font
+    ));
+    out.push_str("{\\colortbl;\\red0\\green0\\blue0;\\red24\\green90\\blue189;\\red89\\green89\\blue89;}\n");
+    out.push_str("\\viewkind4\\uc1\n");
+
+    for (b_idx, block) in doc.blocks.iter().enumerate() {
+        match block {
+            Block::PageBreak => out.push_str("\\page\n"),
+            Block::HorizontalRule => out.push_str("\\pard\\brdrb\\brdrs\\brdrw10\\brsp20 \\par\n"),
+            Block::Paragraph(p) => {
+                out.push_str("\\pard");
+                match p.alignment {
+                    Alignment::Left => out.push_str("\\ql"),
+                    Alignment::Center => out.push_str("\\qc"),
+                    Alignment::Right => out.push_str("\\qr"),
+                    Alignment::Justify => out.push_str("\\qj"),
+                }
+                if p.space_before_pt > 0.5 {
+                    out.push_str(&format!("\\sb{}", (p.space_before_pt * 20.0).round() as u32));
+                }
+                if p.space_after_pt > 0.5 {
+                    out.push_str(&format!("\\sa{}", (p.space_after_pt * 20.0).round() as u32));
+                }
+                if p.indent_left_pt > 0.5 {
+                    out.push_str(&format!("\\li{}", (p.indent_left_pt * 20.0).round() as u32));
+                }
+                out.push(' ');
+
+                match p.list_kind {
+                    ListKind::Bullet => out.push_str("\\u8226? "),
+                    ListKind::Numbered => out.push_str(&format!("{}. ", doc.numbered_list_index(b_idx))),
+                    ListKind::None => {}
+                }
+
+                for run in &p.runs {
+                    out.push('{');
+                    let st = &run.style;
+                    out.push_str(&format!("\\fs{}", (st.font_size * 2.0).round() as u32));
+                    if st.bold {
+                        out.push_str("\\b");
+                    }
+                    if st.italic {
+                        out.push_str("\\i");
+                    }
+                    if st.underline {
+                        out.push_str("\\ul");
+                    }
+                    if st.strikethrough {
+                        out.push_str("\\strike");
+                    }
+                    out.push(' ');
+                    push_rtf_escaped(&mut out, &run.text);
+                    out.push('}');
+                }
+                out.push_str("\\par\n");
+            }
+            Block::Table(tbl) => {
+                for row in &tbl.rows {
+                    out.push_str("\\trowd\\trgaph108");
+                    let cols = row.len().max(1);
+                    let w = 9000 / cols;
+                    for c_idx in 0..cols {
+                        out.push_str(&format!("\\cellx{}", (c_idx + 1) * w));
+                    }
+                    out.push('\n');
+                    for cell in row {
+                        out.push_str("\\pard\\intbl ");
+                        if cell.bold {
+                            out.push_str("{\\b ");
+                            push_rtf_escaped(&mut out, &cell.text);
+                            out.push('}');
+                        } else {
+                            push_rtf_escaped(&mut out, &cell.text);
+                        }
+                        out.push_str("\\cell\n");
+                    }
+                    out.push_str("\\row\n");
+                }
+            }
+            Block::Image(im) => {
+                out.push_str("\\pard\\qc [G\\u246?rsel: ");
+                push_rtf_escaped(&mut out, &im.filename);
+                out.push_str("]\\par\n");
+            }
+        }
+    }
+
+    out.push('}');
+    fs::write(path, out)?;
+    Ok(())
+}
+
+/// `.rtf` dosyasını okuyarak biçimlendirilmiş `Document` yapısına dönüştürür.
+pub fn read_rtf(path: &Path) -> Result<Document, IoError> {
+    let raw = fs::read(path)?;
+    let src = WINDOWS_1254.decode(&raw).0.into_owned();
+    let title = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Belge")
+        .to_string();
+
+    let mut doc = Document::new_blank(&title, "Calibri", 11.0);
+    doc.blocks.clear();
+
+    #[derive(Clone)]
+    struct RtfState {
+        style: TextStyle,
+        align: Alignment,
+        skip_group: bool,
+    }
+
+    let mut stack: Vec<RtfState> = Vec::new();
+    let mut state = RtfState {
+        style: TextStyle::with_defaults("Calibri", 11.0),
+        align: Alignment::Left,
+        skip_group: false,
+    };
+
+    let mut cur_para = Paragraph::new(doc.alloc_id());
+    cur_para.runs.clear();
+    let mut cur_buf = String::new();
+
+    let flush_run = |buf: &mut String, para: &mut Paragraph, st: &TextStyle| {
+        if !buf.is_empty() {
+            para.runs.push(TextRun::new(std::mem::take(buf), st.clone()));
+        }
+    };
+
+    let bytes = src.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let ch = bytes[i] as char;
+        match ch {
+            '{' => {
+                flush_run(&mut cur_buf, &mut cur_para, &state.style);
+                stack.push(state.clone());
+                i += 1;
+            }
+            '}' => {
+                flush_run(&mut cur_buf, &mut cur_para, &state.style);
+                if let Some(prev) = stack.pop() {
+                    state = prev;
+                }
+                i += 1;
+            }
+            '\r' | '\n' => {
+                i += 1;
+            }
+            '\\' => {
+                i += 1;
+                if i >= bytes.len() {
+                    break;
+                }
+                let next = bytes[i] as char;
+                if matches!(next, '\\' | '{' | '}') {
+                    if !state.skip_group {
+                        cur_buf.push(next);
+                    }
+                    i += 1;
+                } else if next == '\'' && i + 2 < bytes.len() {
+                    let hex = &src[i + 1..i + 3];
+                    if let Ok(b) = u8::from_str_radix(hex, 16) {
+                        if !state.skip_group {
+                            let single = [b];
+                            let (decoded, _, _) = WINDOWS_1254.decode(&single);
+                            cur_buf.push_str(&decoded);
+                        }
+                    }
+                    i += 3;
+                } else if next == '*' {
+                    state.skip_group = true;
+                    i += 1;
+                } else if next == '~' {
+                    if !state.skip_group {
+                        cur_buf.push(' ');
+                    }
+                    i += 1;
+                } else if next.is_ascii_alphabetic() {
+                    let start = i;
+                    while i < bytes.len() && (bytes[i] as char).is_ascii_alphabetic() {
+                        i += 1;
+                    }
+                    let word = &src[start..i];
+                    let param_start = i;
+                    if i < bytes.len() && (bytes[i] == b'-' || bytes[i].is_ascii_digit()) {
+                        i += 1;
+                        while i < bytes.len() && bytes[i].is_ascii_digit() {
+                            i += 1;
+                        }
+                    }
+                    let param = if i > param_start {
+                        src[param_start..i].parse::<i32>().ok()
+                    } else {
+                        None
+                    };
+                    if i < bytes.len() && bytes[i] == b' ' {
+                        i += 1;
+                    }
+
+                    if matches!(
+                        word,
+                        "fonttbl" | "colortbl" | "stylesheet" | "info" | "pict" | "header" | "footer"
+                    ) {
+                        state.skip_group = true;
+                        continue;
+                    }
+                    if state.skip_group {
+                        continue;
+                    }
+
+                    match word {
+                        "u" => {
+                            if let Some(code) = param {
+                                let u_val = if code < 0 {
+                                    (code + 65536) as u32
+                                } else {
+                                    code as u32
+                                };
+                                if let Some(c) = char::from_u32(u_val) {
+                                    cur_buf.push(c);
+                                }
+                                // RTF `\uXXXX?` sonrası tek yedek karakteri atla
+                                if i < bytes.len() && bytes[i] != b'\\' && bytes[i] != b'{' && bytes[i] != b'}' {
+                                    i += 1;
+                                }
+                            }
+                        }
+                        "par" | "line" => {
+                            flush_run(&mut cur_buf, &mut cur_para, &state.style);
+                            cur_para.alignment = state.align;
+                            if cur_para.runs.is_empty() {
+                                cur_para.runs.push(TextRun::new("", state.style.clone()));
+                            }
+                            cur_para.merge_adjacent_runs();
+                            let done = std::mem::replace(&mut cur_para, Paragraph::new(doc.alloc_id()));
+                            cur_para.runs.clear();
+                            doc.blocks.push(Block::Paragraph(done));
+                        }
+                        "page" => {
+                            flush_run(&mut cur_buf, &mut cur_para, &state.style);
+                            if !cur_para.runs.is_empty() {
+                                let done = std::mem::replace(&mut cur_para, Paragraph::new(doc.alloc_id()));
+                                cur_para.runs.clear();
+                                doc.blocks.push(Block::Paragraph(done));
+                            }
+                            doc.blocks.push(Block::PageBreak);
+                        }
+                        "tab" => cur_buf.push('\t'),
+                        "b" => {
+                            flush_run(&mut cur_buf, &mut cur_para, &state.style);
+                            state.style.bold = param != Some(0);
+                        }
+                        "i" => {
+                            flush_run(&mut cur_buf, &mut cur_para, &state.style);
+                            state.style.italic = param != Some(0);
+                        }
+                        "ul" => {
+                            flush_run(&mut cur_buf, &mut cur_para, &state.style);
+                            state.style.underline = param != Some(0);
+                        }
+                        "ulnone" => {
+                            flush_run(&mut cur_buf, &mut cur_para, &state.style);
+                            state.style.underline = false;
+                        }
+                        "strike" => {
+                            flush_run(&mut cur_buf, &mut cur_para, &state.style);
+                            state.style.strikethrough = param != Some(0);
+                        }
+                        "fs" => {
+                            if let Some(hp) = param {
+                                flush_run(&mut cur_buf, &mut cur_para, &state.style);
+                                state.style.font_size = (hp as f32 / 2.0).clamp(6.0, 144.0);
+                            }
+                        }
+                        "pard" => state.align = Alignment::Left,
+                        "ql" => state.align = Alignment::Left,
+                        "qc" => state.align = Alignment::Center,
+                        "qr" => state.align = Alignment::Right,
+                        "qj" => state.align = Alignment::Justify,
+                        _ => {}
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            _ => {
+                if !state.skip_group {
+                    // UTF-8 çok baytlı karakterleri tam oku
+                    let rest = &src[i..];
+                    if let Some(c) = rest.chars().next() {
+                        cur_buf.push(c);
+                        i += c.len_utf8();
+                    } else {
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+
+    flush_run(&mut cur_buf, &mut cur_para, &state.style);
+    if !cur_para.runs.is_empty() {
+        cur_para.alignment = state.align;
+        cur_para.merge_adjacent_runs();
+        doc.blocks.push(Block::Paragraph(cur_para));
+    }
+    if doc.blocks.is_empty() {
+        doc.push_paragraph("", ParagraphStyle::Normal);
+    }
+    Ok(doc)
+}
+
+fn push_rtf_escaped(out: &mut String, text: &str) {
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '{' => out.push_str("\\{"),
+            '}' => out.push_str("\\}"),
+            '\n' => out.push_str("\\line "),
+            '\t' => out.push_str("\\tab "),
+            ch if (ch as u32) < 128 => out.push(ch),
+            ch => {
+                let code = ch as u32;
+                if code <= 32767 {
+                    out.push_str(&format!("\\u{}?", code));
+                } else if code <= 65535 {
+                    out.push_str(&format!("\\u{}?", (code as i32) - 65536));
+                }
+            }
+        }
+    }
+}
