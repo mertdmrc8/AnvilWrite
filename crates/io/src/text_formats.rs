@@ -179,6 +179,28 @@ pub fn write_markdown(doc: &Document, path: &Path) -> Result<(), IoError> {
         match block {
             Block::PageBreak => out.push_str("\n---\n\n"),
             Block::HorizontalRule => out.push_str("\n---\n\n"),
+            Block::Table(tbl) => {
+                for (r_idx, row) in tbl.rows.iter().enumerate() {
+                    out.push('|');
+                    for cell in row {
+                        out.push(' ');
+                        out.push_str(&cell.text.replace('\n', " "));
+                        out.push_str(" |");
+                    }
+                    out.push('\n');
+                    if r_idx == 0 {
+                        out.push('|');
+                        for _ in row {
+                            out.push_str(" --- |");
+                        }
+                        out.push('\n');
+                    }
+                }
+                out.push('\n');
+            }
+            Block::Image(im) => {
+                out.push_str(&format!("![{}]({})\n\n", im.caption, im.filename));
+            }
             Block::Paragraph(p) => {
                 let prefix = match p.style {
                     ParagraphStyle::Title | ParagraphStyle::Heading1 => "# ".to_string(),
@@ -274,6 +296,61 @@ pub fn write_printable_html(doc: &Document, path: &Path) -> Result<(), IoError> 
         match block {
             Block::PageBreak => html.push_str("<div class=\"page-break\"></div>"),
             Block::HorizontalRule => html.push_str("<hr/>"),
+            Block::Table(tbl) => {
+                let border_css = if tbl.show_borders {
+                    "border:1px solid #c6cdd6;"
+                } else {
+                    ""
+                };
+                html.push_str("<table style=\"width:100%;border-collapse:collapse;margin:10pt 0;\">");
+                for (r_idx, row) in tbl.rows.iter().enumerate() {
+                    html.push_str("<tr>");
+                    let cell_tag = if r_idx == 0 && tbl.header_row { "th" } else { "td" };
+                    for cell in row {
+                        let bg = cell
+                            .shading
+                            .map(|c| format!("background-color:#{};", c.to_hex()))
+                            .unwrap_or_default();
+                        let fw = if cell.bold { "font-weight:700;" } else { "" };
+                        let al = match cell.alignment {
+                            Alignment::Left => "left",
+                            Alignment::Center => "center",
+                            Alignment::Right => "right",
+                            Alignment::Justify => "justify",
+                        };
+                        html.push_str(&format!(
+                            "<{} style=\"padding:6px 8px;text-align:{};{}{}{}\">",
+                            cell_tag, al, border_css, bg, fw
+                        ));
+                        push_xml_escaped(&mut html, &cell.text);
+                        html.push_str(&format!("</{}>", cell_tag));
+                    }
+                    html.push_str("</tr>");
+                }
+                html.push_str("</table>");
+            }
+            Block::Image(im) => {
+                let al = match im.alignment {
+                    Alignment::Left | Alignment::Justify => "left",
+                    Alignment::Center => "center",
+                    Alignment::Right => "right",
+                };
+                html.push_str(&format!("<div style=\"text-align:{};margin:10pt 0;\">", al));
+                html.push_str(&format!(
+                    "<img src=\"data:{};base64,{}\" style=\"width:{}pt;max-width:100%;height:auto;\" alt=\"",
+                    im.mime,
+                    encode_base64(&im.bytes),
+                    im.width_pt
+                ));
+                push_xml_escaped(&mut html, &im.filename);
+                html.push_str("\"/>");
+                if !im.caption.trim().is_empty() {
+                    html.push_str("<div style=\"font-size:9.5pt;color:#666;font-style:italic;margin-top:4px;\">");
+                    push_xml_escaped(&mut html, im.caption.trim());
+                    html.push_str("</div>");
+                }
+                html.push_str("</div>");
+            }
             Block::Paragraph(p) => {
                 let tag = match p.style {
                     ParagraphStyle::Title | ParagraphStyle::Heading1 => "h1",
@@ -378,4 +455,28 @@ pub fn write_printable_html(doc: &Document, path: &Path) -> Result<(), IoError> 
     html.push_str("</div></body></html>");
     fs::write(path, html)?;
     Ok(())
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
 }

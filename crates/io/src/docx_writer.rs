@@ -5,7 +5,8 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use anvilwrite_core::{
-    Alignment, Block, ColorRgb, Document, ListKind, Orientation, Paragraph, ParagraphStyle, TextRun,
+    Alignment, Block, ColorRgb, Document, ImageBlock, ListKind, Orientation, Paragraph,
+    ParagraphStyle, TableBlock, TextRun,
 };
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -25,27 +26,38 @@ pub fn write_docx(doc: &Document, path: &Path) -> Result<(), IoError> {
     let has_footer =
         !doc.page_setup.footer_text.trim().is_empty() || doc.page_setup.show_page_numbers;
 
-    // Köprü (hyperlink) ilişkilerini önceden topla
+    // Köprü (hyperlink) ve gömülü görsel ilişkilerini önceden topla
     let mut hyperlinks: Vec<(String, String)> = Vec::new();
+    let mut images: Vec<(String, String, usize)> = Vec::new(); // (rId, media_target, block_idx)
     let mut next_rel = 10usize;
-    for block in &doc.blocks {
-        if let Block::Paragraph(p) = block {
-            for r in &p.runs {
-                if let Some(url) = &r.style.hyperlink {
-                    if !url.trim().is_empty()
-                        && !hyperlinks.iter().any(|(_, existing)| existing == url)
-                    {
-                        hyperlinks.push((format!("rId{}", next_rel), url.clone()));
-                        next_rel += 1;
+    let mut img_counter = 1usize;
+    for (b_idx, block) in doc.blocks.iter().enumerate() {
+        match block {
+            Block::Paragraph(p) => {
+                for r in &p.runs {
+                    if let Some(url) = &r.style.hyperlink {
+                        if !url.trim().is_empty()
+                            && !hyperlinks.iter().any(|(_, existing)| existing == url)
+                        {
+                            hyperlinks.push((format!("rId{}", next_rel), url.clone()));
+                            next_rel += 1;
+                        }
                     }
                 }
             }
+            Block::Image(im) => {
+                let target = format!("media/image{}.{}", img_counter, im.extension());
+                images.push((format!("rId{}", next_rel), target, b_idx));
+                next_rel += 1;
+                img_counter += 1;
+            }
+            _ => {}
         }
     }
 
     // 1. `[Content_Types].xml`
     zip.start_file("[Content_Types].xml", opts)?;
-    zip.write_all(build_content_types(has_header, has_footer).as_bytes())?;
+    zip.write_all(build_content_types(has_header, has_footer, !images.is_empty()).as_bytes())?;
 
     // 2. `_rels/.rels`
     zip.start_file("_rels/.rels", opts)?;
@@ -59,7 +71,16 @@ pub fn write_docx(doc: &Document, path: &Path) -> Result<(), IoError> {
 
     // 4. `word/_rels/document.xml.rels`
     zip.start_file("word/_rels/document.xml.rels", opts)?;
-    zip.write_all(build_document_rels(has_header, has_footer, &hyperlinks).as_bytes())?;
+    zip.write_all(build_document_rels(has_header, has_footer, &hyperlinks, &images).as_bytes())?;
+
+    // 4b. Gömülü görseller (`word/media/*`)
+    let store_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    for (_, target, b_idx) in &images {
+        if let Some(Block::Image(im)) = doc.blocks.get(*b_idx) {
+            zip.start_file(format!("word/{}", target), store_opts)?;
+            zip.write_all(&im.bytes)?;
+        }
+    }
 
     // 5. `word/styles.xml`
     zip.start_file("word/styles.xml", opts)?;
@@ -84,18 +105,23 @@ pub fn write_docx(doc: &Document, path: &Path) -> Result<(), IoError> {
 
     // 8. `word/document.xml` (doğrudan akış halinde yaz — büyük belgelerde RAM sıfıra yakın!)
     zip.start_file("word/document.xml", opts)?;
-    write_document_xml(&mut zip, doc, has_header, has_footer, &hyperlinks)?;
+    write_document_xml(&mut zip, doc, has_header, has_footer, &hyperlinks, &images)?;
 
     zip.finish()?;
     Ok(())
 }
 
-fn build_content_types(has_header: bool, has_footer: bool) -> String {
-    let mut s = String::with_capacity(1024);
+fn build_content_types(has_header: bool, has_footer: bool, has_images: bool) -> String {
+    let mut s = String::with_capacity(1280);
     s.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
     s.push_str(r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">"#);
     s.push_str(r#"<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>"#);
     s.push_str(r#"<Default Extension="xml" ContentType="application/xml"/>"#);
+    if has_images {
+        s.push_str(r#"<Default Extension="png" ContentType="image/png"/>"#);
+        s.push_str(r#"<Default Extension="jpg" ContentType="image/jpeg"/>"#);
+        s.push_str(r#"<Default Extension="jpeg" ContentType="image/jpeg"/>"#);
+    }
     s.push_str(r#"<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>"#);
     s.push_str(r#"<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>"#);
     s.push_str(r#"<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>"#);
@@ -143,8 +169,9 @@ fn build_document_rels(
     has_header: bool,
     has_footer: bool,
     hyperlinks: &[(String, String)],
+    images: &[(String, String, usize)],
 ) -> String {
-    let mut s = String::with_capacity(1024);
+    let mut s = String::with_capacity(1280);
     s.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
     s.push_str(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#);
     s.push_str(r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#);
@@ -161,6 +188,13 @@ fn build_document_rels(
         s.push_str(r#"" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target=""#);
         push_xml_escaped(&mut s, url);
         s.push_str(r#"" TargetMode="External"/>"#);
+    }
+    for (rid, target, _) in images {
+        s.push_str(r#"<Relationship Id=""#);
+        s.push_str(rid);
+        s.push_str(r#"" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target=""#);
+        s.push_str(target);
+        s.push_str(r#""/>"#);
     }
     s.push_str("</Relationships>");
     s
@@ -279,12 +313,13 @@ fn write_document_xml<W: Write>(
     has_header: bool,
     has_footer: bool,
     hyperlinks: &[(String, String)],
+    images: &[(String, String, usize)],
 ) -> Result<(), IoError> {
     w.write_all(br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#)?;
-    w.write_all(br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>"#)?;
+    w.write_all(br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>"#)?;
 
     let mut chunk = String::with_capacity(64 * 1024);
-    for block in &doc.blocks {
+    for (b_idx, block) in doc.blocks.iter().enumerate() {
         match block {
             Block::Paragraph(p) => write_paragraph_xml(&mut chunk, p, hyperlinks),
             Block::PageBreak => {
@@ -292,6 +327,12 @@ fn write_document_xml<W: Write>(
             }
             Block::HorizontalRule => {
                 chunk.push_str(r#"<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="BFBFBF"/></w:pBdr></w:pPr></w:p>"#);
+            }
+            Block::Table(tbl) => write_table_xml(&mut chunk, tbl),
+            Block::Image(im) => {
+                if let Some((rid, _, _)) = images.iter().find(|(_, _, i)| *i == b_idx) {
+                    write_image_xml(&mut chunk, im, rid, (b_idx + 1) as u32);
+                }
             }
         }
         if chunk.len() >= 48 * 1024 {
@@ -417,6 +458,80 @@ fn write_paragraph_xml(out: &mut String, p: &Paragraph, hyperlinks: &[(String, S
         }
     }
     out.push_str("</w:p>");
+}
+
+fn write_table_xml(out: &mut String, tbl: &TableBlock) {
+    let cols = tbl.col_count().max(1);
+    let col_w_twips = 9000usize / cols;
+    out.push_str("<w:tbl><w:tblPr><w:tblW w:w=\"5000\" w:type=\"pct\"/>");
+    if tbl.show_borders {
+        out.push_str(
+            r#"<w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/><w:left w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/><w:right w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="D9D9D9"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="D9D9D9"/></w:tblBorders>"#,
+        );
+    }
+    out.push_str(r#"<w:tblCellMar><w:top w:w="80" w:type="dxa"/><w:left w:w="120" w:type="dxa"/><w:bottom w:w="80" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>"#);
+    for _ in 0..cols {
+        out.push_str(&format!(r#"<w:gridCol w:w="{}"/>"#, col_w_twips));
+    }
+    out.push_str("</w:tblGrid>");
+
+    for (r_idx, row) in tbl.rows.iter().enumerate() {
+        out.push_str("<w:tr>");
+        if r_idx == 0 && tbl.header_row {
+            out.push_str("<w:trPr><w:tblHeader/></w:trPr>");
+        }
+        for cell in row {
+            out.push_str("<w:tc><w:tcPr>");
+            out.push_str(&format!(r#"<w:tcW w:w="{}" w:type="dxa"/>"#, col_w_twips));
+            if let Some(shd) = cell.shading {
+                out.push_str(&format!(
+                    r#"<w:shd w:val="clear" w:color="auto" w:fill="{}"/>"#,
+                    shd.to_hex()
+                ));
+            }
+            out.push_str("</w:tcPr><w:p><w:pPr>");
+            if cell.alignment != Alignment::Left {
+                out.push_str(&format!(r#"<w:jc w:val="{}"/>"#, cell.alignment.ooxml_val()));
+            }
+            out.push_str(r#"<w:spacing w:before="0" w:after="40"/></w:pPr><w:r><w:rPr>"#);
+            if cell.bold {
+                out.push_str("<w:b/>");
+            }
+            out.push_str(r#"<w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr><w:t xml:space="preserve">"#);
+            push_xml_escaped(out, &cell.text);
+            out.push_str("</w:t></w:r></w:p></w:tc>");
+        }
+        out.push_str("</w:tr>");
+    }
+    out.push_str("</w:tbl>");
+}
+
+fn write_image_xml(out: &mut String, im: &ImageBlock, rid: &str, doc_pr_id: u32) {
+    // 1 pt = 12700 EMU (OOXML DrawingML standardı)
+    let cx = (im.width_pt * 12700.0).round() as u64;
+    let cy = (im.height_pt * 12700.0).round() as u64;
+    out.push_str("<w:p><w:pPr>");
+    out.push_str(&format!(r#"<w:jc w:val="{}"/>"#, im.alignment.ooxml_val()));
+    out.push_str("</w:pPr><w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">");
+    out.push_str(&format!(r#"<wp:extent cx="{}" cy="{}"/>"#, cx, cy));
+    out.push_str(r#"<wp:effectExtent l="0" t="0" r="0" b="0"/>"#);
+    out.push_str(&format!(
+        r#"<wp:docPr id="{}" name=""#,
+        doc_pr_id
+    ));
+    push_xml_escaped(out, &im.filename);
+    out.push_str(r#""/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="0" name=""#);
+    push_xml_escaped(out, &im.filename);
+    out.push_str(r#""/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=""#);
+    out.push_str(rid);
+    out.push_str(r#""/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx=""#);
+    out.push_str(&format!("{}\" cy=\"{}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>", cx, cy));
+
+    if !im.caption.trim().is_empty() {
+        out.push_str(r#"<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="40" w:after="120"/></w:pPr><w:r><w:rPr><w:i/><w:color w:val="595959"/><w:sz w:val="19"/></w:rPr><w:t xml:space="preserve">"#);
+        push_xml_escaped(out, im.caption.trim());
+        out.push_str("</w:t></w:r></w:p>");
+    }
 }
 
 fn write_run_xml(out: &mut String, run: &TextRun, is_hyperlink: bool) {

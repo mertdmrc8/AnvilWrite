@@ -177,6 +177,54 @@ fn test_all_modals_and_system_fonts_render_cleanly() {
     app.show_header_footer = true;
     app.show_hyperlink = true;
     app.show_settings = true;
+    app.show_templates = true;
     run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
     run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+}
+
+#[test]
+fn test_phase2_multitab_templates_tables_images_and_symbols() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    // 1. Çoklu sekme oluşturma, geçiş ve izolasyon
+    app.doc.blocks[0]
+        .as_paragraph_mut()
+        .unwrap()
+        .set_plain_text_preserving_style("Sekme 1 İçeriği".to_string());
+    app.mark_modified();
+
+    app.open_new_tab();
+    assert_eq!(app.tabs.len(), 2);
+    assert_eq!(app.active_doc_tab, 1);
+    app.insert_symbol("₺");
+    assert_eq!(app.doc.blocks[0].as_paragraph().unwrap().plain_text(), "₺");
+
+    // 1. sekmeye geri dönünce verisi bozulmadan durmalı
+    app.switch_doc_tab(0);
+    assert_eq!(
+        app.doc.blocks[0].as_paragraph().unwrap().plain_text(),
+        "Sekme 1 İçeriği"
+    );
+
+    // 2. Şablon galerisinden Tablolu Kurumsal Rapor aç + görsel ekle + headless çiz!
+    app.open_template_tab(anvilwrite_core::DocumentTemplate::CorporateReport);
+    assert_eq!(app.tabs.len(), 3);
+    assert!(app
+        .doc
+        .blocks
+        .iter()
+        .any(|b| matches!(b, anvilwrite_core::Block::Table(_))));
+
+    let real_png = include_bytes!("../assets/anvilwrite_icon.png").to_vec();
+    let img_idx = app
+        .doc
+        .insert_image_after(0, "anvilwrite_icon.png".to_string(), "image/png".to_string(), real_png, 120.0, 120.0);
+    app.active_block = img_idx;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    assert!(!app.image_textures.is_empty(), "Görsel GPU dokusu yüklenmeliydi");
+
+    // Sekme kapatma güvenliği
+    app.close_doc_tab(2);
+    assert_eq!(app.tabs.len(), 2);
 }

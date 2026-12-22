@@ -1,4 +1,4 @@
-﻿//! Piksel-net vektÃ¶rel MS Word 365 Ribbon, Ãœst Bar ve MenÃ¼ simgeleri (eksik Unicode `?` yok!).
+//! Piksel-net vektörel MS Word 365 Ribbon, Üst Bar ve Menü simgeleri (eksik Unicode `?` yok!).
 
 use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Stroke, Vec2};
 
@@ -42,9 +42,13 @@ pub enum IconKind {
     PageSize,
     ClearFormat,
     Pilcrow,
+    Table,
+    Image,
+    Symbol,
+    Template,
 }
 
-/// KÃ¼Ã§Ã¼k keskin aÅŸaÄŸÄ± ok (`chevron`) Ã§izer â€” Unicode `â–¾` yerine asla `?` gÃ¶rÃ¼nmez!
+/// Küçük keskin aşağı ok (`chevron`) çizer — Unicode `▾` yerine asla `?` görünmez!
 pub fn paint_chevron_down(painter: &Painter, center: Pos2, color: Color32) {
     let s = Stroke::new(1.4_f32, color);
     painter.line_segment(
@@ -63,7 +67,7 @@ pub fn paint_chevron_down(painter: &Painter, center: Pos2, color: Color32) {
     );
 }
 
-/// VektÃ¶rel simgeyi belirtilen dikdÃ¶rtgen iÃ§ine piksel-net olarak Ã§izer.
+/// Vektörel simgeyi belirtilen dikdörtgen içine piksel-net olarak çizer.
 pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32, accent: Color32) {
     let c = rect.center();
     let s = rect.width().min(rect.height());
@@ -526,6 +530,67 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32,
             );
             painter.line_segment(
                 [Pos2::new(c.x + 3.2 * u, c.y - 5.0 * u), Pos2::new(c.x + 3.2 * u, c.y + 5.5 * u)],
+                stroke,
+            );
+        }
+        IconKind::Table => {
+            let r = Rect::from_center_size(c, Vec2::new(12.5 * u, 10.5 * u));
+            painter.rect_stroke(r, CornerRadius::same(1), stroke, egui::StrokeKind::Inside);
+            painter.line_segment(
+                [Pos2::new(r.min.x, r.min.y + 3.5 * u), Pos2::new(r.max.x, r.min.y + 3.5 * u)],
+                accent_stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(r.min.x, r.min.y + 7.0 * u), Pos2::new(r.max.x, r.min.y + 7.0 * u)],
+                stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(r.min.x + 4.2 * u, r.min.y), Pos2::new(r.min.x + 4.2 * u, r.max.y)],
+                stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(r.min.x + 8.4 * u, r.min.y), Pos2::new(r.min.x + 8.4 * u, r.max.y)],
+                stroke,
+            );
+        }
+        IconKind::Image => {
+            let r = Rect::from_center_size(c, Vec2::new(12.5 * u, 10.5 * u));
+            painter.rect_stroke(r, CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
+            painter.circle_filled(Pos2::new(r.min.x + 3.6 * u, r.min.y + 3.2 * u), 1.3 * u, accent);
+            painter.line_segment(
+                [Pos2::new(r.min.x + 1.5 * u, r.max.y - 1.5 * u), Pos2::new(r.min.x + 5.2 * u, r.min.y + 5.2 * u)],
+                accent_stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(r.min.x + 5.2 * u, r.min.y + 5.2 * u), Pos2::new(r.max.x - 1.5 * u, r.max.y - 1.5 * u)],
+                accent_stroke,
+            );
+        }
+        IconKind::Symbol => {
+            painter.circle_stroke(Pos2::new(c.x, c.y - 0.8 * u), 4.2 * u, accent_stroke);
+            painter.line_segment(
+                [Pos2::new(c.x - 5.5 * u, c.y + 4.8 * u), Pos2::new(c.x - 1.8 * u, c.y + 4.8 * u)],
+                stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x + 1.8 * u, c.y + 4.8 * u), Pos2::new(c.x + 5.5 * u, c.y + 4.8 * u)],
+                stroke,
+            );
+        }
+        IconKind::Template => {
+            let r = Rect::from_center_size(c, Vec2::new(11.0 * u, 13.0 * u));
+            painter.rect_stroke(r, CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
+            let hdr = Rect::from_min_size(
+                Pos2::new(r.min.x + 2.0 * u, r.min.y + 2.0 * u),
+                Vec2::new(7.0 * u, 3.0 * u),
+            );
+            painter.rect_filled(hdr, CornerRadius::same(1), accent);
+            painter.line_segment(
+                [Pos2::new(r.min.x + 2.0 * u, r.min.y + 7.5 * u), Pos2::new(r.max.x - 2.0 * u, r.min.y + 7.5 * u)],
+                stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(r.min.x + 2.0 * u, r.min.y + 10.2 * u), Pos2::new(r.max.x - 3.5 * u, r.min.y + 10.2 * u)],
                 stroke,
             );
         }

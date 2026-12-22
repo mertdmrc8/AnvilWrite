@@ -285,13 +285,154 @@ impl Paragraph {
     }
 }
 
+/// Belge içi tablo hücresi (`w:tc`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TableCell {
+    pub text: String,
+    pub bold: bool,
+    pub alignment: Alignment,
+    pub shading: Option<ColorRgb>,
+}
+
+impl Default for TableCell {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            bold: false,
+            alignment: Alignment::Left,
+            shading: None,
+        }
+    }
+}
+
+/// Belge içi etkileşimli tablo bloğu (`w:tbl`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TableBlock {
+    pub id: u64,
+    pub rows: Vec<Vec<TableCell>>,
+    pub header_row: bool,
+    pub show_borders: bool,
+}
+
+impl TableBlock {
+    pub fn new(id: u64, row_count: usize, col_count: usize) -> Self {
+        let r_n = row_count.clamp(1, 50);
+        let c_n = col_count.clamp(1, 20);
+        let mut rows = Vec::with_capacity(r_n);
+        for r in 0..r_n {
+            let mut row = Vec::with_capacity(c_n);
+            for _ in 0..c_n {
+                let mut cell = TableCell::default();
+                if r == 0 {
+                    cell.bold = true;
+                    cell.shading = Some(ColorRgb::new(235, 241, 250));
+                }
+                row.push(cell);
+            }
+            rows.push(row);
+        }
+        Self {
+            id,
+            rows,
+            header_row: true,
+            show_borders: true,
+        }
+    }
+
+    pub fn col_count(&self) -> usize {
+        self.rows.first().map(|r| r.len()).unwrap_or(0)
+    }
+
+    pub fn add_row(&mut self) {
+        let cols = self.col_count().max(1);
+        self.rows.push(vec![TableCell::default(); cols]);
+    }
+
+    pub fn remove_last_row(&mut self) {
+        if self.rows.len() > 1 {
+            self.rows.pop();
+        }
+    }
+
+    pub fn add_col(&mut self) {
+        if self.col_count() >= 20 {
+            return;
+        }
+        for (r_idx, row) in self.rows.iter_mut().enumerate() {
+            let mut cell = TableCell::default();
+            if r_idx == 0 && self.header_row {
+                cell.bold = true;
+                cell.shading = Some(ColorRgb::new(235, 241, 250));
+            }
+            row.push(cell);
+        }
+    }
+
+    pub fn remove_last_col(&mut self) {
+        if self.col_count() > 1 {
+            for row in &mut self.rows {
+                row.pop();
+            }
+        }
+    }
+
+    pub fn word_count(&self) -> usize {
+        self.rows
+            .iter()
+            .flat_map(|r| r.iter())
+            .map(|c| c.text.split_whitespace().count())
+            .sum()
+    }
+
+    pub fn char_count(&self) -> usize {
+        self.rows
+            .iter()
+            .flat_map(|r| r.iter())
+            .map(|c| c.text.chars().count())
+            .sum()
+    }
+
+    pub fn char_count_no_spaces(&self) -> usize {
+        self.rows
+            .iter()
+            .flat_map(|r| r.iter())
+            .flat_map(|c| c.text.chars())
+            .filter(|ch| !ch.is_whitespace())
+            .count()
+    }
+}
+
+/// Belge içi gömülü görsel bloğu (`word/media/*` + `w:drawing`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImageBlock {
+    pub id: u64,
+    pub filename: String,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+    pub width_pt: f32,
+    pub height_pt: f32,
+    pub alignment: Alignment,
+    pub caption: String,
+}
+
+impl ImageBlock {
+    pub fn extension(&self) -> &'static str {
+        if self.mime.contains("jpeg") || self.mime.contains("jpg") {
+            "jpg"
+        } else {
+            "png"
+        }
+    }
+}
+
 /// Belge gövdesindeki üst düzey blok öğeleri.
-/// Faz 2'de `Table` ve `Image` varyantları doğrudan buraya eklenecektir.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Block {
     Paragraph(Paragraph),
     PageBreak,
     HorizontalRule,
+    Table(TableBlock),
+    Image(ImageBlock),
 }
 
 impl Block {
@@ -305,6 +446,34 @@ impl Block {
     pub fn as_paragraph_mut(&mut self) -> Option<&mut Paragraph> {
         match self {
             Block::Paragraph(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub fn as_table(&self) -> Option<&TableBlock> {
+        match self {
+            Block::Table(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    pub fn as_table_mut(&mut self) -> Option<&mut TableBlock> {
+        match self {
+            Block::Table(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    pub fn as_image(&self) -> Option<&ImageBlock> {
+        match self {
+            Block::Image(im) => Some(im),
+            _ => None,
+        }
+    }
+
+    pub fn as_image_mut(&mut self) -> Option<&mut ImageBlock> {
+        match self {
+            Block::Image(im) => Some(im),
             _ => None,
         }
     }
@@ -510,6 +679,48 @@ impl Document {
         self.insert_paragraph_after(insert_at, false)
     }
 
+    /// Belirli indeksin sonrasına yeni etkileşimli tablo ekler ve tablo indeksini döndürür.
+    pub fn insert_table_after(&mut self, after_idx: usize, rows: usize, cols: usize) -> usize {
+        let id = self.alloc_id();
+        let insert_at = (after_idx + 1).min(self.blocks.len());
+        self.blocks
+            .insert(insert_at, Block::Table(TableBlock::new(id, rows, cols)));
+        // Tablodan sonra yazmaya devam edilebilmesi için takip eden paragraf garantile
+        if insert_at + 1 == self.blocks.len() {
+            self.insert_paragraph_after(insert_at, false);
+        }
+        insert_at
+    }
+
+    /// Belirli indeksin sonrasına gömülü görsel ekler ve görsel indeksini döndürür.
+    pub fn insert_image_after(
+        &mut self,
+        after_idx: usize,
+        filename: String,
+        mime: String,
+        bytes: Vec<u8>,
+        width_pt: f32,
+        height_pt: f32,
+    ) -> usize {
+        let id = self.alloc_id();
+        let insert_at = (after_idx + 1).min(self.blocks.len());
+        let img = ImageBlock {
+            id,
+            filename,
+            mime,
+            bytes,
+            width_pt: width_pt.clamp(48.0, 480.0),
+            height_pt: height_pt.clamp(32.0, 620.0),
+            alignment: Alignment::Center,
+            caption: String::new(),
+        };
+        self.blocks.insert(insert_at, Block::Image(img));
+        if insert_at + 1 == self.blocks.len() {
+            self.insert_paragraph_after(insert_at, false);
+        }
+        insert_at
+    }
+
     /// Numaralı listede `block_idx` paragrafının sıra numarasını hesaplar (1'den başlar).
     pub fn numbered_list_index(&self, block_idx: usize) -> usize {
         let Some(cur) = self.blocks.get(block_idx).and_then(|b| b.as_paragraph()) else {
@@ -585,6 +796,28 @@ impl Document {
                 }
                 Block::HorizontalRule => {
                     y_acc += 18.0;
+                }
+                Block::Table(t) => {
+                    stats.words += t.word_count();
+                    stats.chars_with_spaces += t.char_count();
+                    stats.chars_no_spaces += t.char_count_no_spaces();
+                    let block_h = (t.rows.len() as f32) * 32.0 + 16.0;
+                    if y_acc > 1.0 && y_acc + block_h > usable_h {
+                        pages += 1;
+                        y_acc = block_h;
+                    } else {
+                        y_acc += block_h;
+                    }
+                }
+                Block::Image(im) => {
+                    stats.words += im.caption.split_whitespace().count();
+                    let block_h = im.height_pt * 1.33 + 24.0;
+                    if y_acc > 1.0 && y_acc + block_h > usable_h {
+                        pages += 1;
+                        y_acc = block_h;
+                    } else {
+                        y_acc += block_h;
+                    }
                 }
                 Block::Paragraph(p) => {
                     if p.page_break_before && y_acc > 1.0 {
@@ -764,6 +997,19 @@ impl Document {
                 Block::Paragraph(p) => out.push_str(&p.plain_text()),
                 Block::PageBreak => out.push_str("\n--- Sayfa Sonu ---\n"),
                 Block::HorizontalRule => out.push_str("----------------------------------------"),
+                Block::Table(t) => {
+                    for row in &t.rows {
+                        let cells: Vec<&str> = row.iter().map(|c| c.text.as_str()).collect();
+                        out.push_str(&cells.join("\t"));
+                        out.push('\n');
+                    }
+                }
+                Block::Image(im) => {
+                    out.push_str(&format!("[Görsel: {}]", im.filename));
+                    if !im.caption.is_empty() {
+                        out.push_str(&format!(" — {}", im.caption));
+                    }
+                }
             }
         }
         out

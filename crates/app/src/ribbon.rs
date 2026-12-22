@@ -1,4 +1,4 @@
-﻿//! MS Word 365 Responsive Ãœst Bar, 8 Sekmeli Ribbon Åeridi ve AÃ§Ä±lÄ±r SeÃ§iciler.
+//! MS Word 365 Responsive Üst Bar, 8 Sekmeli Ribbon Şeridi ve Açılır Seçiciler.
 
 use anvilwrite_core::{
     Alignment, Block, CaseTransform, ListKind, Orientation, PageMargins, PageSize, ParagraphStyle,
@@ -33,7 +33,7 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
         Color32::from_rgb(235, 242, 255)
     };
 
-    // 1. Ãœst Sekme ve HÄ±zlÄ± EriÅŸim Ã‡ubuÄŸu (Responsive, sÄ±fÄ±r Ã§akÄ±ÅŸmalÄ±!)
+    // 1. Üst Sekme ve Hızlı Erişim Çubuğu (Responsive, sıfır çakışmalı!)
     egui::TopBottomPanel::top("anvilwrite_top_bar")
         .exact_height(36.0)
         .frame(
@@ -46,7 +46,7 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
 
-                // HÄ±zlÄ± eriÅŸim dÃ¼ÄŸmeleri: Kaydet, Geri Al, Yinele
+                // Hızlı erişim düğmeleri: Kaydet, Geri Al, Yinele
                 if top_icon_btn(ui, IconKind::Save, title_icon_col, pal.word_blue_bright, "Kaydet (Ctrl+S)").clicked() {
                     app.save_current();
                 }
@@ -75,7 +75,7 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
 
                 ui.add_space(6.0);
 
-                // 8 MS Word Ribbon Sekmesi (dar pencerede kompakt iÃ§ boÅŸluk)
+                // 8 MS Word Ribbon Sekmesi (dar pencerede kompakt iç boşluk)
                 let compact_tabs = full_rect.width() < 1040.0;
                 for &tab in RibbonTab::ALL {
                     let selected = app.active_tab == tab;
@@ -133,20 +133,20 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 let left_end_x = ui.cursor().min.x;
                 app.telemetry.top_bar_left_end_x = left_end_x;
 
-                // SaÄŸ taraf: yalnÄ±zca kalan boÅŸluÄŸa sÄ±ÄŸan elemanlarÄ± Ã§iz (sÄ±fÄ±r Ã§akÄ±ÅŸma garantisi!)
+                // Sağ taraf: yalnızca kalan boşluğa sığan elemanları çiz (sıfır çakışma garantisi!)
                 let avail_right = (full_rect.max.x - left_end_x - 8.0).max(0.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     let mut used = 0.0f32;
 
-                    // Ayarlar Ã§arkÄ± (her zaman sÄ±ÄŸar, ~28px)
+                    // Ayarlar çarkı (her zaman sığar, ~28px)
                     if avail_right > 32.0 {
                         if top_icon_btn(
                             ui,
                             IconKind::Settings,
                             title_icon_col,
                             pal.word_blue_bright,
-                            "Ayarlar / SeÃ§enekler (Ctrl+,)",
+                            "Ayarlar / Seçenekler (Ctrl+,)",
                         )
                         .clicked()
                         {
@@ -155,14 +155,14 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         used += 32.0;
                     }
 
-                    // HÄ±zlÄ± tema geÃ§iÅŸ simgesi (~32px)
+                    // Hızlı tema geçiş simgesi (~32px)
                     if avail_right - used > 34.0 {
                         if top_icon_btn(
                             ui,
                             IconKind::Theme,
                             title_icon_col,
                             pal.word_blue_bright,
-                            &format!("Tema DeÄŸiÅŸtir (Åu an: {})", app.settings.theme.label_tr()),
+                            &format!("Tema Değiştir (Şu an: {})", app.settings.theme.label_tr()),
                         )
                         .clicked()
                         {
@@ -172,14 +172,14 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         used += 34.0;
                     }
 
-                    // GÃ¼ncellemeleri Denetle (geniÅŸte tam metin, darda kompakt simge!)
+                    // Güncellemeleri Denetle (genişte tam metin, darda kompakt simge!)
                     if avail_right - used > 152.0 {
                         let upd_label = if app.update_checking {
                             "Denetleniyor..."
                         } else if app.update_release.is_some() {
-                            "Yeni SÃ¼rÃ¼m Var!"
+                            "Yeni Sürüm Var!"
                         } else {
-                            "GÃ¼ncellemeleri Denetle"
+                            "Güncellemeleri Denetle"
                         };
                         let pill_bg = if app.update_release.is_some() {
                             Color32::from_rgb(217, 119, 6)
@@ -199,7 +199,7 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             IconKind::Update,
                             title_icon_col,
                             pal.word_blue_bright,
-                            "GÃ¼ncellemeleri Denetle",
+                            "Güncellemeleri Denetle",
                         )
                         .clicked()
                         {
@@ -208,7 +208,7 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         used += 34.0;
                     }
 
-                    // Belge adÄ± + sÃ¼rÃ¼m (sadece ferah boÅŸluk varken)
+                    // Belge adı + sürüm (sadece ferah boşluk varken)
                     if avail_right - used > 155.0 {
                         let max_chars = (((avail_right - used - 20.0) / 7.0) as usize).clamp(10, 28);
                         let raw_name = app
@@ -218,7 +218,7 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             .and_then(|s| s.to_str())
                             .unwrap_or(&app.doc.title);
                         let shown = if raw_name.chars().count() > max_chars {
-                            format!("{}â€¦", raw_name.chars().take(max_chars - 1).collect::<String>())
+                            format!("{}…", raw_name.chars().take(max_chars - 1).collect::<String>())
                         } else {
                             raw_name.to_string()
                         };
@@ -236,7 +236,7 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
             });
         });
 
-    // 2. MS Word 365 Ribbon KartÄ± (yalnÄ±zca gerekirse yatay kaydÄ±rma Ã§ubuÄŸu!)
+    // 2. MS Word 365 Ribbon Kartı (yalnızca gerekirse yatay kaydırma çubuğu!)
     egui::TopBottomPanel::top("anvilwrite_ribbon")
         .exact_height(88.0)
         .frame(
@@ -282,34 +282,37 @@ fn draw_file_ribbon(
 ) {
     ribbon_group(ui, pal, "Belge", |ui| {
         if big_ribbon_btn(ui, pal, IconKind::NewDoc, "Yeni\nBelge", false).clicked() {
-            app.new_document();
+            app.open_new_tab();
         }
-        if big_ribbon_btn(ui, pal, IconKind::OpenFolder, "Dosya\nAÃ§", false).clicked() {
+        if big_ribbon_btn(ui, pal, IconKind::Template, "Hazır\nŞablonlar", app.show_templates).clicked() {
+            app.show_templates = true;
+        }
+        if big_ribbon_btn(ui, pal, IconKind::OpenFolder, "Dosya\nAç", false).clicked() {
             app.open_dialog();
         }
         if big_ribbon_btn(ui, pal, IconKind::Save, "Kaydet", false).clicked() {
             app.save_current();
         }
-        if big_ribbon_btn(ui, pal, IconKind::SaveAs, "FarklÄ±\nKaydet", false).clicked() {
+        if big_ribbon_btn(ui, pal, IconKind::SaveAs, "Farklı\nKaydet", false).clicked() {
             app.save_as_dialog();
         }
     });
-    ribbon_group(ui, pal, "DÄ±ÅŸa Aktar", |ui| {
-        if big_ribbon_btn(ui, pal, IconKind::Print, "HTML / PDF\nYazdÄ±r", false).clicked() {
+    ribbon_group(ui, pal, "Dışa Aktar", |ui| {
+        if big_ribbon_btn(ui, pal, IconKind::Print, "HTML / PDF\nYazdır", false).clicked() {
             app.export_printable_html();
         }
     });
     ribbon_group(ui, pal, "Uygulama", |ui| {
-        if big_ribbon_btn(ui, pal, IconKind::Settings, "SeÃ§enekler\nAyarlar", false).clicked() {
+        if big_ribbon_btn(ui, pal, IconKind::Settings, "Seçenekler\nAyarlar", false).clicked() {
             app.show_settings = true;
         }
-        if big_ribbon_btn(ui, pal, IconKind::Update, "GÃ¼ncelleme\nDenetle", false).clicked() {
+        if big_ribbon_btn(ui, pal, IconKind::Update, "Güncelleme\nDenetle", false).clicked() {
             app.trigger_update_check(ctx, true);
         }
     });
     if !app.settings.recent_files.is_empty() {
         let recents: Vec<String> = app.settings.recent_files.iter().take(3).cloned().collect();
-        ribbon_group(ui, pal, "Son KullanÄ±lanlar", |ui| {
+        ribbon_group(ui, pal, "Son Kullanılanlar", |ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for path_str in recents {
@@ -340,7 +343,7 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
 
     // Pano grubu
     ribbon_group(ui, pal, "Pano", |ui| {
-        if big_ribbon_btn(ui, pal, IconKind::Paste, "YapÄ±ÅŸtÄ±r", false).clicked() {
+        if big_ribbon_btn(ui, pal, IconKind::Paste, "Yapıştır", false).clicked() {
             app.paste_from_clipboard();
         }
         ui.vertical(|ui| {
@@ -352,7 +355,7 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                 app.copy_active_paragraph();
             }
             let fp_active = app.format_painter.is_some();
-            if small_icon_text_btn(ui, pal, IconKind::FormatPainter, "BiÃ§im BoyacÄ±sÄ±", fp_active)
+            if small_icon_text_btn(ui, pal, IconKind::FormatPainter, "Biçim Boyacısı", fp_active)
                 .clicked()
             {
                 if fp_active {
@@ -360,17 +363,17 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                 } else {
                     app.format_painter = Some(cur_style.clone());
                     app.status_message =
-                        "BiÃ§im BoyacÄ±sÄ± etkin â€” hedef paragrafa tÄ±klayÄ±n.".to_string();
+                        "Biçim Boyacısı etkin — hedef paragrafa tıklayın.".to_string();
                 }
             }
         });
     });
 
-    // YazÄ± Tipi grubu
-    ribbon_group(ui, pal, "YazÄ± Tipi", |ui| {
+    // Yazı Tipi grubu
+    ribbon_group(ui, pal, "Yazı Tipi", |ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
-            // Ãœst satÄ±r: Font seÃ§ici, boyut, bÃ¼yÃ¼t/kÃ¼Ã§Ã¼lt, Aa, temizle
+            // Üst satır: Font seçici, boyut, büyüt/küçült, Aa, temizle
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 let font_resp = dropdown_chip(ui, pal, &cur_style.font_family, 118.0);
@@ -387,11 +390,11 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                 if sz_resp.clicked() {
                     toggle_popup(app, ActivePopup::FontSizePicker, sz_resp.rect.left_bottom());
                 }
-                if fmt_toggle_btn(ui, pal, "A^", false, "YazÄ± Tipi Boyutunu BÃ¼yÃ¼t").clicked() {
+                if fmt_toggle_btn(ui, pal, "A^", false, "Yazı Tipi Boyutunu Büyüt").clicked() {
                     let next = (cur_style.font_size + 1.0).min(72.0);
                     app.mutate_active_paragraph_style(|st| st.font_size = next);
                 }
-                if fmt_toggle_btn(ui, pal, "Av", false, "YazÄ± Tipi Boyutunu KÃ¼Ã§Ã¼lt").clicked() {
+                if fmt_toggle_btn(ui, pal, "Av", false, "Yazı Tipi Boyutunu Küçült").clicked() {
                     let next = (cur_style.font_size - 1.0).max(8.0);
                     app.mutate_active_paragraph_style(|st| st.font_size = next);
                 }
@@ -400,12 +403,12 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                     pal,
                     "Aa",
                     app.active_popup == ActivePopup::CasePicker,
-                    "BÃ¼yÃ¼k/KÃ¼Ã§Ã¼k Harf DeÄŸiÅŸtir (TÃ¼rkÃ§e)",
+                    "Büyük/Küçük Harf Değiştir (Türkçe)",
                 );
                 if case_resp.clicked() {
                     toggle_popup(app, ActivePopup::CasePicker, case_resp.rect.left_bottom());
                 }
-                if small_icon_btn(ui, pal, IconKind::ClearFormat, false, "TÃ¼m BiÃ§imlendirmeyi Temizle").clicked() {
+                if small_icon_btn(ui, pal, IconKind::ClearFormat, false, "Tüm Biçimlendirmeyi Temizle").clicked() {
                     if let Some(Block::Paragraph(_)) = app.doc.blocks.get(app.active_block) {
                         app.snapshot_before_edit();
                         let df = app.doc.default_font.clone();
@@ -417,26 +420,26 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                 }
             });
 
-            // Alt satÄ±r: K Ä° A S x2 x^2 Vurgu Renk
+            // Alt satır: K İ A S x2 x^2 Vurgu Renk
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
-                if fmt_toggle_btn(ui, pal, "K", cur_style.bold, "KalÄ±n (Ctrl+B)").clicked() {
+                if fmt_toggle_btn(ui, pal, "K", cur_style.bold, "Kalın (Ctrl+B)").clicked() {
                     let v = !cur_style.bold;
                     app.mutate_active_paragraph_style(|st| st.bold = v);
                 }
-                if fmt_toggle_btn(ui, pal, "Ä°", cur_style.italic, "Ä°talik (Ctrl+I)").clicked() {
+                if fmt_toggle_btn(ui, pal, "İ", cur_style.italic, "İtalik (Ctrl+I)").clicked() {
                     let v = !cur_style.italic;
                     app.mutate_active_paragraph_style(|st| st.italic = v);
                 }
-                if fmt_toggle_btn(ui, pal, "A_", cur_style.underline, "AltÄ± Ã‡izili (Ctrl+U)").clicked() {
+                if fmt_toggle_btn(ui, pal, "A_", cur_style.underline, "Altı Çizili (Ctrl+U)").clicked() {
                     let v = !cur_style.underline;
                     app.mutate_active_paragraph_style(|st| st.underline = v);
                 }
-                if fmt_toggle_btn(ui, pal, "ab", cur_style.strikethrough, "ÃœstÃ¼ Ã‡izili").clicked() {
+                if fmt_toggle_btn(ui, pal, "ab", cur_style.strikethrough, "Üstü Çizili").clicked() {
                     let v = !cur_style.strikethrough;
                     app.mutate_active_paragraph_style(|st| st.strikethrough = v);
                 }
-                if fmt_toggle_btn(ui, pal, "xâ‚‚", cur_style.subscript, "Alt Simge").clicked() {
+                if fmt_toggle_btn(ui, pal, "x₂", cur_style.subscript, "Alt Simge").clicked() {
                     let v = !cur_style.subscript;
                     app.mutate_active_paragraph_style(|st| {
                         st.subscript = v;
@@ -445,7 +448,7 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                         }
                     });
                 }
-                if fmt_toggle_btn(ui, pal, "xÂ²", cur_style.superscript, "Ãœst Simge").clicked() {
+                if fmt_toggle_btn(ui, pal, "x²", cur_style.superscript, "Üst Simge").clicked() {
                     let v = !cur_style.superscript;
                     app.mutate_active_paragraph_style(|st| {
                         st.superscript = v;
@@ -466,7 +469,7 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                     .color
                     .map(rgb_to_c32)
                     .unwrap_or(Color32::from_rgb(192, 0, 0));
-                let tc_resp = color_swatch_btn(ui, pal, "A", txt_col, "YazÄ± Tipi Rengi");
+                let tc_resp = color_swatch_btn(ui, pal, "A", txt_col, "Yazı Tipi Rengi");
                 if tc_resp.clicked() {
                     toggle_popup(app, ActivePopup::TextColorPicker, tc_resp.rect.left_bottom());
                 }
@@ -482,10 +485,10 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
-                if small_icon_btn(ui, pal, IconKind::BulletList, list_kind == ListKind::Bullet, "Madde Ä°ÅŸaretli Liste").clicked() {
+                if small_icon_btn(ui, pal, IconKind::BulletList, list_kind == ListKind::Bullet, "Madde İşaretli Liste").clicked() {
                     app.toggle_active_list(ListKind::Bullet);
                 }
-                if small_icon_btn(ui, pal, IconKind::NumberList, list_kind == ListKind::Numbered, "NumaralandÄ±rma").clicked() {
+                if small_icon_btn(ui, pal, IconKind::NumberList, list_kind == ListKind::Numbered, "Numaralandırma").clicked() {
                     app.toggle_active_list(ListKind::Numbered);
                 }
                 if small_icon_btn(ui, pal, IconKind::IndentDec, false, "Girintiyi Azalt").clicked() {
@@ -497,7 +500,7 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                         }
                     }
                 }
-                if small_icon_btn(ui, pal, IconKind::IndentInc, false, "Girintiyi ArtÄ±r").clicked() {
+                if small_icon_btn(ui, pal, IconKind::IndentInc, false, "Girintiyi Artır").clicked() {
                     if let Some(Block::Paragraph(_)) = app.doc.blocks.get(app.active_block) {
                         app.snapshot_before_edit();
                         if let Some(p) = app.doc.blocks[app.active_block].as_paragraph_mut() {
@@ -513,7 +516,7 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                     pal,
                     IconKind::Pilcrow,
                     app.settings.show_formatting_marks,
-                    "BiÃ§imlendirme Ä°ÅŸaretlerini GÃ¶ster/Gizle (Â¶)",
+                    "Biçimlendirme İşaretlerini Göster/Gizle (¶)",
                 )
                 .clicked()
                 {
@@ -529,10 +532,10 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                 if small_icon_btn(ui, pal, IconKind::AlignCenter, align == Alignment::Center, "Ortala (Ctrl+E)").clicked() {
                     app.set_active_alignment(Alignment::Center);
                 }
-                if small_icon_btn(ui, pal, IconKind::AlignRight, align == Alignment::Right, "SaÄŸa Hizala (Ctrl+R)").clicked() {
+                if small_icon_btn(ui, pal, IconKind::AlignRight, align == Alignment::Right, "Sağa Hizala (Ctrl+R)").clicked() {
                     app.set_active_alignment(Alignment::Right);
                 }
-                if small_icon_btn(ui, pal, IconKind::AlignJustify, align == Alignment::Justify, "Ä°ki Yana Yasla (Ctrl+J)").clicked() {
+                if small_icon_btn(ui, pal, IconKind::AlignJustify, align == Alignment::Justify, "İki Yana Yasla (Ctrl+J)").clicked() {
                     app.set_active_alignment(Alignment::Justify);
                 }
                 let ls_resp = small_icon_btn(
@@ -540,7 +543,7 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                     pal,
                     IconKind::LineSpacing,
                     app.active_popup == ActivePopup::LineSpacingPicker,
-                    "SatÄ±r ve Paragraf AralÄ±ÄŸÄ±",
+                    "Satır ve Paragraf Aralığı",
                 );
                 if ls_resp.clicked() {
                     toggle_popup(app, ActivePopup::LineSpacingPicker, ls_resp.rect.left_bottom());
@@ -550,7 +553,7 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                     pal,
                     "BG",
                     Color32::from_rgb(217, 232, 248),
-                    "Paragraf GÃ¶lgelendirme",
+                    "Paragraf Gölgelendirme",
                 );
                 if sh_resp.clicked() {
                     toggle_popup(app, ActivePopup::ShadingPicker, sh_resp.rect.left_bottom());
@@ -578,15 +581,15 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
         });
     });
 
-    // DÃ¼zenleme grubu
-    ribbon_group(ui, pal, "DÃ¼zenleme", |ui| {
+    // Düzenleme grubu
+    ribbon_group(ui, pal, "Düzenleme", |ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             if small_icon_text_btn(ui, pal, IconKind::Search, "Bul (Ctrl+F)", app.show_find_replace).clicked() {
                 app.show_find_replace = true;
                 app.refresh_search();
             }
-            if small_icon_text_btn(ui, pal, IconKind::Replace, "DeÄŸiÅŸtir (Ctrl+H)", false).clicked() {
+            if small_icon_text_btn(ui, pal, IconKind::Replace, "Değiştir (Ctrl+H)", false).clicked() {
                 app.show_find_replace = true;
                 app.refresh_search();
             }
@@ -595,6 +598,21 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
 }
 
 fn draw_insert_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
+    ribbon_group(ui, pal, "Tablo ve Görsel", |ui| {
+        let t_resp = big_ribbon_btn(
+            ui,
+            pal,
+            IconKind::Table,
+            "Tablo\nEkle",
+            app.active_popup == ActivePopup::TablePicker,
+        );
+        if t_resp.clicked() {
+            toggle_popup(app, ActivePopup::TablePicker, t_resp.rect.left_bottom());
+        }
+        if big_ribbon_btn(ui, pal, IconKind::Image, "Resim\nEkle", false).clicked() {
+            app.insert_image_dialog();
+        }
+    });
     ribbon_group(ui, pal, "Sayfalar", |ui| {
         if big_ribbon_btn(ui, pal, IconKind::PageBreak, "Sayfa\nSonu", false).clicked() {
             app.snapshot_before_edit();
@@ -603,23 +621,23 @@ fn draw_insert_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             app.focus_block = Some(next);
             app.status_message = "Sayfa sonu eklendi.".to_string();
         }
-        if big_ribbon_btn(ui, pal, IconKind::HorizontalRule, "Yatay\nÃ‡izgi", false).clicked() {
+        if big_ribbon_btn(ui, pal, IconKind::HorizontalRule, "Yatay\nÇizgi", false).clicked() {
             app.snapshot_before_edit();
             let next = app.doc.insert_horizontal_rule_after(app.active_block);
             app.active_block = next;
             app.focus_block = Some(next);
-            app.status_message = "Yatay ayÄ±rÄ±cÄ± Ã§izgi eklendi.".to_string();
+            app.status_message = "Yatay ayırıcı çizgi eklendi.".to_string();
         }
     });
-    ribbon_group(ui, pal, "Ãœstbilgi ve Altbilgi", |ui| {
-        if big_ribbon_btn(ui, pal, IconKind::HeaderFooter, "Ãœst / Alt\nBilgi", app.show_header_footer).clicked() {
+    ribbon_group(ui, pal, "Üstbilgi ve Altbilgi", |ui| {
+        if big_ribbon_btn(ui, pal, IconKind::HeaderFooter, "Üst / Alt\nBilgi", app.show_header_footer).clicked() {
             app.show_header_footer = true;
         }
         if big_ribbon_btn(
             ui,
             pal,
             IconKind::WordCount,
-            "Sayfa\nNumarasÄ±",
+            "Sayfa\nNumarası",
             app.doc.page_setup.show_page_numbers,
         )
         .clicked()
@@ -628,18 +646,28 @@ fn draw_insert_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             app.doc.page_setup.show_page_numbers = !app.doc.page_setup.show_page_numbers;
         }
     });
-    ribbon_group(ui, pal, "BaÄŸlantÄ±lar ve Metin", |ui| {
-        if big_ribbon_btn(ui, pal, IconKind::Hyperlink, "KÃ¶prÃ¼\n(Ctrl+K)", app.show_hyperlink).clicked() {
+    ribbon_group(ui, pal, "Bağlantılar ve Simgeler", |ui| {
+        if big_ribbon_btn(ui, pal, IconKind::Hyperlink, "Köprü\n(Ctrl+K)", app.show_hyperlink).clicked() {
             app.show_hyperlink = true;
         }
         if big_ribbon_btn(ui, pal, IconKind::Calendar, "Tarih ve\nSaat", false).clicked() {
             app.insert_current_date_time();
         }
+        let s_resp = big_ribbon_btn(
+            ui,
+            pal,
+            IconKind::Symbol,
+            "Özel\nSimge",
+            app.active_popup == ActivePopup::SymbolPicker,
+        );
+        if s_resp.clicked() {
+            toggle_popup(app, ActivePopup::SymbolPicker, s_resp.rect.left_bottom());
+        }
     });
 }
 
 fn draw_design_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
-    ribbon_group(ui, pal, "Uygulama TemasÄ±", |ui| {
+    ribbon_group(ui, pal, "Uygulama Teması", |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for &mode in crate::theme::ThemeMode::ALL {
@@ -651,7 +679,7 @@ fn draw_design_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             }
         });
     });
-    ribbon_group(ui, pal, "Belge YazÄ± Tipi", |ui| {
+    ribbon_group(ui, pal, "Belge Yazı Tipi", |ui| {
         ui.horizontal(|ui| {
             for &(label, font) in &[
                 ("Office (Calibri)", "Calibri"),
@@ -670,7 +698,7 @@ fn draw_design_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                             }
                         }
                     }
-                    app.status_message = format!("Belge yazÄ± tipi gÃ¼ncellendi: {}", font);
+                    app.status_message = format!("Belge yazı tipi güncellendi: {}", font);
                 }
             }
         });
@@ -678,7 +706,7 @@ fn draw_design_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
 }
 
 fn draw_layout_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
-    ribbon_group(ui, pal, "Sayfa YapÄ±sÄ±", |ui| {
+    ribbon_group(ui, pal, "Sayfa Yapısı", |ui| {
         let m_resp = big_ribbon_btn(
             ui,
             pal,
@@ -690,7 +718,7 @@ fn draw_layout_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             toggle_popup(app, ActivePopup::MarginsPicker, m_resp.rect.left_bottom());
         }
 
-        let o_label = format!("YÃ¶n\n({})", app.doc.page_setup.orientation.label_tr());
+        let o_label = format!("Yön\n({})", app.doc.page_setup.orientation.label_tr());
         if big_ribbon_btn(ui, pal, IconKind::Orientation, &o_label, false).clicked() {
             app.snapshot_before_edit();
             app.doc.page_setup.orientation = match app.doc.page_setup.orientation {
@@ -711,7 +739,7 @@ fn draw_layout_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
         }
     });
 
-    ribbon_group(ui, pal, "Paragraf AralÄ±ÄŸÄ±", |ui| {
+    ribbon_group(ui, pal, "Paragraf Aralığı", |ui| {
         if let Some(p) = app
             .doc
             .blocks
@@ -723,7 +751,7 @@ fn draw_layout_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             let mut changed = false;
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Ã–nce (pt):").font(regular_font(11.0)));
+                    ui.label(egui::RichText::new("Önce (pt):").font(regular_font(11.0)));
                     changed |= ui
                         .add(egui::DragValue::new(&mut before).range(0.0..=72.0).speed(1.0))
                         .changed();
@@ -747,12 +775,12 @@ fn draw_layout_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
 }
 
 fn draw_references_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
-    ribbon_group(ui, pal, "Belge YapÄ±sÄ±", |ui| {
+    ribbon_group(ui, pal, "Belge Yapısı", |ui| {
         if big_ribbon_btn(
             ui,
             pal,
             IconKind::NavPane,
-            "BaÅŸlÄ±k\nGezgini",
+            "Başlık\nGezgini",
             app.settings.show_navigation_pane,
         )
         .clicked()
@@ -760,11 +788,11 @@ fn draw_references_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalett
             app.settings.show_navigation_pane = !app.settings.show_navigation_pane;
             app.settings.save();
         }
-        if big_ribbon_btn(ui, pal, IconKind::Hyperlink, "KÃ¶prÃ¼\nEkle", false).clicked() {
+        if big_ribbon_btn(ui, pal, IconKind::Hyperlink, "Köprü\nEkle", false).clicked() {
             app.show_hyperlink = true;
         }
     });
-    ribbon_group(ui, pal, "HÄ±zlÄ± BaÅŸlÄ±k Ekle", |ui| {
+    ribbon_group(ui, pal, "Hızlı Başlık Ekle", |ui| {
         ui.horizontal(|ui| {
             for &ps in &[
                 ParagraphStyle::Heading1,
@@ -780,22 +808,22 @@ fn draw_references_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalett
 }
 
 fn draw_review_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
-    ribbon_group(ui, pal, "YazÄ±m ve Ä°statistik", |ui| {
-        if big_ribbon_btn(ui, pal, IconKind::WordCount, "SÃ¶zcÃ¼k\nSayÄ±mÄ±", app.show_word_count).clicked() {
+    ribbon_group(ui, pal, "Yazım ve İstatistik", |ui| {
+        if big_ribbon_btn(ui, pal, IconKind::WordCount, "Sözcük\nSayımı", app.show_word_count).clicked() {
             app.show_word_count = true;
         }
-        if big_ribbon_btn(ui, pal, IconKind::Search, "Bul ve\nDeÄŸiÅŸtir", app.show_find_replace).clicked() {
+        if big_ribbon_btn(ui, pal, IconKind::Search, "Bul ve\nDeğiştir", app.show_find_replace).clicked() {
             app.show_find_replace = true;
             app.refresh_search();
         }
     });
-    ribbon_group(ui, pal, "TÃ¼rkÃ§e Harf DÃ¶nÃ¼ÅŸtÃ¼rÃ¼cÃ¼", |ui| {
+    ribbon_group(ui, pal, "Türkçe Harf Dönüştürücü", |ui| {
         ui.horizontal(|ui| {
             for &(label, mode) in &[
-                ("TÃœMÃœ BÃœYÃœK", CaseTransform::Uppercase),
-                ("tÃ¼mÃ¼ kÃ¼Ã§Ã¼k", CaseTransform::Lowercase),
-                ("Her SÃ¶zcÃ¼k BÃ¼yÃ¼k", CaseTransform::TitleCase),
-                ("TÃ¼mce dÃ¼zeni", CaseTransform::SentenceCase),
+                ("TÜMÜ BÜYÜK", CaseTransform::Uppercase),
+                ("tümü küçük", CaseTransform::Lowercase),
+                ("Her Sözcük Büyük", CaseTransform::TitleCase),
+                ("Tümce düzeni", CaseTransform::SentenceCase),
             ] {
                 if small_ribbon_row_btn(ui, pal, label, false).clicked() {
                     app.transform_active_case(mode);
@@ -806,7 +834,7 @@ fn draw_review_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
 }
 
 fn draw_view_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
-    ribbon_group(ui, pal, "GÃ¶ster", |ui| {
+    ribbon_group(ui, pal, "Göster", |ui| {
         if big_ribbon_btn(ui, pal, IconKind::Ruler, "Cetvel", app.settings.show_ruler).clicked() {
             app.settings.show_ruler = !app.settings.show_ruler;
             app.settings.save();
@@ -815,7 +843,7 @@ fn draw_view_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             ui,
             pal,
             IconKind::NavPane,
-            "Gezinti\nBÃ¶lmesi",
+            "Gezinti\nBölmesi",
             app.settings.show_navigation_pane,
         )
         .clicked()
@@ -827,7 +855,7 @@ fn draw_view_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             ui,
             pal,
             IconKind::Pilcrow,
-            "BiÃ§im\nÄ°ÅŸaretleri",
+            "Biçim\nİşaretleri",
             app.settings.show_formatting_marks,
         )
         .clicked()
@@ -836,7 +864,7 @@ fn draw_view_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             app.settings.save();
         }
     });
-    ribbon_group(ui, pal, "YakÄ±nlaÅŸtÄ±r", |ui| {
+    ribbon_group(ui, pal, "Yakınlaştır", |ui| {
         ui.horizontal(|ui| {
             for &(label, z) in &[("75%", 0.75), ("100%", 1.0), ("125%", 1.25), ("150%", 1.5)] {
                 let active = (app.zoom - z).abs() < 0.03;
@@ -848,7 +876,7 @@ fn draw_view_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
     });
 }
 
-/// AÃ§Ä±lÄ±r Ribbon seÃ§ici pencereleri (Font, Boyut, Renkler, SatÄ±r AralÄ±ÄŸÄ±, Kenar BoÅŸluÄŸu vb.).
+/// Açılır Ribbon seçici pencereleri (Font, Boyut, Renkler, Satır Aralığı, Kenar Boşluğu vb.).
 pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     if app.active_popup == ActivePopup::None {
         return;
@@ -872,7 +900,7 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         ui.set_width(220.0);
                         ui.add(
                             egui::TextEdit::singleline(&mut app.font_search)
-                                .hint_text("YazÄ± tipi ara (177+ sistem fontu)...")
+                                .hint_text("Yazı tipi ara (177+ sistem fontu)...")
                                 .desired_width(204.0),
                         );
                         ui.add_space(4.0);
@@ -917,9 +945,9 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         }
                     }
                     ActivePopup::TextColorPicker => {
-                        ui.label(egui::RichText::new("YazÄ± Tipi Rengi").font(bold_font(11.5)));
+                        ui.label(egui::RichText::new("Yazı Tipi Rengi").font(bold_font(11.5)));
                         ui.add_space(4.0);
-                        if ui.button("Otomatik (VarsayÄ±lan)").clicked() {
+                        if ui.button("Otomatik (Varsayılan)").clicked() {
                             app.mutate_active_paragraph_style(|st| st.color = None);
                             app.active_popup = ActivePopup::None;
                         }
@@ -957,7 +985,7 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         });
                     }
                     ActivePopup::ShadingPicker => {
-                        ui.label(egui::RichText::new("Paragraf GÃ¶lgelendirme").font(bold_font(11.5)));
+                        ui.label(egui::RichText::new("Paragraf Gölgelendirme").font(bold_font(11.5)));
                         ui.add_space(4.0);
                         if ui.button("Dolgu Yok").clicked() {
                             if let Some(anvilwrite_core::Block::Paragraph(_)) =
@@ -988,12 +1016,12 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         }
                     }
                     ActivePopup::LineSpacingPicker => {
-                        ui.label(egui::RichText::new("SatÄ±r AralÄ±ÄŸÄ±").font(bold_font(11.5)));
+                        ui.label(egui::RichText::new("Satır Aralığı").font(bold_font(11.5)));
                         for &(label, val) in &[
                             ("1.0 (Tek)", 1.0),
-                            ("1.15 (Word VarsayÄ±lan)", 1.15),
+                            ("1.15 (Word Varsayılan)", 1.15),
                             ("1.5", 1.5),
-                            ("2.0 (Ã‡ift)", 2.0),
+                            ("2.0 (Çift)", 2.0),
                             ("2.5", 2.5),
                         ] {
                             if ui.button(label).clicked() {
@@ -1012,13 +1040,13 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         }
                     }
                     ActivePopup::CasePicker => {
-                        ui.label(egui::RichText::new("Harf DÃ¶nÃ¼ÅŸtÃ¼r (TR)").font(bold_font(11.5)));
+                        ui.label(egui::RichText::new("Harf Dönüştür (TR)").font(bold_font(11.5)));
                         for &(label, mode) in &[
-                            ("TÃ¼mce dÃ¼zeni.", CaseTransform::SentenceCase),
-                            ("tÃ¼mÃ¼ kÃ¼Ã§Ã¼k harf", CaseTransform::Lowercase),
-                            ("TÃœMÃœ BÃœYÃœK HARF", CaseTransform::Uppercase),
-                            ("Her SÃ¶zcÃ¼ÄŸÃ¼ BÃ¼yÃ¼k Harfe Ã‡evir", CaseTransform::TitleCase),
-                            ("bÃœYÃœK/kÃœÃ‡ÃœK dÃ–NÃœÅTÃœR", CaseTransform::ToggleCase),
+                            ("Tümce düzeni.", CaseTransform::SentenceCase),
+                            ("tümü küçük harf", CaseTransform::Lowercase),
+                            ("TÜMÜ BÜYÜK HARF", CaseTransform::Uppercase),
+                            ("Her Sözcüğü Büyük Harfe Çevir", CaseTransform::TitleCase),
+                            ("bÜYÜK/kÜÇÜK dÖNÜŞTÜR", CaseTransform::ToggleCase),
                         ] {
                             if ui.button(label).clicked() {
                                 app.transform_active_case(mode);
@@ -1027,12 +1055,12 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         }
                     }
                     ActivePopup::MarginsPicker => {
-                        ui.label(egui::RichText::new("Kenar BoÅŸluklarÄ±").font(bold_font(11.5)));
+                        ui.label(egui::RichText::new("Kenar Boşlukları").font(bold_font(11.5)));
                         for &(label, m) in &[
                             ("Normal (2.54 cm)", PageMargins::normal()),
                             ("Dar (1.27 cm)", PageMargins::narrow()),
                             ("Orta (2.54 / 1.91 cm)", PageMargins::moderate()),
-                            ("GeniÅŸ (2.54 / 5.08 cm)", PageMargins::wide()),
+                            ("Geniş (2.54 / 5.08 cm)", PageMargins::wide()),
                         ] {
                             if ui.button(label).clicked() {
                                 app.snapshot_before_edit();
@@ -1054,11 +1082,93 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             }
                         }
                     }
+                    ActivePopup::TablePicker => {
+                        ui.label(egui::RichText::new("Tablo Boyutu Seçin").font(bold_font(11.5)));
+                        ui.add_space(4.0);
+                        let mut hover_rc = (0usize, 0usize);
+                        let mut clicked_rc = None;
+                        for r in 1..=6 {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                for c in 1..=6 {
+                                    let (rect, resp) =
+                                        ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+                                    if resp.hovered() {
+                                        hover_rc = (r, c);
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if resp.clicked() {
+                                        clicked_rc = Some((r, c));
+                                    }
+                                    let lit = resp.hovered();
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        CornerRadius::same(3),
+                                        if lit { pal.btn_active_bg } else { pal.input_bg },
+                                    );
+                                    ui.painter().rect_stroke(
+                                        rect,
+                                        CornerRadius::same(3),
+                                        Stroke::new(
+                                            1.0_f32,
+                                            if lit { pal.word_blue_bright } else { pal.ribbon_border },
+                                        ),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                            });
+                        }
+                        if hover_rc.0 > 0 {
+                            ui.label(
+                                egui::RichText::new(format!("{} satır × {} sütun", hover_rc.0, hover_rc.1))
+                                    .font(regular_font(10.8))
+                                    .color(pal.word_blue_bright),
+                            );
+                        }
+                        if let Some((r, c)) = clicked_rc {
+                            app.snapshot_before_edit();
+                            let tidx = app.doc.insert_table_after(app.active_block, r, c);
+                            app.active_block = tidx;
+                            app.active_popup = ActivePopup::None;
+                            app.status_message = format!("{}×{} tablo eklendi.", r, c);
+                        }
+                    }
+                    ActivePopup::SymbolPicker => {
+                        ui.label(egui::RichText::new("Özel Simgeler ve Karakterler").font(bold_font(11.5)));
+                        ui.add_space(4.0);
+                        const SYMBOLS: &[&str] = &[
+                            "₺", "€", "£", "$", "©", "®", "™", "§",
+                            "±", "×", "÷", "≤", "≥", "≠", "≈", "∞",
+                            "°", "‰", "→", "←", "↑", "↓", "↔", "⇒",
+                            "•", "★", "✓", "✗", "…", "—", "«", "»",
+                        ];
+                        let mut picked = None;
+                        for row in SYMBOLS.chunks(8) {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                for &sym in row {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(egui::RichText::new(sym).font(bold_font(13.0)))
+                                                .min_size(Vec2::splat(26.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        picked = Some(sym);
+                                    }
+                                }
+                            });
+                        }
+                        if let Some(s) = picked {
+                            app.insert_symbol(s);
+                            app.active_popup = ActivePopup::None;
+                        }
+                    }
                     ActivePopup::None => {}
                 });
         });
 
-    // DÄ±ÅŸarÄ± tÄ±klanÄ±rsa aÃ§Ä±lÄ±r pencereyi kapat
+    // Dışarı tıklanırsa açılır pencereyi kapat
     if ctx.input(|i| i.pointer.primary_clicked()) {
         if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
             if !area_resp.response.rect.contains(pos) && pos.y > 124.0 {

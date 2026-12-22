@@ -1,4 +1,4 @@
-﻿//! AnvilWrite â€” MS Word 365 Kraliyet Mavisi aksanlÄ± 5 Anvil Office temasÄ± ve Fluent Design dÃ¼ÄŸmeleri.
+//! AnvilWrite — MS Word 365 Kraliyet Mavisi aksanlı 5 Anvil Office teması ve Fluent Design düğmeleri.
 
 use anvilwrite_core::ColorRgb;
 use egui::{
@@ -7,7 +7,7 @@ use egui::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Anvil Office Suite ortak 5 tema seÃ§eneÄŸi (AnvilGrid ve gelecekteki Anvil Forge ile birebir uyumlu).
+/// Anvil Office Suite ortak 5 tema seçeneği (AnvilGrid ve gelecekteki Anvil Forge ile birebir uyumlu).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThemeMode {
     #[default]
@@ -39,10 +39,10 @@ impl ThemeMode {
 
     pub fn desc_tr(self) -> &'static str {
         match self {
-            Self::Dark => "YÃ¼ksek kontrastlÄ± modern siyah Word 365 gÃ¶rÃ¼nÃ¼mÃ¼",
-            Self::DarkGray => "MS Word 365 Koyu Gri â€” gÃ¶z yormayan nÃ¶tr grafit tonlar",
-            Self::Light => "Ä°mza Word kraliyet mavisi Ã¼st bar ve aydÄ±nlÄ±k Ã§alÄ±ÅŸma alanÄ±",
-            Self::White => "MS Word 365 Beyaz â€” ultra sade ve minimalist aÃ§Ä±k tema",
+            Self::Dark => "Yüksek kontrastlı modern siyah Word 365 görünümü",
+            Self::DarkGray => "MS Word 365 Koyu Gri — göz yormayan nötr grafit tonlar",
+            Self::Light => "İmza Word kraliyet mavisi üst bar ve aydınlık çalışma alanı",
+            Self::White => "MS Word 365 Beyaz — ultra sade ve minimalist açık tema",
             Self::Midnight => "Derin lacivert-slate arka plan ve buz mavisi vurgular",
         }
     }
@@ -62,7 +62,7 @@ impl ThemeMode {
     }
 }
 
-/// MS Office 40'lÄ± metin/dolgu renk kartelasÄ±.
+/// MS Office 40'lı metin/dolgu renk kartelası.
 pub const OFFICE_COLOR_PALETTE: &[&[ColorRgb]] = &[
     &[
         ColorRgb::new(255, 255, 255),
@@ -118,13 +118,13 @@ pub const OFFICE_COLOR_PALETTE: &[&[ColorRgb]] = &[
 
 /// MS Word standart metin vurgulama (highlighter) renkleri.
 pub const HIGHLIGHT_PALETTE: &[(&str, ColorRgb)] = &[
-    ("SarÄ±", ColorRgb::new(255, 255, 0)),
-    ("Parlak YeÅŸil", ColorRgb::new(0, 255, 0)),
+    ("Sarı", ColorRgb::new(255, 255, 0)),
+    ("Parlak Yeşil", ColorRgb::new(0, 255, 0)),
     ("Turkuaz", ColorRgb::new(0, 255, 255)),
     ("Pembe", ColorRgb::new(255, 0, 255)),
-    ("KÄ±rmÄ±zÄ±", ColorRgb::new(255, 102, 102)),
-    ("AÃ§Ä±k Mavi", ColorRgb::new(173, 216, 255)),
-    ("AÃ§Ä±k Gri", ColorRgb::new(211, 211, 211)),
+    ("Kırmızı", ColorRgb::new(255, 102, 102)),
+    ("Açık Mavi", ColorRgb::new(173, 216, 255)),
+    ("Açık Gri", ColorRgb::new(211, 211, 211)),
 ];
 
 #[derive(Clone, Copy, Debug)]

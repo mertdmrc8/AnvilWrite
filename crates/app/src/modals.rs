@@ -1,6 +1,6 @@
 //! AnvilWrite Modalları: Bul & Değiştir, Sözcük Sayımı, Üst/Alt Bilgi, Köprü, Ayarlar (Ctrl+,), Güncelleme ve Kapanış Onayı.
 
-use anvilwrite_core::{Block, PageSize, TextRun, TextStyle};
+use anvilwrite_core::{Block, DocumentTemplate, PageSize, TextRun, TextStyle};
 use egui::{Align2, Color32, CornerRadius, Stroke, Vec2};
 
 use crate::app::{AnvilWriteApp, SettingsCategory};
@@ -15,6 +15,7 @@ pub fn draw_all_modals(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     draw_word_count_modal(app, ctx);
     draw_header_footer_modal(app, ctx);
     draw_hyperlink_modal(app, ctx);
+    draw_templates_modal(app, ctx);
     draw_settings_modal(app, ctx);
     draw_update_modal(app, ctx);
     draw_close_confirm_modal(app, ctx);
@@ -270,6 +271,72 @@ fn draw_hyperlink_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
         });
     if !open {
         app.show_hyperlink = false;
+    }
+}
+
+fn draw_templates_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_templates {
+        return;
+    }
+    let pal = app.palette();
+    let mut open = true;
+    let mut chosen = None;
+    egui::Window::new("Hazır Belge Şablonları Galerisi")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(480.0);
+            ui.label(
+                egui::RichText::new("Yeni bir belge başlatmak için hazır şablon seçin:")
+                    .font(regular_font(12.0))
+                    .color(pal.text_muted),
+            );
+            ui.add_space(8.0);
+            for &tpl in DocumentTemplate::ALL {
+                let card = egui::Frame::new()
+                    .fill(pal.input_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(egui::Margin::symmetric(12, 8));
+                card.show(ui, |ui| {
+                    ui.set_width(452.0);
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(
+                                egui::RichText::new(tpl.label_tr())
+                                    .font(bold_font(12.8))
+                                    .color(pal.text_primary),
+                            );
+                            ui.label(
+                                egui::RichText::new(tpl.desc_tr())
+                                    .font(regular_font(11.0))
+                                    .color(pal.text_muted),
+                            );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if fluent_primary_btn(ui, &pal, "Oluştur").clicked() {
+                                chosen = Some(tpl);
+                            }
+                        });
+                    });
+                });
+                ui.add_space(4.0);
+            }
+            ui.add_space(6.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if fluent_secondary_btn(ui, &pal, "Kapat").clicked() {
+                    app.show_templates = false;
+                }
+            });
+        });
+    if let Some(tpl) = chosen {
+        app.open_template_tab(tpl);
+        app.show_templates = false;
+    }
+    if !open {
+        app.show_templates = false;
     }
 }
 

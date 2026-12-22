@@ -215,7 +215,33 @@ fn test_real_ms_word_com_opens_anvilwrite_docx_cleanly() {
     let b1 = doc.push_paragraph("Madde bir", ParagraphStyle::Normal);
     doc.blocks[b1].as_paragraph_mut().unwrap().list_kind = ListKind::Bullet;
 
+    // Faz 2: Tablo + Gömülü PNG görsel ekle ve gerçek MS Word'de doğrula!
+    let tidx = doc.insert_table_after(b1, 2, 2);
+    if let Some(tbl) = doc.blocks[tidx].as_table_mut() {
+        tbl.rows[0][0].text = "Sütun A".to_string();
+        tbl.rows[0][1].text = "Sütun B".to_string();
+        tbl.rows[1][0].text = "Değer 1".to_string();
+        tbl.rows[1][1].text = "Değer 2".to_string();
+    }
+    // Geçerli 1x1 mavi PNG (68 byte)
+    let tiny_png: Vec<u8> = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0x60,
+        0x60, 0xF8, 0x0F, 0x00, 0x01, 0x04, 0x01, 0x00, 0x05, 0xFE, 0x02, 0xFE, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    doc.insert_image_after(tidx, "logo.png".to_string(), "image/png".to_string(), tiny_png.clone(), 120.0, 80.0);
+
     save_document(&doc, &docx_path).expect("DOCX yazımı başarısız");
+
+    // Kendi okuyucumuzda tablo + görsel roundtrip doğrulaması
+    let roundtripped = open_document(&docx_path).expect("DOCX okuma başarısız");
+    let tbl_back = roundtripped.blocks.iter().find_map(|b| b.as_table()).expect("Tablo okunmalıydı");
+    assert_eq!(tbl_back.rows.len(), 2);
+    assert_eq!(tbl_back.rows[1][1].text, "Değer 2");
+    let img_back = roundtripped.blocks.iter().find_map(|b| b.as_image()).expect("Görsel okunmalıydı");
+    assert_eq!(img_back.bytes, tiny_png);
 
     let escaped = docx_path.display().to_string().replace('\'', "''");
     let script = format!(
@@ -227,9 +253,11 @@ fn test_real_ms_word_com_opens_anvilwrite_docx_cleanly() {
          try {{ \
              $d = $w.Documents.Open('{p}', $false, $true); \
              $cnt = $d.Paragraphs.Count; \
+             $tbls = $d.Tables.Count; \
+             $imgs = $d.InlineShapes.Count; \
              $txt = $d.Content.Text; \
              $noSave = 0; $d.Close([ref]$noSave); \
-             Write-Output \"OK|PARAS=$cnt|HAS_TR=$($txt.Contains('çğıöşüÇĞİÖŞÜ'))|HAS_H1=$($txt.Contains('Yönetici Özeti'))\"; \
+             Write-Output \"OK|PARAS=$cnt|TABLES=$tbls|IMAGES=$imgs|HAS_TR=$($txt.Contains('çğıöşüÇĞİÖŞÜ'))|HAS_H1=$($txt.Contains('Yönetici Özeti'))\"; \
          }} finally {{ $noSave = 0; $w.Quit([ref]$noSave); [System.Runtime.Interopservices.Marshal]::ReleaseComObject($w) | Out-Null }}",
         p = escaped
     );
@@ -246,7 +274,11 @@ fn test_real_ms_word_com_opens_anvilwrite_docx_cleanly() {
     }
     assert!(out.status.success(), "MS Word COM hatası: {}", stderr);
     assert!(
-        stdout.contains("OK|") && stdout.contains("HAS_TR=True") && stdout.contains("HAS_H1=True"),
+        stdout.contains("OK|")
+            && stdout.contains("TABLES=1")
+            && stdout.contains("IMAGES=1")
+            && stdout.contains("HAS_TR=True")
+            && stdout.contains("HAS_H1=True"),
         "MS Word doğrulama başarısız: {}",
         stdout
     );

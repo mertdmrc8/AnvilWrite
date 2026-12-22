@@ -3,11 +3,13 @@
 pub mod document;
 pub mod page;
 pub mod style;
+pub mod templates;
 
 pub use document::{
-    Block, Document, DocumentStats, FindReplaceOptions, HeadingOutlineItem, Paragraph, SearchMatch,
-    TextRun, UndoHistory,
+    Block, Document, DocumentStats, FindReplaceOptions, HeadingOutlineItem, ImageBlock, Paragraph,
+    SearchMatch, TableBlock, TableCell, TextRun, UndoHistory,
 };
+pub use templates::DocumentTemplate;
 pub use page::{Orientation, PageMargins, PageSetup, PageSize, PT_PER_MM, PX_PER_PT, TWIPS_PER_PT};
 pub use style::{
     to_lower_tr, to_upper_tr, transform_text_tr, Alignment, CaseTransform, ColorRgb, ListKind,
@@ -133,5 +135,30 @@ mod tests {
         assert_eq!(doc.numbered_list_index(0), 1);
         assert_eq!(doc.numbered_list_index(1), 2);
         assert_eq!(doc.numbered_list_index(2), 3);
+    }
+
+    #[test]
+    fn test_table_and_templates_operations() {
+        let mut doc = DocumentTemplate::CorporateReport.build("Calibri", "mertdmrc8");
+        assert!(doc.blocks.iter().any(|b| matches!(b, Block::Table(_))));
+        assert!(doc.heading_outline().len() >= 3);
+
+        let tidx = doc.insert_table_after(0, 2, 3);
+        let tbl = doc.blocks[tidx].as_table_mut().unwrap();
+        assert_eq!(tbl.rows.len(), 2);
+        assert_eq!(tbl.col_count(), 3);
+        tbl.add_row();
+        tbl.add_col();
+        assert_eq!(tbl.rows.len(), 3);
+        assert_eq!(tbl.col_count(), 4);
+        tbl.remove_last_row();
+        tbl.remove_last_col();
+        assert_eq!(tbl.rows.len(), 2);
+        assert_eq!(tbl.col_count(), 3);
+
+        for &tpl in DocumentTemplate::ALL {
+            let built = tpl.build("Calibri", "Test");
+            assert!(!built.blocks.is_empty());
+        }
     }
 }

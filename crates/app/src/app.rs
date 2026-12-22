@@ -1,11 +1,12 @@
 //! AnvilWrite — Ana uygulama durumu, eylem yöneticisi, kısayollar, durum çubuğu ve headless test dikişi.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
 use anvilwrite_core::{
-    Alignment, Block, CaseTransform, Document, DocumentStats, FindReplaceOptions,
+    Alignment, Block, CaseTransform, Document, DocumentStats, DocumentTemplate, FindReplaceOptions,
     ListKind, ParagraphStyle, SearchMatch, TextStyle, UndoHistory,
 };
 use anvilwrite_io::{open_document, save_document};
@@ -77,6 +78,35 @@ pub enum ActivePopup {
     CasePicker,
     MarginsPicker,
     PageSizePicker,
+    TablePicker,
+    SymbolPicker,
+}
+
+/// Çoklu sekmede bekleyen arka plan belgesi durumu.
+#[derive(Clone)]
+pub struct DocumentTab {
+    pub doc: Document,
+    pub file_path: Option<PathBuf>,
+    pub history: UndoHistory,
+    pub is_dirty: bool,
+    pub stats: DocumentStats,
+    pub active_block: usize,
+}
+
+impl DocumentTab {
+    pub fn display_name(&self) -> String {
+        let base = self
+            .file_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or(&self.doc.title);
+        if self.is_dirty {
+            format!("{} *", base)
+        } else {
+            base.to_string()
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -124,8 +154,14 @@ pub struct AnvilWriteApp {
     pub show_word_count: bool,
     pub show_header_footer: bool,
     pub show_hyperlink: bool,
+    pub show_templates: bool,
     pub hyperlink_url: String,
     pub hyperlink_label: String,
+
+    // Çoklu sekme ve gömülü görsel GPU doku önbelleği
+    pub tabs: Vec<DocumentTab>,
+    pub active_doc_tab: usize,
+    pub image_textures: HashMap<u64, egui::TextureHandle>,
 
     pub show_settings: bool,
     pub settings_cat: SettingsCategory,
@@ -198,8 +234,12 @@ impl AnvilWriteApp {
             show_word_count: false,
             show_header_footer: false,
             show_hyperlink: false,
+            show_templates: false,
             hyperlink_url: String::new(),
             hyperlink_label: String::new(),
+            tabs: Vec::new(),
+            active_doc_tab: 0,
+            image_textures: HashMap::new(),
             show_settings: false,
             settings_cat: SettingsCategory::General,
             show_close_confirm: false,
@@ -223,18 +263,216 @@ impl AnvilWriteApp {
         if let Some(path) = startup_file {
             app.open_path(path);
         }
+        // Aktif belgeyi sekme listesinin 0. yuvasıyla senkronize başlat
+        app.tabs.push(DocumentTab {
+            doc: Document::default(),
+            file_path: None,
+            history: UndoHistory::default(),
+            is_dirty: false,
+            stats: DocumentStats::default(),
+            active_block: 0,
+        });
         if app.settings.auto_check_updates && !cfg!(test) {
             app.trigger_update_check(ctx, false);
         }
         app
     }
 
+    /// Belge sekmesini değiştirir (sıfır kopyalama `std::mem::swap`).
+    pub fn switch_doc_tab(&mut self, target_idx: usize) {
+        if target_idx == self.active_doc_tab || target_idx >= self.tabs.len() {
+            return;
+        }
+        let cur = self.active_doc_tab;
+        self.park_active_into(cur);
+        self.unpack_tab_into_active(target_idx);
+        self.active_doc_tab = target_idx;
+        self.search_matches.clear();
+        self.active_popup = ActivePopup::None;
+        self.context_menu_pos = None;
+        self.stats_dirty = true;
+        self.focus_block = Some(self.active_block);
+    }
+
+    fn park_active_into(&mut self, slot: usize) {
+        if let Some(tab) = self.tabs.get_mut(slot) {
+            std::mem::swap(&mut tab.doc, &mut self.doc);
+            std::mem::swap(&mut tab.file_path, &mut self.file_path);
+            std::mem::swap(&mut tab.history, &mut self.history);
+            tab.is_dirty = self.is_dirty;
+            tab.stats = self.stats;
+            tab.active_block = self.active_block;
+        }
+    }
+
+    fn unpack_tab_into_active(&mut self, slot: usize) {
+        if let Some(tab) = self.tabs.get_mut(slot) {
+            std::mem::swap(&mut self.doc, &mut tab.doc);
+            std::mem::swap(&mut self.file_path, &mut tab.file_path);
+            std::mem::swap(&mut self.history, &mut tab.history);
+            self.is_dirty = tab.is_dirty;
+            self.stats = tab.stats;
+            self.active_block = tab.active_block;
+        }
+    }
+
+    /// Yeni boş belge sekmesi açar ve ona geçer (`Ctrl+T`).
+    pub fn open_new_tab(&mut self) {
+        let cur = self.active_doc_tab;
+        self.park_active_into(cur);
+        let n = self.tabs.len() + 1;
+        let mut doc = Document::new_blank(
+            format!("Belge{}", n),
+            self.settings.default_font.clone(),
+            self.settings.default_font_size,
+        );
+        doc.author = self.settings.author_name.clone();
+        doc.page_setup.size = self.settings.default_page_size;
+        let stats = doc.compute_stats();
+        self.tabs.push(DocumentTab {
+            doc: Document::default(),
+            file_path: None,
+            history: UndoHistory::default(),
+            is_dirty: false,
+            stats,
+            active_block: 0,
+        });
+        self.active_doc_tab = self.tabs.len() - 1;
+        self.doc = doc;
+        self.file_path = None;
+        self.history = UndoHistory::default();
+        self.is_dirty = false;
+        self.stats = stats;
+        self.stats_dirty = false;
+        self.active_block = 0;
+        self.focus_block = Some(0);
+        self.status_message = format!("Yeni sekme açıldı (Belge{}).", n);
+    }
+
+    /// Seçilen şablondan yeni sekmede belge oluşturur.
+    pub fn open_template_tab(&mut self, tpl: DocumentTemplate) {
+        let doc = tpl.build(&self.settings.default_font, &self.settings.author_name);
+        let blank_active = !self.has_unsaved_changes()
+            && self.file_path.is_none()
+            && self.doc.blocks.len() == 1
+            && self.doc.blocks[0]
+                .as_paragraph()
+                .map(|p| p.is_empty())
+                .unwrap_or(false);
+        if !blank_active {
+            self.open_new_tab();
+        }
+        self.doc = doc;
+        self.doc.page_setup.size = self.settings.default_page_size;
+        self.file_path = None;
+        self.history.clear();
+        self.is_dirty = tpl != DocumentTemplate::Blank;
+        self.active_block = 0;
+        self.focus_block = Some(0);
+        self.stats_dirty = true;
+        self.status_message = format!("Şablon yüklendi: {}", tpl.label_tr());
+    }
+
+    /// Belge sekmesini kapatır; son sekme kapatılırsa yeni boş belge oluşturur (`Ctrl+W`).
+    pub fn close_doc_tab(&mut self, idx: usize) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        if self.tabs.len() <= 1 {
+            self.new_document();
+            return;
+        }
+        if idx == self.active_doc_tab {
+            self.tabs.remove(idx);
+            let next_idx = idx.min(self.tabs.len() - 1);
+            self.active_doc_tab = next_idx;
+            self.unpack_tab_into_active(next_idx);
+            self.stats_dirty = true;
+            self.focus_block = Some(self.active_block);
+        } else {
+            self.tabs.remove(idx);
+            if idx < self.active_doc_tab {
+                self.active_doc_tab -= 1;
+            }
+        }
+    }
+
+    /// Aktif paragrafa özel simge/karakter ekler (ör. `₺`, `©`, `±`, `→`).
+    pub fn insert_symbol(&mut self, sym: &str) {
+        if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
+            self.snapshot_before_edit();
+            if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {
+                let mut t = p.plain_text();
+                t.push_str(sym);
+                p.set_plain_text_preserving_style(t);
+            }
+            self.status_message = format!("Simge eklendi: {}", sym);
+        }
+    }
+
+    /// Diskten PNG/JPG görsel seçip belgeye gömer.
+    pub fn insert_image_dialog(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Görsel Ekle")
+            .add_filter("Görseller (PNG, JPG)", &["png", "jpg", "jpeg"])
+            .pick_file()
+        {
+            if let Ok(bytes) = std::fs::read(&path) {
+                let mime = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| {
+                        if e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg") {
+                            "image/jpeg"
+                        } else {
+                            "image/png"
+                        }
+                    })
+                    .unwrap_or("image/png")
+                    .to_string();
+                let (w_pt, h_pt) = match image::load_from_memory(&bytes) {
+                    Ok(im) => {
+                        let (pw, ph) = (im.width().max(1) as f32, im.height().max(1) as f32);
+                        let target_w = (pw * 0.75).clamp(120.0, 380.0);
+                        let target_h = (target_w * (ph / pw)).clamp(48.0, 480.0);
+                        (target_w, target_h)
+                    }
+                    Err(_) => (260.0, 180.0),
+                };
+                let filename = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("gorsel.png")
+                    .to_string();
+                self.snapshot_before_edit();
+                let idx = self.doc.insert_image_after(
+                    self.active_block,
+                    filename.clone(),
+                    mime,
+                    bytes,
+                    w_pt,
+                    h_pt,
+                );
+                self.active_block = idx;
+                self.status_message = format!("Görsel eklendi: {}", filename);
+            }
+        }
+    }
+
     pub fn palette(&self) -> WordPalette {
         WordPalette::for_mode(self.settings.theme)
     }
 
-    /// Belgede gerçekten kaydedilmemiş kullanıcı değişikliği var mı? (Boş belgede `false`!)
+    /// Belgede veya arka plan sekmelerinde gerçekten kaydedilmemiş değişiklik var mı?
     pub fn has_unsaved_changes(&self) -> bool {
+        let any_other_dirty = self
+            .tabs
+            .iter()
+            .enumerate()
+            .any(|(i, t)| i != self.active_doc_tab && t.is_dirty);
+        if any_other_dirty {
+            return true;
+        }
         if !self.is_dirty {
             return false;
         }
@@ -655,6 +893,11 @@ impl AnvilWriteApp {
             self.open_dialog();
         } else if ctx.input(|i| i.key_pressed(Key::N)) {
             self.new_document();
+        } else if ctx.input(|i| i.key_pressed(Key::T)) {
+            self.open_new_tab();
+        } else if ctx.input(|i| i.key_pressed(Key::W)) {
+            let idx = self.active_doc_tab;
+            self.close_doc_tab(idx);
         } else if ctx.input(|i| i.key_pressed(Key::Z)) {
             self.undo();
         } else if ctx.input(|i| i.key_pressed(Key::Y)) {
@@ -738,6 +981,9 @@ impl AnvilWriteApp {
         // 1. Üst Sekme Çubuğu + MS Word 365 Ribbon
         ribbon::draw_top_and_ribbon(self, ctx);
 
+        // 1b. Çoklu Belge Sekme Çubuğu
+        self.draw_doc_tab_bar(ctx);
+
         // 2. Durum Çubuğu
         if self.settings.show_status_bar {
             self.draw_status_bar(ctx);
@@ -757,6 +1003,128 @@ impl AnvilWriteApp {
 
         self.font_mgr.flush_if_dirty(ctx);
         self.telemetry.last_cursor_icon = Some(ctx.output(|o| o.cursor_icon));
+    }
+
+    fn draw_doc_tab_bar(&mut self, ctx: &egui::Context) {
+        let pal = self.palette();
+        let tab_count = self.tabs.len();
+        let mut switch_to = None;
+        let mut close_idx = None;
+        let mut add_new = false;
+
+        egui::TopBottomPanel::top("anvilwrite_doc_tabs")
+            .exact_height(28.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(pal.ribbon_outer_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+                    .inner_margin(egui::Margin::symmetric(8, 2)),
+            )
+            .show(ctx, |ui| {
+                egui::ScrollArea::horizontal()
+                    .id_salt("anvilwrite_doc_tabs_scroll")
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                    .show(ui, |ui| {
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            for i in 0..tab_count {
+                                let is_cur = i == self.active_doc_tab;
+                                let label = if is_cur {
+                                    let base = self
+                                        .file_path
+                                        .as_ref()
+                                        .and_then(|p| p.file_name())
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or(&self.doc.title);
+                                    if self.has_unsaved_changes() && self.is_dirty {
+                                        format!("{} *", base)
+                                    } else {
+                                        base.to_string()
+                                    }
+                                } else {
+                                    self.tabs[i].display_name()
+                                };
+
+                                let bg = if is_cur {
+                                    pal.ribbon_card_bg
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                let border = if is_cur {
+                                    pal.word_blue_bright
+                                } else {
+                                    pal.ribbon_border
+                                };
+                                let frame = egui::Frame::new()
+                                    .fill(bg)
+                                    .stroke(Stroke::new(1.0_f32, border))
+                                    .corner_radius(CornerRadius::same(5))
+                                    .inner_margin(egui::Margin::symmetric(8, 2));
+                                frame.show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        let lbl_resp = ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(label)
+                                                    .font(if is_cur {
+                                                        bold_font(11.0)
+                                                    } else {
+                                                        regular_font(11.0)
+                                                    })
+                                                    .color(if is_cur {
+                                                        pal.text_primary
+                                                    } else {
+                                                        pal.text_muted
+                                                    }),
+                                            )
+                                            .sense(egui::Sense::click()),
+                                        );
+                                        if lbl_resp.hovered() {
+                                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+                                        if lbl_resp.clicked() {
+                                            switch_to = Some(i);
+                                        }
+                                        if tab_count > 1 {
+                                            let x_resp = ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new("×")
+                                                        .font(bold_font(11.5))
+                                                        .color(pal.text_muted),
+                                                )
+                                                .sense(egui::Sense::click()),
+                                            );
+                                            if x_resp.hovered() {
+                                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                            }
+                                            if x_resp.clicked() {
+                                                close_idx = Some(i);
+                                            }
+                                        }
+                                    });
+                                });
+                            }
+
+                            let plus_resp = ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new("+").font(bold_font(12.0)))
+                                        .min_size(Vec2::new(24.0, 20.0)),
+                                )
+                                .on_hover_text("Yeni Belge Sekmesi (Ctrl+T)");
+                            if plus_resp.clicked() {
+                                add_new = true;
+                            }
+                        });
+                    });
+            });
+
+        if let Some(i) = close_idx {
+            self.close_doc_tab(i);
+        } else if let Some(i) = switch_to {
+            self.switch_doc_tab(i);
+        } else if add_new {
+            self.open_new_tab();
+        }
     }
 
     fn draw_status_bar(&mut self, ctx: &egui::Context) {

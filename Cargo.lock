@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "anvilwrite-app"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anvilwrite-core",
  "anvilwrite-io",
@@ -88,14 +88,14 @@ dependencies = [
 
 [[package]]
 name = "anvilwrite-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "anvilwrite-io"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anvilwrite-core",
  "encoding_rs",
@@ -1269,6 +1269,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
