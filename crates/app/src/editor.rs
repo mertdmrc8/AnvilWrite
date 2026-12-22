@@ -94,7 +94,7 @@ pub fn draw_navigation_pane(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 );
                 let bms = app.doc.bookmarks.clone();
                 for bm in bms {
-                    if ui.selectable_label(false, format!("🔖 {}", bm.name)).clicked() {
+                    if ui.selectable_label(false, format!("• {}", bm.name)).clicked() {
                         let target = bm.block_index.min(app.doc.blocks.len().saturating_sub(1));
                         app.active_block = target;
                         app.scroll_to_block = Some(target);
@@ -437,7 +437,7 @@ pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             if app.doc.page_setup.column_count > 1 {
                                 ui.label(
                                     egui::RichText::new(format!(
-                                        "▤ {} Sütunlu Sayfa Düzeni (.docx / HTML çıktıda çoklu sütun uygulanır)",
+                                        "{} Sütunlu Sayfa Düzeni (.docx / HTML çıktıda çoklu sütun uygulanır)",
                                         app.doc.page_setup.column_count
                                     ))
                                     .font(regular_font(9.5 * app.zoom))

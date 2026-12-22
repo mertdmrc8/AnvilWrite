@@ -2,8 +2,8 @@
 
 use anvilwrite_core::ColorRgb;
 use egui::{
-    Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Response, Sense, Stroke, Style, Ui,
-    Vec2, Visuals,
+    Color32, CornerRadius, FontFamily, FontId, Pos2, Response, Sense, Stroke, Style, Ui, Vec2,
+    Visuals,
 };
 use serde::{Deserialize, Serialize};
 
@@ -589,64 +589,4 @@ pub fn fluent_danger_btn(ui: &mut Ui, pal: &WordPalette, label: &str) -> Respons
 
 pub fn fluent_secondary_btn(ui: &mut Ui, pal: &WordPalette, label: &str) -> Response {
     draw_fluent_button(ui, pal, label, FluentBtnKind::Secondary)
-}
-
-pub fn fluent_segmented_tab(
-    ui: &mut Ui,
-    pal: &WordPalette,
-    label: &str,
-    active: bool,
-) -> Response {
-    let font = if active {
-        bold_font(12.0)
-    } else {
-        regular_font(12.0)
-    };
-    let text_color = if active {
-        pal.text_primary
-    } else {
-        pal.text_muted
-    };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font, text_color);
-    let size = Vec2::new((galley.size().x + 22.0).max(74.0), 28.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    let p = ui.painter();
-    let rnd = CornerRadius::same(6);
-    if active {
-        let bg = if pal.dark {
-            Color32::from_rgb(52, 60, 72)
-        } else {
-            Color32::WHITE
-        };
-        let border = if pal.dark {
-            Color32::from_rgb(76, 88, 106)
-        } else {
-            Color32::from_rgb(204, 214, 226)
-        };
-        p.rect_filled(rect, rnd, bg);
-        p.rect_stroke(
-            rect,
-            rnd,
-            Stroke::new(1.0_f32, border),
-            egui::StrokeKind::Inside,
-        );
-        let bar = Rect::from_min_max(
-            Pos2::new(rect.min.x + 12.0, rect.max.y - 2.5),
-            Pos2::new(rect.max.x - 12.0, rect.max.y - 0.5),
-        );
-        p.rect_filled(bar, CornerRadius::same(2), pal.word_blue_bright);
-    } else if resp.hovered() {
-        p.rect_filled(rect, rnd, pal.btn_hover_bg);
-    }
-    let text_pos = Pos2::new(
-        (rect.center().x - galley.size().x * 0.5).round(),
-        (rect.center().y - galley.size().y * 0.5).round(),
-    );
-    p.galley(text_pos, galley, text_color);
-    resp
 }

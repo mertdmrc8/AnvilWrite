@@ -280,3 +280,66 @@ fn test_phase4_focus_mode_split_view_and_autorecover_ui() {
     app.pending_recovery = Some(app.doc.clone());
     run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
 }
+
+#[test]
+fn test_ribbon_groups_compact_never_stretch_offscreen() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    for &tab in RibbonTab::ALL {
+        app.active_tab = tab;
+        run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+        assert!(
+            !app.telemetry.ribbon_group_rects.is_empty(),
+            "{:?} sekmesinde ribbon grupları ölçülmeliydi",
+            tab
+        );
+        for (name, rect) in &app.telemetry.ribbon_group_rects {
+            assert!(
+                rect.width() < 520.0,
+                "Ribbon grubu ekran genişliğine taşmış! tab={:?}, group='{}', width={:.1}",
+                tab,
+                name,
+                rect.width()
+            );
+            assert!(
+                rect.max.x <= 1355.0,
+                "Ribbon grubu 1360px pencerede sağa taşmış! tab={:?}, group='{}', max_x={:.1}",
+                tab,
+                name,
+                rect.max.x
+            );
+        }
+        // Ardışık gruplar birbirinin üstüne binmemeli ve aralarında dev boşluk olmamalı (< 24px)
+        for pair in app.telemetry.ribbon_group_rects.windows(2) {
+            let gap = pair[1].1.min.x - pair[0].1.max.x;
+            assert!(
+                (0.0..=24.0).contains(&gap),
+                "Ribbon grupları arası boşluk hatalı! tab={:?}, '{}' -> '{}': gap={:.1}",
+                tab,
+                pair[0].0,
+                pair[1].0,
+                gap
+            );
+        }
+    }
+
+    // Tüm 5 Ayarlar kategorisi (AnvilGrid ile birebir sol kenar çubuğu) hatasız çizilmeli
+    app.show_settings = true;
+    for &cat in crate::app::SettingsCategory::ALL {
+        app.settings_cat = cat;
+        run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    }
+
+    // MS Word Giriş → Paragraf Sırala (A→Z / Z→A) & Belge Satır Aralığı doğrulaması
+    app.doc.blocks.clear();
+    app.doc.push_paragraph("Zeytin", ParagraphStyle::Normal);
+    app.doc.push_paragraph("Armut", ParagraphStyle::Normal);
+    app.doc.push_paragraph("Elma", ParagraphStyle::Normal);
+    app.active_block = 0;
+    app.sort_paragraphs(true);
+    assert_eq!(app.doc.blocks[0].as_paragraph().unwrap().plain_text(), "Armut");
+    assert_eq!(app.doc.blocks[2].as_paragraph().unwrap().plain_text(), "Zeytin");
+    app.apply_document_line_spacing(1.5, 10.0);
+    assert!((app.doc.blocks[0].as_paragraph().unwrap().line_spacing - 1.5).abs() < 0.01);
+}

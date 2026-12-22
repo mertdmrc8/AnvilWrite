@@ -1,12 +1,12 @@
 //! AnvilWrite Modalları: Bul & Değiştir, Sözcük Sayımı, Üst/Alt Bilgi, Köprü, Ayarlar (Ctrl+,), Güncelleme ve Kapanış Onayı.
 
 use anvilwrite_core::{Block, DiffLine, DocumentTemplate, PageSize, TextRun, TextStyle, Watermark};
-use egui::{Align2, Color32, CornerRadius, Stroke, Vec2};
+use egui::{Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::app::{AnvilWriteApp, SettingsCategory};
 use crate::theme::{
-    bold_font, fluent_danger_btn, fluent_primary_btn, fluent_secondary_btn, fluent_segmented_tab,
-    regular_font, ThemeMode,
+    bold_font, fluent_danger_btn, fluent_primary_btn, fluent_secondary_btn, regular_font,
+    ThemeMode, WordPalette,
 };
 use crate::updater::{self, CURRENT_VERSION};
 
@@ -606,199 +606,450 @@ fn draw_settings_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     if !app.show_settings {
         return;
     }
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.show_settings = false;
+        return;
+    }
+
     let pal = app.palette();
-    let mut open = true;
+    let mut open = app.show_settings;
+    let mut close_clicked = false;
+    let mut changed = false;
+
+    // AnvilGrid ile birebir MS Office 365 sol kategori kenar çubuklu + canlı tema önizlemeli Seçenekler penceresi!
     egui::Window::new("AnvilWrite Seçenekleri (Ayarlar)")
         .open(&mut open)
         .collapsible(false)
-        .resizable(false)
+        .resizable(true)
+        .default_size(Vec2::new(720.0, 510.0))
+        .min_size(Vec2::new(580.0, 420.0))
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .frame(
+            Frame::window(&ctx.style())
+                .fill(pal.ribbon_card_bg)
+                .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(12)),
+        )
         .show(ctx, |ui| {
-            ui.set_width(560.0);
             ui.horizontal(|ui| {
-                for (cat, label) in [
-                    (SettingsCategory::General, "Genel"),
-                    (SettingsCategory::Display, "Görünüm"),
-                    (SettingsCategory::Save, "Kaydetme"),
-                    (SettingsCategory::About, "Hakkında"),
-                ] {
-                    if fluent_segmented_tab(ui, &pal, label, app.settings_cat == cat).clicked() {
-                        app.settings_cat = cat;
-                    }
-                }
+                // SOL KATEGORİ KENAR ÇUBUĞU (AnvilGrid ile birebir 174px!)
+                ui.vertical(|ui| {
+                    ui.set_width(174.0);
+                    ui.set_min_height(410.0);
+                    Frame::new()
+                        .fill(pal.ribbon_outer_bg)
+                        .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::same(6))
+                        .show(ui, |ui| {
+                            ui.set_width(160.0);
+                            ui.set_min_height(398.0);
+                            ui.label(
+                                egui::RichText::new("Kategoriler")
+                                    .font(bold_font(11.0))
+                                    .color(pal.text_muted),
+                            );
+                            ui.add_space(6.0);
+                            for &cat in SettingsCategory::ALL {
+                                let selected = app.settings_cat == cat;
+                                let (r, resp) =
+                                    ui.allocate_exact_size(Vec2::new(158.0, 30.0), Sense::click());
+                                if resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if selected {
+                                    ui.painter().rect_filled(
+                                        r,
+                                        CornerRadius::same(6),
+                                        pal.btn_active_bg,
+                                    );
+                                    let bar = Rect::from_min_size(
+                                        Pos2::new(r.min.x + 2.0, r.min.y + 5.0),
+                                        Vec2::new(3.0, r.height() - 10.0),
+                                    );
+                                    ui.painter().rect_filled(bar, 1.5, pal.word_blue_bright);
+                                } else if resp.hovered() {
+                                    ui.painter().rect_filled(
+                                        r,
+                                        CornerRadius::same(6),
+                                        pal.btn_hover_bg,
+                                    );
+                                }
+                                ui.painter().text(
+                                    Pos2::new(r.min.x + 12.0, r.center().y.round()),
+                                    Align2::LEFT_CENTER,
+                                    cat.label_tr(),
+                                    if selected {
+                                        bold_font(12.0)
+                                    } else {
+                                        regular_font(12.0)
+                                    },
+                                    if selected {
+                                        pal.word_blue_bright
+                                    } else {
+                                        pal.text_primary
+                                    },
+                                );
+                                if resp.clicked() {
+                                    app.settings_cat = cat;
+                                }
+                                ui.add_space(2.0);
+                            }
+                        });
+                });
+
+                ui.add_space(10.0);
+
+                // SAĞ İÇERİK PANELİ
+                ui.vertical(|ui| {
+                    let content_w = ui.available_width().max(360.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("anvilwrite_settings_body")
+                        .max_height(406.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.set_width(content_w - 8.0);
+                            match app.settings_cat {
+                                SettingsCategory::General => {
+                                    settings_heading(ui, &pal, "Ofis Teması (Anvil Office Suite)");
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "AnvilWrite arayüzü için AnvilGrid ile birebir uyumlu 5 MS Office 365 temasından birini seçin:",
+                                        )
+                                        .font(regular_font(11.5))
+                                        .color(pal.text_muted),
+                                    );
+                                    ui.add_space(6.0);
+
+                                    // 5 Canlı Önizlemeli Tema Kartı (AnvilGrid ile birebir 48×30 px mini pencere!)
+                                    for &mode in ThemeMode::ALL {
+                                        let selected = app.settings.theme == mode;
+                                        let preview = WordPalette::for_mode(mode);
+                                        let card_w = (ui.available_width() - 4.0).max(320.0);
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            Vec2::new(card_w, 46.0),
+                                            Sense::click(),
+                                        );
+                                        if resp.hovered() {
+                                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+                                        let bg = if selected {
+                                            pal.btn_active_bg
+                                        } else if resp.hovered() {
+                                            pal.btn_hover_bg
+                                        } else {
+                                            pal.ribbon_outer_bg
+                                        };
+                                        let stroke_col = if selected {
+                                            pal.word_blue_bright
+                                        } else {
+                                            pal.ribbon_border
+                                        };
+                                        ui.painter().rect_filled(rect, CornerRadius::same(7), bg);
+                                        ui.painter().rect_stroke(
+                                            rect,
+                                            CornerRadius::same(7),
+                                            Stroke::new(
+                                                if selected { 1.6_f32 } else { 1.0_f32 },
+                                                stroke_col,
+                                            ),
+                                            egui::StrokeKind::Inside,
+                                        );
+
+                                        // Mini canlı tema pencere önizlemesi (48×30 px)
+                                        let sw = Rect::from_min_size(
+                                            Pos2::new(rect.min.x + 10.0, rect.min.y + 8.0),
+                                            Vec2::new(48.0, 30.0),
+                                        );
+                                        ui.painter().rect_filled(
+                                            sw,
+                                            CornerRadius::same(4),
+                                            preview.canvas_bg,
+                                        );
+                                        let sw_top = Rect::from_min_max(
+                                            sw.min,
+                                            Pos2::new(sw.max.x, sw.min.y + 8.0),
+                                        );
+                                        ui.painter().rect_filled(
+                                            sw_top,
+                                            CornerRadius::same(2),
+                                            preview.title_bg,
+                                        );
+                                        let sw_rib = Rect::from_min_max(
+                                            Pos2::new(sw.min.x + 2.0, sw.min.y + 9.0),
+                                            Pos2::new(sw.max.x - 2.0, sw.min.y + 15.0),
+                                        );
+                                        ui.painter().rect_filled(
+                                            sw_rib,
+                                            CornerRadius::same(2),
+                                            preview.ribbon_card_bg,
+                                        );
+                                        let sw_page = Rect::from_min_size(
+                                            Pos2::new(sw.min.x + 12.0, sw.min.y + 17.0),
+                                            Vec2::new(24.0, 11.0),
+                                        );
+                                        ui.painter().rect_filled(sw_page, 1.0, Color32::WHITE);
+                                        ui.painter().rect_stroke(
+                                            sw,
+                                            CornerRadius::same(4),
+                                            Stroke::new(1.0_f32, preview.ribbon_border),
+                                            egui::StrokeKind::Inside,
+                                        );
+
+                                        ui.painter().text(
+                                            Pos2::new(sw.max.x + 12.0, rect.min.y + 15.0),
+                                            Align2::LEFT_CENTER,
+                                            mode.label_tr(),
+                                            bold_font(12.0),
+                                            if selected {
+                                                pal.word_blue_bright
+                                            } else {
+                                                pal.text_primary
+                                            },
+                                        );
+                                        ui.painter().text(
+                                            Pos2::new(sw.max.x + 12.0, rect.min.y + 32.0),
+                                            Align2::LEFT_CENTER,
+                                            mode.desc_tr(),
+                                            regular_font(10.5),
+                                            pal.text_muted,
+                                        );
+                                        if selected {
+                                            ui.painter().text(
+                                                Pos2::new(rect.max.x - 14.0, rect.center().y),
+                                                Align2::RIGHT_CENTER,
+                                                "Aktif",
+                                                bold_font(11.0),
+                                                pal.word_blue_bright,
+                                            );
+                                        }
+                                        if resp.clicked() && !selected {
+                                            app.settings.theme = mode;
+                                            changed = true;
+                                        }
+                                        ui.add_space(4.0);
+                                    }
+
+                                    ui.add_space(8.0);
+                                    settings_heading(ui, &pal, "Kullanıcı Kimliği");
+                                    ui.horizontal(|ui| {
+                                        ui.label("Varsayılan Yazar Adı:");
+                                        changed |= ui
+                                            .add(
+                                                egui::TextEdit::singleline(
+                                                    &mut app.settings.author_name,
+                                                )
+                                                .desired_width(220.0),
+                                            )
+                                            .changed();
+                                    });
+                                }
+                                SettingsCategory::Display => {
+                                    settings_heading(ui, &pal, "Çalışma Alanı ve Sayfa Görünümü");
+                                    changed |= ui
+                                        .checkbox(
+                                            &mut app.settings.show_ruler,
+                                            "Üst santimetre cetvelini (Ruler) göster",
+                                        )
+                                        .changed();
+                                    changed |= ui
+                                        .checkbox(
+                                            &mut app.settings.show_navigation_pane,
+                                            "Sol Gezinti Bölmesini (Başlıklar ve Yer İşaretleri) göster",
+                                        )
+                                        .changed();
+                                    changed |= ui
+                                        .checkbox(
+                                            &mut app.settings.show_formatting_marks,
+                                            "Paragraf biçimlendirme işaretlerini (¶) her zaman göster",
+                                        )
+                                        .changed();
+                                    changed |= ui
+                                        .checkbox(
+                                            &mut app.settings.show_status_bar,
+                                            "Alt durum çubuğunu (sayfa, sözcük, RAM, yakınlaştırma) göster",
+                                        )
+                                        .changed();
+                                    changed |= ui
+                                        .checkbox(
+                                            &mut app.settings.dark_page_in_dark_mode,
+                                            "Koyu temalarda sayfa kağıdını da koyu göster (MS Word Mod Değiştir)",
+                                        )
+                                        .changed();
+                                }
+                                SettingsCategory::Writing => {
+                                    settings_heading(ui, &pal, "Yeni Belge Yazı Tipi ve Sayfa Ayarı");
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Yeni oluşturulan belgelerin varsayılan yazı tipini ve boyutunu belirleyin (MS Word 365 varsayılanı: Aptos 12pt / Calibri 11pt):",
+                                        )
+                                        .font(regular_font(11.0))
+                                        .color(pal.text_muted),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.horizontal(|ui| {
+                                        for &(lbl, fname, fsz) in &[
+                                            ("Aptos 12pt (Word 365)", "Aptos", 12.0),
+                                            ("Calibri 11pt (Klasik)", "Calibri", 11.0),
+                                            ("Segoe UI 11pt", "Segoe UI", 11.0),
+                                            ("Times 12pt", "Times New Roman", 12.0),
+                                        ] {
+                                            let active = app
+                                                .settings
+                                                .default_font
+                                                .eq_ignore_ascii_case(fname);
+                                            if ui.selectable_label(active, lbl).clicked() {
+                                                app.settings.default_font = fname.to_string();
+                                                app.settings.default_font_size = fsz;
+                                                changed = true;
+                                            }
+                                        }
+                                    });
+                                    ui.add_space(6.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label("Özel Font:");
+                                        changed |= ui
+                                            .add(
+                                                egui::TextEdit::singleline(
+                                                    &mut app.settings.default_font,
+                                                )
+                                                .desired_width(160.0),
+                                            )
+                                            .changed();
+                                        ui.label("Boyut (pt):");
+                                        changed |= ui
+                                            .add(
+                                                egui::DragValue::new(
+                                                    &mut app.settings.default_font_size,
+                                                )
+                                                .range(8.0..=36.0)
+                                                .speed(0.5),
+                                            )
+                                            .changed();
+                                    });
+                                    ui.add_space(10.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label("Varsayılan Sayfa Boyutu:");
+                                        for &sz in PageSize::ALL {
+                                            if ui
+                                                .selectable_label(
+                                                    app.settings.default_page_size == sz,
+                                                    format!("{:?}", sz),
+                                                )
+                                                .clicked()
+                                            {
+                                                app.settings.default_page_size = sz;
+                                                changed = true;
+                                            }
+                                        }
+                                    });
+                                }
+                                SettingsCategory::Save => {
+                                    settings_heading(ui, &pal, "Kaydetme ve Otomatik Kurtarma");
+                                    changed |= ui
+                                        .checkbox(
+                                            &mut app.settings.confirm_unsaved_on_close,
+                                            "Kaydedilmemiş değişiklik varsa kapatırken kaydetme onayı sor",
+                                        )
+                                        .changed();
+                                    ui.add_space(6.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label("Otomatik kurtarma (Auto-Recover) yedeği aralığı (dakika):");
+                                        changed |= ui
+                                            .add(
+                                                egui::DragValue::new(
+                                                    &mut app.settings.auto_recover_minutes,
+                                                )
+                                                .range(1..=60),
+                                            )
+                                            .changed();
+                                    });
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "Kurtarma yolu: {}",
+                                            crate::app::autorecover_path().display()
+                                        ))
+                                        .font(regular_font(10.5))
+                                        .color(pal.text_muted),
+                                    );
+                                }
+                                SettingsCategory::About => {
+                                    settings_heading(ui, &pal, "AnvilWrite — Anvil Office Suite");
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "Sürüm: v{}",
+                                            CURRENT_VERSION
+                                        ))
+                                        .font(bold_font(14.0))
+                                        .color(pal.word_blue_bright),
+                                    );
+                                    ui.label("Saf Rust (eframe/egui/glow) — Ultra hafif, MS Word 365 uyumlu yerel kelime işlemci.");
+                                    ui.add_space(6.0);
+                                    changed |= ui
+                                        .checkbox(
+                                            &mut app.settings.auto_check_updates,
+                                            "Başlangıçta GitHub Releases güncellemelerini otomatik denetle",
+                                        )
+                                        .changed();
+                                    ui.add_space(6.0);
+                                    ui.label(format!(
+                                        "Ayar dosyası: {}",
+                                        crate::settings::AppSettings::config_path().display()
+                                    ));
+                                    ui.label(format!(
+                                        "Algılanan sistem + Office fontu: {} aile (tembel yükleme)",
+                                        app.font_mgr.family_names.len()
+                                    ));
+                                    ui.label(format!("Anlık Bellek (RAM): {:.1} MB", app.ram_mb));
+                                    ui.add_space(8.0);
+                                    if fluent_secondary_btn(ui, &pal, "Şimdi Güncellemeleri Denetle")
+                                        .clicked()
+                                    {
+                                        app.trigger_update_check(ctx, true);
+                                    }
+                                }
+                            }
+                        });
+                });
             });
+
+            ui.add_space(8.0);
             ui.separator();
             ui.add_space(6.0);
-
-            let mut changed = false;
-            match app.settings_cat {
-                SettingsCategory::General => {
-                    ui.label(egui::RichText::new("Ofis Teması").font(bold_font(12.5)));
-                    ui.add_space(4.0);
-                    for &mode in ThemeMode::ALL {
-                        let sel = app.settings.theme == mode;
-                        let card = egui::Frame::new()
-                            .fill(if sel { pal.btn_active_bg } else { pal.input_bg })
-                            .stroke(Stroke::new(
-                                if sel { 1.5_f32 } else { 1.0_f32 },
-                                if sel {
-                                    pal.word_blue_bright
-                                } else {
-                                    pal.ribbon_border
-                                },
-                            ))
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(egui::Margin::symmetric(10, 6));
-                        let resp = card.show(ui, |ui| {
-                            ui.set_width(530.0);
-                            ui.horizontal(|ui| {
-                                let _ = ui.radio(sel, "");
-                                ui.vertical(|ui| {
-                                    ui.label(egui::RichText::new(mode.label_tr()).font(bold_font(12.0)));
-                                    ui.label(
-                                        egui::RichText::new(mode.desc_tr())
-                                            .font(regular_font(10.8))
-                                            .color(pal.text_muted),
-                                    );
-                                });
-                            });
-                        });
-                        if resp.response.interact(egui::Sense::click()).clicked() {
-                            app.settings.theme = mode;
-                            changed = true;
-                        }
-                    }
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Varsayılan Yazar Adı:");
-                        changed |= ui
-                            .add(
-                                egui::TextEdit::singleline(&mut app.settings.author_name)
-                                    .desired_width(220.0),
-                            )
-                            .changed();
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Yeni Belge Yazı Tipi:");
-                        changed |= ui
-                            .add(
-                                egui::TextEdit::singleline(&mut app.settings.default_font)
-                                    .desired_width(150.0),
-                            )
-                            .changed();
-                        ui.label("Boyut:");
-                        changed |= ui
-                            .add(
-                                egui::DragValue::new(&mut app.settings.default_font_size)
-                                    .range(8.0..=36.0)
-                                    .speed(0.5),
-                            )
-                            .changed();
-                    });
-                }
-                SettingsCategory::Display => {
-                    changed |= ui
-                        .checkbox(&mut app.settings.show_ruler, "Üst cetveli (Ruler) göster")
-                        .changed();
-                    changed |= ui
-                        .checkbox(
-                            &mut app.settings.show_navigation_pane,
-                            "Sol Gezinti Bölmesini (Başlıklar) göster",
-                        )
-                        .changed();
-                    changed |= ui
-                        .checkbox(
-                            &mut app.settings.show_formatting_marks,
-                            "Paragraf biçimlendirme işaretlerini (¶) göster",
-                        )
-                        .changed();
-                    changed |= ui
-                        .checkbox(&mut app.settings.show_status_bar, "Alt durum çubuğunu göster")
-                        .changed();
-                    changed |= ui
-                        .checkbox(
-                            &mut app.settings.dark_page_in_dark_mode,
-                            "Koyu temalarda sayfa kağıdını da koyu göster",
-                        )
-                        .changed();
-                }
-                SettingsCategory::Save => {
-                    ui.horizontal(|ui| {
-                        ui.label("Varsayılan Sayfa Boyutu:");
-                        for &sz in PageSize::ALL {
-                            if ui
-                                .selectable_label(
-                                    app.settings.default_page_size == sz,
-                                    format!("{:?}", sz),
-                                )
-                                .clicked()
-                            {
-                                app.settings.default_page_size = sz;
-                                changed = true;
-                            }
-                        }
-                    });
-                    changed |= ui
-                        .checkbox(
-                            &mut app.settings.confirm_unsaved_on_close,
-                            "Kaydedilmemiş değişiklik varsa kapatırken sor",
-                        )
-                        .changed();
-                    changed |= ui
-                        .checkbox(
-                            &mut app.settings.auto_check_updates,
-                            "Başlangıçta GitHub Releases güncellemelerini otomatik denetle",
-                        )
-                        .changed();
-                    ui.horizontal(|ui| {
-                        ui.label("Otomatik kurtarma aralığı (dakika):");
-                        changed |= ui
-                            .add(
-                                egui::DragValue::new(&mut app.settings.auto_recover_minutes)
-                                    .range(1..=60),
-                            )
-                            .changed();
-                    });
-                }
-                SettingsCategory::About => {
-                    ui.label(
-                        egui::RichText::new(format!("AnvilWrite v{}", CURRENT_VERSION))
-                            .font(bold_font(15.0))
-                            .color(pal.word_blue_bright),
-                    );
-                    ui.label("Anvil Office Suite — Ultra Hafif Yerel Rust Kelime İşlemci");
-                    ui.add_space(6.0);
-                    ui.label(format!(
-                        "Ayar dosyası: {}",
-                        crate::settings::AppSettings::config_path().display()
-                    ));
-                    ui.label(format!(
-                        "Algılanan sistem fontu: {} aile (tembel yüklemeli)",
-                        app.font_mgr.family_names.len()
-                    ));
-                    ui.label(format!("Anlık Bellek (RAM): {:.1} MB", app.ram_mb));
-                }
-            }
-
-            if changed {
-                app.settings.save();
-            }
-
-            ui.add_space(12.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if fluent_primary_btn(ui, &pal, "Tamam").clicked() {
-                    app.settings.save();
-                    app.show_settings = false;
-                }
-                if fluent_secondary_btn(ui, &pal, "Varsayılanlara Dön").clicked() {
+            ui.horizontal(|ui| {
+                if fluent_danger_btn(ui, &pal, "Varsayılanlara Sıfırla").clicked() {
                     app.settings = crate::settings::AppSettings::default();
                     app.settings.save();
+                    changed = false;
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if fluent_primary_btn(ui, &pal, "Tamam").clicked() {
+                        close_clicked = true;
+                    }
+                    ui.label(
+                        egui::RichText::new("Değişiklikler otomatik kaydedilir")
+                            .font(regular_font(11.0))
+                            .color(pal.text_muted),
+                    );
+                });
             });
         });
-    if !open {
-        app.show_settings = false;
+
+    if changed {
+        app.settings.save();
     }
+    app.show_settings = open && !close_clicked;
+}
+
+fn settings_heading(ui: &mut egui::Ui, pal: &WordPalette, title: &str) {
+    ui.label(
+        egui::RichText::new(title)
+            .font(bold_font(13.0))
+            .color(pal.word_blue_bright),
+    );
+    ui.add_space(4.0);
 }
 
 fn draw_update_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {

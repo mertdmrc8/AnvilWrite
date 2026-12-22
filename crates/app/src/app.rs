@@ -21,7 +21,7 @@ use crate::settings::AppSettings;
 use crate::theme::{apply_word_theme, bold_font, regular_font, ThemeMode, WordPalette};
 use crate::updater::{self, ReleaseInfo, UpdateEvent, CURRENT_VERSION};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RibbonTab {
     File,
     Home,
@@ -63,8 +63,29 @@ impl RibbonTab {
 pub enum SettingsCategory {
     General,
     Display,
+    Writing,
     Save,
     About,
+}
+
+impl SettingsCategory {
+    pub const ALL: &'static [SettingsCategory] = &[
+        SettingsCategory::General,
+        SettingsCategory::Display,
+        SettingsCategory::Writing,
+        SettingsCategory::Save,
+        SettingsCategory::About,
+    ];
+
+    pub fn label_tr(self) -> &'static str {
+        match self {
+            Self::General => "Genel ve Tema",
+            Self::Display => "Görünüm ve Düzen",
+            Self::Writing => "Yazım ve Belge",
+            Self::Save => "Kaydet ve Kurtar",
+            Self::About => "Hakkında ve Güncelleme",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +139,7 @@ pub struct LayoutTelemetry {
     pub top_bar_right_start_x: f32,
     pub status_left_end_x: f32,
     pub status_right_start_x: f32,
+    pub ribbon_group_rects: Vec<(String, Rect)>,
     pub context_menu_rect: Option<Rect>,
     pub mini_toolbar_rect: Option<Rect>,
     pub last_cursor_icon: Option<egui::CursorIcon>,
@@ -139,6 +161,8 @@ pub struct AnvilWriteApp {
     pub active_tab: RibbonTab,
     pub active_popup: ActivePopup,
     pub popup_anchor: Pos2,
+    pub popup_trigger_rect: Option<Rect>,
+    pub popup_just_opened: bool,
     pub font_search: String,
 
     pub zoom: f32,
@@ -241,6 +265,8 @@ impl AnvilWriteApp {
             active_tab: RibbonTab::Home,
             active_popup: ActivePopup::None,
             popup_anchor: Pos2::ZERO,
+            popup_trigger_rect: None,
+            popup_just_opened: false,
             font_search: String::new(),
             zoom: 1.0,
             applied_theme: settings.theme,
@@ -842,6 +868,66 @@ impl AnvilWriteApp {
                 self.status_message = "Paragraf panoya kopyalandı.".to_string();
             }
         }
+    }
+
+    /// Tüm belge metnini panoya kopyalar (MS Word Tümünü Seç + Kopyala).
+    pub fn copy_whole_document(&mut self) {
+        if let Ok(mut cb) = arboard::Clipboard::new() {
+            let _ = cb.set_text(self.doc.to_plain_text());
+            self.status_message = "Tüm belge içeriği panoya kopyalandı.".to_string();
+        }
+    }
+
+    /// Belgedeki ardışık paragrafları A'dan Z'ye veya Z'den A'ya sıralar (MS Word Giriş → Sırala).
+    pub fn sort_paragraphs(&mut self, ascending: bool) {
+        if self.doc.blocks.len() < 2 {
+            return;
+        }
+        // Yalnızca tüm bloklar paragrafsa tümünü, değilse aktif paragraf grubunu sırala
+        let mut start = self.active_block;
+        while start > 0 && matches!(self.doc.blocks[start - 1], Block::Paragraph(_)) {
+            start -= 1;
+        }
+        let mut end = self.active_block + 1;
+        while end < self.doc.blocks.len() && matches!(self.doc.blocks[end], Block::Paragraph(_)) {
+            end += 1;
+        }
+        if end.saturating_sub(start) < 2 {
+            return;
+        }
+        self.snapshot_before_edit();
+        self.doc.blocks[start..end].sort_by(|a, b| {
+            let ta = a
+                .as_paragraph()
+                .map(|p| p.plain_text().to_lowercase())
+                .unwrap_or_default();
+            let tb = b
+                .as_paragraph()
+                .map(|p| p.plain_text().to_lowercase())
+                .unwrap_or_default();
+            if ascending {
+                ta.cmp(&tb)
+            } else {
+                tb.cmp(&ta)
+            }
+        });
+        self.status_message = if ascending {
+            format!("{} paragraf A'dan Z'ye sıralandı.", end - start)
+        } else {
+            format!("{} paragraf Z'den A'ya sıralandı.", end - start)
+        };
+    }
+
+    /// Belgedeki tüm paragrafların satır aralığını tek tıkla günceller (MS Word Tasarım → Paragraf Aralığı).
+    pub fn apply_document_line_spacing(&mut self, spacing: f32, after_pt: f32) {
+        self.snapshot_before_edit();
+        for b in &mut self.doc.blocks {
+            if let Block::Paragraph(p) = b {
+                p.line_spacing = spacing;
+                p.space_after_pt = after_pt;
+            }
+        }
+        self.status_message = format!("Belge paragraf aralığı güncellendi ({:.2}x).", spacing);
     }
 
     pub fn cut_active_paragraph(&mut self) {
