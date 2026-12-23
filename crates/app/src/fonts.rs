@@ -229,6 +229,24 @@ fn build_base_ui_fonts() -> FontDefinitions {
             .push("ui_regular".to_owned());
     }
 
+    // Matematiksel semboller, oklar ve özel karakterler için Windows Segoe UI Symbol yedek fontu (sıfır '?' glif!)
+    if let Ok(sym_bytes) = std::fs::read("C:\\Windows\\Fonts\\seguisym.ttf") {
+        fonts
+            .font_data
+            .insert("ui_symbol".to_owned(), Arc::new(FontData::from_owned(sym_bytes)));
+        for fam_key in [
+            FontFamily::Proportional,
+            FontFamily::Name("semibold".into()),
+            FontFamily::Monospace,
+        ] {
+            fonts
+                .families
+                .entry(fam_key)
+                .or_default()
+                .push("ui_symbol".to_owned());
+        }
+    }
+
     fonts
 }
 

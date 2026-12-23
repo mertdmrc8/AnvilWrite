@@ -50,7 +50,7 @@ pub enum IconKind {
 
 /// Küçük keskin aşağı ok (`chevron`) çizer — Unicode `▾` yerine asla `?` görünmez!
 pub fn paint_chevron_down(painter: &Painter, center: Pos2, color: Color32) {
-    let s = Stroke::new(1.4_f32, color);
+    let s = Stroke::new(1.5_f32, color);
     painter.line_segment(
         [
             Pos2::new(center.x - 3.2, center.y - 1.5),
@@ -65,6 +65,184 @@ pub fn paint_chevron_down(painter: &Painter, center: Pos2, color: Color32) {
         ],
         s,
     );
+}
+
+/// Sol yön oku (`chevron-left`) — Unicode `◀` yerine piksel-net vektör simge.
+pub fn paint_chevron_left(painter: &Painter, center: Pos2, color: Color32) {
+    let s = Stroke::new(1.5_f32, color);
+    painter.line_segment(
+        [
+            Pos2::new(center.x + 1.8, center.y - 3.6),
+            Pos2::new(center.x - 1.8, center.y),
+        ],
+        s,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(center.x - 1.8, center.y),
+            Pos2::new(center.x + 1.8, center.y + 3.6),
+        ],
+        s,
+    );
+}
+
+/// Sağ yön oku (`chevron-right`) — Unicode `▶` yerine piksel-net vektör simge.
+pub fn paint_chevron_right(painter: &Painter, center: Pos2, color: Color32) {
+    let s = Stroke::new(1.5_f32, color);
+    painter.line_segment(
+        [
+            Pos2::new(center.x - 1.8, center.y - 3.6),
+            Pos2::new(center.x + 1.8, center.y),
+        ],
+        s,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(center.x + 1.8, center.y),
+            Pos2::new(center.x - 1.8, center.y + 3.6),
+        ],
+        s,
+    );
+}
+
+/// Kapatma çarpısı (`close-x`) — Unicode `✕` yerine piksel-net vektör simge.
+pub fn paint_close_x(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
+    let s = Stroke::new(1.5_f32, color);
+    painter.line_segment(
+        [
+            Pos2::new(center.x - radius, center.y - radius),
+            Pos2::new(center.x + radius, center.y + radius),
+        ],
+        s,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(center.x + radius, center.y - radius),
+            Pos2::new(center.x - radius, center.y + radius),
+        ],
+        s,
+    );
+}
+
+/// Onay işareti (`checkmark`) — Unicode `✓` yerine piksel-net vektör simge.
+pub fn paint_checkmark(painter: &Painter, center: Pos2, size: f32, color: Color32) {
+    let s = Stroke::new(1.7_f32, color);
+    let r = size * 0.5;
+    let p0 = Pos2::new(center.x - r * 0.85, center.y + r * 0.05);
+    let p1 = Pos2::new(center.x - r * 0.2, center.y + r * 0.72);
+    let p2 = Pos2::new(center.x + r * 0.9, center.y - r * 0.65);
+    painter.line_segment([p0, p1], s);
+    painter.line_segment([p1, p2], s);
+}
+
+/// Stil düzenleme kalemi (`edit-pencil`) — Unicode `✎` yerine Fluent vektör simge.
+pub fn paint_edit_pencil(painter: &Painter, center: Pos2, size: f32, color: Color32, accent: Color32) {
+    let r = size * 0.44;
+    let tip = Pos2::new(center.x - r, center.y + r);
+    let tail = Pos2::new(center.x + r, center.y - r);
+    painter.line_segment([tip, tail], Stroke::new(1.7_f32, color));
+    painter.line_segment(
+        [
+            Pos2::new(center.x + r * 0.38, center.y - r * 0.95),
+            Pos2::new(center.x + r * 0.95, center.y - r * 0.38),
+        ],
+        Stroke::new(1.6_f32, accent),
+    );
+    painter.line_segment(
+        [
+            Pos2::new(center.x - r, center.y + r),
+            Pos2::new(center.x + r * 0.9, center.y + r),
+        ],
+        Stroke::new(1.2_f32, accent),
+    );
+}
+
+/// Yatay Ayna (`flip-horizontal`) vektör simgesi — eksen + iki karşılıklı üçgen.
+pub fn paint_flip_horizontal(painter: &Painter, rect: Rect, color: Color32, accent: Color32) {
+    let c = rect.center();
+    let r = rect.width().min(rect.height()) * 0.42;
+    painter.line_segment(
+        [Pos2::new(c.x, c.y - r), Pos2::new(c.x, c.y + r)],
+        Stroke::new(1.3_f32, accent),
+    );
+    // Sol dolu üçgen
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(c.x - 2.2, c.y - r * 0.72),
+            Pos2::new(c.x - r * 1.05, c.y + r * 0.68),
+            Pos2::new(c.x - 2.2, c.y + r * 0.68),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+    // Sağ çerçeveli üçgen (ayna yansıması)
+    painter.add(egui::Shape::closed_line(
+        vec![
+            Pos2::new(c.x + 2.2, c.y - r * 0.72),
+            Pos2::new(c.x + r * 1.05, c.y + r * 0.68),
+            Pos2::new(c.x + 2.2, c.y + r * 0.68),
+        ],
+        Stroke::new(1.3_f32, color),
+    ));
+}
+
+/// Dikey Ayna (`flip-vertical`) vektör simgesi — yatay eksen + iki karşılıklı üçgen.
+pub fn paint_flip_vertical(painter: &Painter, rect: Rect, color: Color32, accent: Color32) {
+    let c = rect.center();
+    let r = rect.width().min(rect.height()) * 0.42;
+    painter.line_segment(
+        [Pos2::new(c.x - r, c.y), Pos2::new(c.x + r, c.y)],
+        Stroke::new(1.3_f32, accent),
+    );
+    // Üst dolu üçgen
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(c.x - r * 0.72, c.y - 2.2),
+            Pos2::new(c.x + r * 0.68, c.y - r * 1.05),
+            Pos2::new(c.x + r * 0.68, c.y - 2.2),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+    // Alt çerçeveli üçgen (ayna yansıması)
+    painter.add(egui::Shape::closed_line(
+        vec![
+            Pos2::new(c.x - r * 0.72, c.y + 2.2),
+            Pos2::new(c.x + r * 0.68, c.y + r * 1.05),
+            Pos2::new(c.x + r * 0.68, c.y + 2.2),
+        ],
+        Stroke::new(1.3_f32, color),
+    ));
+}
+
+/// 90° Sağa / Sola Döndür (`rotate-cw` / `rotate-ccw`) vektör simgesi.
+pub fn paint_rotate_90(painter: &Painter, rect: Rect, clockwise: bool, color: Color32, accent: Color32) {
+    let c = rect.center();
+    let r = rect.width().min(rect.height()) * 0.36;
+    let segs = 12usize;
+    let (a0, a1) = if clockwise {
+        (-2.2_f32, 1.5_f32)
+    } else {
+        (-0.95_f32, -4.65_f32)
+    };
+    let mut pts = Vec::with_capacity(segs + 1);
+    for i in 0..=segs {
+        let t = i as f32 / segs as f32;
+        let a = a0 + (a1 - a0) * t;
+        pts.push(Pos2::new(c.x + r * a.cos(), c.y + r * a.sin()));
+    }
+    painter.add(egui::Shape::line(pts.clone(), Stroke::new(1.5_f32, color)));
+    if let Some(&end) = pts.last() {
+        let dir = if clockwise { 1.0_f32 } else { -1.0_f32 };
+        painter.line_segment(
+            [end, Pos2::new(end.x - 3.2 * dir, end.y - 2.2)],
+            Stroke::new(1.5_f32, accent),
+        );
+        painter.line_segment(
+            [end, Pos2::new(end.x + 1.8 * dir, end.y - 3.2)],
+            Stroke::new(1.5_f32, accent),
+        );
+    }
 }
 
 /// Vektörel simgeyi belirtilen dikdörtgen içine piksel-net olarak çizer.

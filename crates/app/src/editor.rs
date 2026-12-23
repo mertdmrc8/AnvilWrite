@@ -11,7 +11,10 @@ use egui::{
 };
 
 use crate::app::{AnvilWriteApp, ViewMode};
-use crate::icons::{paint_icon, IconKind};
+use crate::icons::{
+    paint_checkmark, paint_chevron_down, paint_close_x, paint_flip_horizontal,
+    paint_flip_vertical, paint_icon, paint_rotate_90, IconKind,
+};
 use crate::theme::{bold_font, regular_font, rgb_to_c32, WordPalette};
 
 /// Sol Gezinti Bölmesi (Başlıklar 1–4 ağacı).
@@ -36,11 +39,7 @@ pub fn draw_navigation_pane(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         .color(pal.text_primary),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .small_button("✕")
-                        .on_hover_text("Gezinti Bölmesini Kapat")
-                        .clicked()
-                    {
+                    if icon_close_btn(ui, &pal, "Gezinti Bölmesini Kapat").clicked() {
                         app.settings.show_navigation_pane = false;
                         app.settings.save();
                     }
@@ -55,7 +54,9 @@ pub fn draw_navigation_pane(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         .hint_text("Belgede ara...")
                         .desired_width(ui.available_width() - 26.0),
                 );
-                if !app.nav_search_query.is_empty() && ui.small_button("✕").clicked() {
+                if !app.nav_search_query.is_empty()
+                    && icon_close_btn(ui, &pal, "Aramayı Temizle").clicked()
+                {
                     app.nav_search_query.clear();
                 }
             });
@@ -178,7 +179,7 @@ pub fn draw_review_panel(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         .color(pal.text_primary),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("✕").clicked() {
+                    if icon_close_btn(ui, &pal, "Gözden Geçir Panelini Kapat").clicked() {
                         app.show_review_panel = false;
                     }
                 });
@@ -384,7 +385,7 @@ pub fn draw_split_preview_pane(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             }
                             Block::PageBreak => {
                                 ui.label(
-                                    egui::RichText::new("─── Sayfa Sonu ───")
+                                    egui::RichText::new("——— Sayfa Sonu ———")
                                         .font(regular_font(10.0))
                                         .color(pal.text_muted),
                                 );
@@ -591,7 +592,7 @@ pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                             gap_r.center(),
                                             egui::Align2::CENTER_CENTER,
                                             format!(
-                                                "─── Sayfa Sonu (Sayfa {} başlıyor — kaldırmak için tıklayın) ───",
+                                                "——— Sayfa Sonu (Sayfa {} başlıyor — kaldırmak için tıklayın) ———",
                                                 page_num
                                             ),
                                             regular_font(10.0),
@@ -1257,7 +1258,7 @@ fn draw_document_blocks(
                     Stroke::new(1.2_f32, pal.word_blue_bright),
                 );
                 let g = ui.painter().layout_no_wrap(
-                    " ─── Sayfa Sonu ─── ".to_string(),
+                    " ——— Sayfa Sonu ——— ".to_string(),
                     bold_font(10.0),
                     pal.word_blue_bright,
                 );
@@ -2489,9 +2490,12 @@ fn draw_image_block(
                     need_snapshot = true;
                 }
             }
-            let fmt_btn = ui
-                .small_button("Biçim (Sağ Tık) ▾")
-                .on_hover_text("Çerçeve, ayna, döndürme ve gölge menüsünü aç");
+            let fmt_btn = dropdown_chip_btn(
+                ui,
+                pal,
+                "Biçim (Sağ Tık)",
+                "Çerçeve, ayna, döndürme ve gölge menüsünü aç",
+            );
             if fmt_btn.clicked() {
                 app.context_menu_block = idx;
                 app.context_menu_pos = Some(fmt_btn.rect.left_bottom() + Vec2::new(0.0, 4.0));
@@ -2820,9 +2824,12 @@ fn draw_floating_images_on_page(
                                     dirty = true;
                                     need_snapshot = true;
                                 }
-                                let fmt_btn = ui
-                                    .small_button("Biçim ▾")
-                                    .on_hover_text("Çerçeve, ayna, döndürme ve gölge menüsünü aç");
+                                let fmt_btn = dropdown_chip_btn(
+                                    ui,
+                                    pal,
+                                    "Biçim",
+                                    "Çerçeve, ayna, döndürme ve gölge menüsünü aç",
+                                );
                                 if fmt_btn.clicked() {
                                     app.context_menu_block = idx;
                                     app.context_menu_pos =
@@ -3777,31 +3784,35 @@ fn draw_image_context_menu(
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
-                            if mini_btn(ui, pal, "↔", im.flip_horizontal)
-                                .on_hover_text("Yatay Çevir (Ayna)")
-                                .clicked()
+                            if mini_vec_btn(ui, pal, im.flip_horizontal, "Yatay Çevir (Ayna)", |p, r, c, a| {
+                                paint_flip_horizontal(p, r, c, a);
+                            })
+                            .clicked()
                             {
                                 im.flip_horizontal = !im.flip_horizontal;
                                 dirty = true;
                             }
-                            if mini_btn(ui, pal, "↕", im.flip_vertical)
-                                .on_hover_text("Dikey Çevir (Ayna)")
-                                .clicked()
+                            if mini_vec_btn(ui, pal, im.flip_vertical, "Dikey Çevir (Ayna)", |p, r, c, a| {
+                                paint_flip_vertical(p, r, c, a);
+                            })
+                            .clicked()
                             {
                                 im.flip_vertical = !im.flip_vertical;
                                 dirty = true;
                             }
-                            if mini_wide_btn(ui, pal, "+90°", false)
-                                .on_hover_text("90° Sağa Döndür")
-                                .clicked()
+                            if mini_vec_btn(ui, pal, false, "90° Sağa Döndür", |p, r, c, a| {
+                                paint_rotate_90(p, r, true, c, a);
+                            })
+                            .clicked()
                             {
                                 im.rotation_deg = (im.rotation_deg + 90) % 360;
                                 std::mem::swap(&mut im.width_pt, &mut im.height_pt);
                                 dirty = true;
                             }
-                            if mini_wide_btn(ui, pal, "-90°", false)
-                                .on_hover_text("90° Sola Döndür")
-                                .clicked()
+                            if mini_vec_btn(ui, pal, false, "90° Sola Döndür", |p, r, c, a| {
+                                paint_rotate_90(p, r, false, c, a);
+                            })
+                            .clicked()
                             {
                                 im.rotation_deg = (im.rotation_deg + 270) % 360;
                                 std::mem::swap(&mut im.width_pt, &mut im.height_pt);
@@ -3877,13 +3888,13 @@ fn draw_image_context_menu(
 
                                 ui.separator();
                                 ctx_section_title(ui, pal, "Ayna ve Döndür (Yerleştir)");
-                                if ctx_check_row(ui, pal, "Yatay Çevir (Ayna ↔)", im.flip_horizontal)
+                                if ctx_check_row(ui, pal, "Yatay Çevir (Ayna)", im.flip_horizontal)
                                     .clicked()
                                 {
                                     im.flip_horizontal = !im.flip_horizontal;
                                     dirty = true;
                                 }
-                                if ctx_check_row(ui, pal, "Dikey Çevir (Ayna ↕)", im.flip_vertical)
+                                if ctx_check_row(ui, pal, "Dikey Çevir (Ayna)", im.flip_vertical)
                                     .clicked()
                                 {
                                     im.flip_vertical = !im.flip_vertical;
@@ -4165,11 +4176,10 @@ fn ctx_check_row(ui: &mut Ui, pal: &WordPalette, label: &str, checked: bool) -> 
             .rect_filled(rect, CornerRadius::same(5), pal.btn_hover_bg);
     }
     if checked {
-        ui.painter().text(
-            Pos2::new(rect.min.x + 11.0, rect.center().y),
-            egui::Align2::CENTER_CENTER,
-            "✓",
-            bold_font(12.0),
+        paint_checkmark(
+            ui.painter(),
+            Pos2::new(rect.min.x + 11.5, rect.center().y),
+            10.5,
             pal.word_blue_bright,
         );
     }
@@ -4210,4 +4220,88 @@ fn find_toc_target_heading(
             })
         })
         .cloned()
+}
+
+/// UI/UX Pro Max standartlı piksel-net kapatma (`×`) vektör düğmesi.
+fn icon_close_btn(ui: &mut Ui, pal: &WordPalette, tooltip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(4), pal.btn_hover_bg);
+    }
+    paint_close_x(ui.painter(), rect.center(), 4.2, pal.text_primary);
+    resp.on_hover_text(tooltip)
+}
+
+/// Vektör aşağı ok (`chevron`) içeren yüksek kontrastlı açılır menü çipi.
+fn dropdown_chip_btn(
+    ui: &mut Ui,
+    pal: &WordPalette,
+    label: &str,
+    tooltip: &str,
+) -> egui::Response {
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), regular_font(10.8), pal.text_primary);
+    let w = (g.size().x + 24.0).max(56.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 21.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let bg = if resp.hovered() {
+        pal.btn_hover_bg
+    } else {
+        pal.input_bg
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(4),
+        Stroke::new(1.0_f32, pal.ribbon_border),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().galley(
+        Pos2::new(
+            (rect.min.x + 7.0).round(),
+            (rect.center().y - g.size().y * 0.5).round(),
+        ),
+        g,
+        pal.text_primary,
+    );
+    paint_chevron_down(
+        ui.painter(),
+        Pos2::new(rect.max.x - 9.0, rect.center().y + 0.5),
+        pal.text_primary,
+    );
+    resp.on_hover_text(tooltip)
+}
+
+/// Mini araç çubuğu için piksel-net vektör simge düğmesi.
+fn mini_vec_btn(
+    ui: &mut Ui,
+    pal: &WordPalette,
+    active: bool,
+    tooltip: &str,
+    draw_fn: impl FnOnce(&egui::Painter, Rect, Color32, Color32),
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(26.0, 24.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if active {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(4), pal.word_blue);
+    } else if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(4), pal.btn_hover_bg);
+    }
+    let fg = if active { Color32::WHITE } else { pal.text_primary };
+    let acc = if active {
+        Color32::from_rgb(191, 219, 254)
+    } else {
+        pal.word_blue_bright
+    };
+    draw_fn(ui.painter(), rect.shrink(3.0), fg, acc);
+    resp.on_hover_text(tooltip)
 }

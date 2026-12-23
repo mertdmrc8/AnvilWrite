@@ -11,7 +11,7 @@ use egui::{
 };
 
 use crate::app::{ActivePopup, AnvilWriteApp, RibbonTab, ViewMode};
-use crate::icons::{paint_chevron_down, paint_icon, IconKind};
+use crate::icons::{paint_chevron_down, paint_edit_pencil, paint_icon, IconKind};
 use crate::theme::{
     bold_font, regular_font, rgb_to_c32, WordPalette, HIGHLIGHT_PALETTE, OFFICE_COLOR_PALETTE,
 };
@@ -790,23 +790,23 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                 app.open_style_editor(ps);
             }
 
-            // Sağ kenar: Tüm 16 Stil Galerisi (▼) + Aktif Stili Değiştir (✎)
+            // Sağ kenar: Tüm 16 Stil Galerisi (vektör aşağı ok) + Aktif Stili Değiştir (vektör kalem)
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(0.0, 4.0);
-                let gal_resp = style_strip_ctrl_btn(
+                let gal_resp = style_strip_icon_btn(
                     ui,
                     pal,
-                    "▼",
+                    false,
                     app.active_popup == ActivePopup::StylesGalleryPicker,
                     "Tüm Stiller Galerisi (16 Stil, Başlık 1–6 canlı önizleme)",
                 );
                 if gal_resp.clicked() {
                     toggle_popup(app, ActivePopup::StylesGalleryPicker, gal_resp.rect);
                 }
-                if style_strip_ctrl_btn(
+                if style_strip_icon_btn(
                     ui,
                     pal,
-                    "Aa*",
+                    true,
                     app.show_style_editor,
                     "Seçili Stili Değiştir (MS Word gibi yazı tipi, renk, boyut, aralık düzenle)",
                 )
@@ -2856,10 +2856,10 @@ fn style_preview_card(
     ))
 }
 
-fn style_strip_ctrl_btn(
+fn style_strip_icon_btn(
     ui: &mut Ui,
     pal: &WordPalette,
-    symbol: &str,
+    is_edit_pencil: bool,
     active: bool,
     tooltip: &str,
 ) -> Response {
@@ -2881,13 +2881,11 @@ fn style_strip_ctrl_btn(
             egui::StrokeKind::Inside,
         );
     }
-    painter.text(
-        Pos2::new(rect.center().x.round(), rect.center().y.round()),
-        Align2::CENTER_CENTER,
-        symbol,
-        bold_font(11.0),
-        pal.text_primary,
-    );
+    if is_edit_pencil {
+        paint_edit_pencil(painter, rect.center(), 11.5, pal.text_primary, pal.word_blue_bright);
+    } else {
+        paint_chevron_down(painter, rect.center(), pal.text_primary);
+    }
     resp.on_hover_text(tooltip)
 }
 

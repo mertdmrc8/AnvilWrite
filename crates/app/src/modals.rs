@@ -8,6 +8,7 @@ use anvilwrite_core::{
 use egui::{Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::app::{AnvilWriteApp, SettingsCategory, ViewMode};
+use crate::icons::{paint_checkmark, paint_chevron_left, paint_chevron_right};
 use crate::theme::{
     bold_font, fluent_danger_btn, fluent_primary_btn, fluent_secondary_btn, regular_font,
     ThemeMode, WordPalette,
@@ -723,7 +724,7 @@ fn draw_live_template_a4_preview(ui: &mut egui::Ui, doc: &anvilwrite_core::Docum
                             page_num += 1;
                             ui.add_space(6.0);
                             ui.label(
-                                egui::RichText::new(format!("──────────  Sayfa {}  ──────────", page_num))
+                                egui::RichText::new(format!("——————  Sayfa {}  ——————", page_num))
                                     .font(regular_font(7.5))
                                     .color(Color32::from_rgb(148, 163, 184)),
                             );
@@ -1679,11 +1680,20 @@ fn draw_spellcheck_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.set_width(470.0);
             if app.spell_issues.is_empty() {
-                ui.label(
-                    egui::RichText::new("✓ Harika! Belgede bilinen bir yazım hatası bulunmadı.")
-                        .font(bold_font(12.5))
-                        .color(Color32::from_rgb(22, 163, 74)),
-                );
+                ui.horizontal(|ui| {
+                    let (cr, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                    paint_checkmark(
+                        ui.painter(),
+                        cr.center(),
+                        12.0,
+                        Color32::from_rgb(22, 163, 74),
+                    );
+                    ui.label(
+                        egui::RichText::new("Harika! Belgede bilinen bir yazım hatası bulunmadı.")
+                            .font(bold_font(12.5))
+                            .color(Color32::from_rgb(22, 163, 74)),
+                    );
+                });
             } else {
                 ui.label(
                     egui::RichText::new(format!(
@@ -1835,11 +1845,23 @@ fn draw_mail_merge_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 let idx = app.mail_merge_preview_idx.min(total - 1);
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Kayıt Önizleme:").font(bold_font(11.2)));
-                    if ui.small_button("◀").clicked() && idx > 0 {
+                    let (lr, lresp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+                    if lresp.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        ui.painter().rect_filled(lr, CornerRadius::same(4), pal.btn_hover_bg);
+                    }
+                    paint_chevron_left(ui.painter(), lr.center(), pal.text_primary);
+                    if lresp.on_hover_text("Önceki Kayıt").clicked() && idx > 0 {
                         app.mail_merge_preview_idx = idx - 1;
                     }
                     ui.label(format!("{} / {}", idx + 1, total));
-                    if ui.small_button("▶").clicked() && idx + 1 < total {
+                    let (rr, rresp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+                    if rresp.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        ui.painter().rect_filled(rr, CornerRadius::same(4), pal.btn_hover_bg);
+                    }
+                    paint_chevron_right(ui.painter(), rr.center(), pal.text_primary);
+                    if rresp.on_hover_text("Sonraki Kayıt").clicked() && idx + 1 < total {
                         app.mail_merge_preview_idx = idx + 1;
                     }
                 });
