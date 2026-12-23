@@ -2,7 +2,7 @@
 
 Saf Rust (`eframe`/`egui`/`glow`) ile geliştirilmiş, standart OOXML (`.docx`) uyumlu, WebView içermeyen, ultra düşük RAM tüketimli yerel kelime işlemci.
 
-## Özellikler (`v3.3.1` — Tema Uyumlu Windows Başlık Çubuğu, Native PDF Görselleri, Grafikler, Denklemler, Hücre Birleştirme, Doğrudan Yazdırma & AES-256 Şifreleme)
+## Özellikler (`v3.3.2` — Birleşik Çerçevesiz Fluent Başlık Çubuğu, Native PDF Görselleri, Grafikler, Denklemler, Hücre Birleştirme, Doğrudan Yazdırma & AES-256 Şifreleme)
 - **Gerçek Native PDF Görselleri (`Image XObject`), Vektör Grafikler & Denklemler**: Saf Rust PDF 1.4 dışa aktarıcısı PNG/JPG görselleri gerçek ISO-32000-1 `/Subtype /Image /ColorSpace /DeviceRGB` olarak doğrudan PDF'e gömer; grafikleri vektör olarak, akademik denklemleri numaralı kutular içinde çizer.
 - **Etkileşimli Grafikler (`Ekle → Grafik`) & Tablo Hücre Birleştirme/Bölme**: Belge içine canlı düzenlenebilir **Dikey Sütun, Yatay Çubuk, Çizgi ve Pasta Grafikleri** ekleyin (`.docx`'e yüksek DPI PNG, `.pdf`'e vektör, `.html`'e inline `<svg>`). Tablo araç çubuğunda **Birleştir → (`w:gridSpan`)**, **Birleştir ↓ (`w:vMerge`)** ve **Hücreyi Böl** ile standart OOXML uyumlu karmaşık tablolar oluşturun.
 - **Akademik Denklem Düzenleyici (`Ekle → Denklem`)**: 8 hazır akademik formül (Kuadratik, Standart Sapma, Euler, İntegral, Bayes, Pisagor, Fourier, Newton), canlı LaTeX → Unicode matematik tipografisi, hızlı matematik sembol paleti, otomatik `(1)`, `(2)` numaralandırma ve gerçek **OOXML Math (`<m:oMathPara>`)** `.docx` çıktısı.

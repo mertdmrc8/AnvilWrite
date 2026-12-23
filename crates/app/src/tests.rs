@@ -1488,37 +1488,73 @@ fn test_v330_audit_fixes_and_ctrl_wheel_zoom() {
     let vp_size = Vec2::new(1360.0, 820.0);
     run_frame_at(&mut app, &ctx, vp_size);
 
-    // 1. Ctrl + Fare Tekerleği ile Zoom In / Zoom Out!
+    // 1. Ctrl + Fare Tekerleği ile Zoom In / Zoom Out (tek çentik tam ±%10; 25 kare sonra %250'ye zıplamamalı!)
     let z0 = app.zoom;
     let _ = ctx.run(
         egui::RawInput {
+            time: Some(1.0),
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp_size)),
             modifiers: egui::Modifiers::CTRL,
             events: vec![egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Line,
-                delta: Vec2::new(0.0, 2.0),
+                delta: Vec2::new(0.0, 3.0),
                 modifiers: egui::Modifiers::CTRL,
             }],
             ..Default::default()
         },
         |c| app.render_frame(c),
     );
-    assert!(app.zoom > z0, "AnvilWrite Ctrl+Tekerlek yukarı yakınlaştırmalı! z0={}, now={}", z0, app.zoom);
+    for k in 1..=25 {
+        let _ = ctx.run(
+            egui::RawInput {
+                time: Some(1.0 + k as f64 * 0.016),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp_size)),
+                modifiers: egui::Modifiers::CTRL,
+                events: vec![],
+                ..Default::default()
+            },
+            |c| app.render_frame(c),
+        );
+    }
+    assert!(
+        (app.zoom - (z0 + 0.1)).abs() < 0.001,
+        "AnvilWrite tek Ctrl+Tekerlek çentiği tam +%10 yapmalı (250%'ye zıplamamalı)! z0={}, now={}",
+        z0,
+        app.zoom
+    );
     let z1 = app.zoom;
     let _ = ctx.run(
         egui::RawInput {
+            time: Some(2.0),
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp_size)),
             modifiers: egui::Modifiers::CTRL,
             events: vec![egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Line,
-                delta: Vec2::new(0.0, -2.0),
+                delta: Vec2::new(0.0, -3.0),
                 modifiers: egui::Modifiers::CTRL,
             }],
             ..Default::default()
         },
         |c| app.render_frame(c),
     );
-    assert!(app.zoom < z1, "AnvilWrite Ctrl+Tekerlek aşağı uzaklaştırmalı! z1={}, now={}", z1, app.zoom);
+    for k in 1..=15 {
+        let _ = ctx.run(
+            egui::RawInput {
+                time: Some(2.0 + k as f64 * 0.016),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp_size)),
+                modifiers: egui::Modifiers::CTRL,
+                events: vec![],
+                ..Default::default()
+            },
+            |c| app.render_frame(c),
+        );
+    }
+    assert!(
+        (app.zoom - (z1 - 0.1)).abs() < 0.001,
+        "AnvilWrite tek Ctrl+Tekerlek aşağı tam -%10 yapmalı! z1={}, now={}",
+        z1,
+        app.zoom
+    );
 
     // 2. [#1 & #2] Sekme değişiminde görsel doku önbelleği ve yazdırma aralığı sızmamalı!
     let rgba = vec![200u8; 16 * 16 * 4];

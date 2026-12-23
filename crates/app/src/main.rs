@@ -35,6 +35,7 @@ fn main() -> eframe::Result<()> {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("AnvilWrite — Yüksek Performanslı Kelime İşlemci")
+        .with_decorations(false)
         .with_inner_size([1360.0, 840.0])
         .with_min_inner_size([860.0, 520.0])
         .with_drag_and_drop(true);

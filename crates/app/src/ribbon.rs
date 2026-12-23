@@ -24,15 +24,22 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     let pal = app.palette();
     let light_top = app.settings.theme.has_light_title_bar();
 
-    // 1. Üst Sekme ve Hızlı Erişim Çubuğu (AnvilGrid ile birebir 34px yükseklik & düzen!)
+    // 1. Birleşik Çerçevesiz Fluent Başlık, Hızlı Erişim, Sekme ve Pencere Kontrol Çubuğu (36px — AnvilGrid ile birebir!)
     egui::TopBottomPanel::top("anvilwrite_top_bar")
-        .exact_height(34.0)
+        .exact_height(36.0)
         .frame(
             Frame::new()
                 .fill(pal.title_bg)
-                .inner_margin(Margin::symmetric(10, 0)),
+                .inner_margin(Margin {
+                    left: 8,
+                    right: 0,
+                    top: 0,
+                    bottom: 0,
+                }),
         )
         .show(ctx, |ui| {
+            let bar_rect = ui.max_rect();
+            let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
             ui.horizontal_centered(|ui| {
                 let top_icon_col = if pal.dark || light_top {
                     pal.icon_stroke
@@ -44,6 +51,23 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 } else {
                     Color32::from_rgb(198, 224, 255)
                 };
+
+                // Mini AnvilWrite marka rozeti
+                let (badge_r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                let badge_bg = if pal.dark || light_top {
+                    pal.word_blue
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 36)
+                };
+                ui.painter().rect_filled(badge_r, CornerRadius::same(5), badge_bg);
+                ui.painter().text(
+                    badge_r.center(),
+                    Align2::CENTER_CENTER,
+                    "W",
+                    bold_font(11.5),
+                    Color32::WHITE,
+                );
+                ui.add_space(4.0);
 
                 // Hızlı Erişim: Kaydet, Geri Al, Yinele
                 if top_icon_btn(ui, IconKind::Save, top_icon_col, top_acc, "Kaydet (Ctrl+S)").clicked() {
@@ -103,8 +127,27 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 let left_end_x = ui.cursor().min.x;
                 let mut right_min_x = ui.max_rect().max.x;
 
-                // Sağ taraf: AnvilGrid ile birebir öncelik sırası ve sıfır-çakışma garantisi!
+                // Sağ taraf: Pencere kontrol düğmeleri en sağa yaslı; kalan öğeler sıfır-çakışma önceliğiyle!
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let r_win_ctrls = draw_window_control_buttons(
+                        ui,
+                        ctx,
+                        top_icon_col,
+                        light_top,
+                        is_maximized,
+                    );
+                    right_min_x = right_min_x.min(r_win_ctrls.min.x);
+
+                    ui.add_space(4.0);
+                    let (sep_r, _) = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
+                    ui.painter().rect_filled(
+                        sep_r,
+                        0.0,
+                        top_icon_col.gamma_multiply(0.22),
+                    );
+                    ui.add_space(4.0);
+                    right_min_x = right_min_x.min(sep_r.min.x - 4.0);
+
                     let r_settings = top_icon_btn(
                         ui,
                         IconKind::Settings,
@@ -296,11 +339,38 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                     .font(regular_font(12.0))
                                     .color(title_col),
                             )
-                            .truncate(),
+                            .truncate()
+                            .sense(Sense::click_and_drag()),
                         );
+                        if tr.drag_started_by(egui::PointerButton::Primary) {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        }
+                        if tr.double_clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
+                        }
                         right_min_x = right_min_x.min(tr.rect.min.x);
                     }
                 });
+
+                // Sekmeler ile sağ araçlar arasındaki boş çubuk alanı: sürükle → pencere taşı, çift tık → ekranı kapla!
+                let drag_top = if is_maximized { bar_rect.min.y } else { bar_rect.min.y + 4.0 };
+                if right_min_x > left_end_x + 4.0 {
+                    let drag_rect = Rect::from_min_max(
+                        Pos2::new(left_end_x, drag_top),
+                        Pos2::new(right_min_x, bar_rect.max.y),
+                    );
+                    let drag_resp = ui.interact(
+                        drag_rect,
+                        egui::Id::new("anvilwrite_titlebar_drag_area"),
+                        Sense::click_and_drag(),
+                    );
+                    if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+                    if drag_resp.double_clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
+                    }
+                }
 
                 app.telemetry.top_bar_left_end_x = left_end_x;
                 app.telemetry.top_bar_right_start_x = right_min_x;
@@ -2979,4 +3049,145 @@ fn draw_color_grid(ui: &mut Ui) -> Option<anvilwrite_core::ColorRgb> {
         });
     }
     picked
+}
+
+/// Sağ üst Fluent pencere kontrol düğmeleri (`−` Simge Durumu, `□`/`❐` Ekranı Kapla/Geri Yükle, `×` Kapat).
+pub fn draw_window_control_buttons(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    icon_col: Color32,
+    light_top: bool,
+    is_maximized: bool,
+) -> Rect {
+    let prev_spacing = ui.spacing().item_spacing.x;
+    ui.spacing_mut().item_spacing.x = 0.0;
+    let btn_sz = Vec2::new(40.0, 36.0);
+    let hover_neutral = if light_top {
+        Color32::from_rgba_unmultiplied(15, 23, 42, 18)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 26)
+    };
+    let close_red = Color32::from_rgb(196, 43, 28);
+
+    // 1. Kapat (`×`) — en sağda
+    let (r_close, resp_close) = ui.allocate_exact_size(btn_sz, Sense::click());
+    if resp_close.hovered() {
+        ui.painter().rect_filled(r_close, 0.0, close_red);
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let cc = r_close.center();
+    let x_col = if resp_close.hovered() { Color32::WHITE } else { icon_col };
+    let x_st = Stroke::new(1.3_f32, x_col);
+    ui.painter().line_segment([Pos2::new(cc.x - 4.5, cc.y - 4.5), Pos2::new(cc.x + 4.5, cc.y + 4.5)], x_st);
+    ui.painter().line_segment([Pos2::new(cc.x + 4.5, cc.y - 4.5), Pos2::new(cc.x - 4.5, cc.y + 4.5)], x_st);
+    if resp_close.on_hover_text("Kapat (Alt+F4)").clicked() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    // 2. Ekranı Kapla / Geri Yükle (`□` / `❐`)
+    let (r_max, resp_max) = ui.allocate_exact_size(btn_sz, Sense::click());
+    if resp_max.hovered() {
+        ui.painter().rect_filled(r_max, 0.0, hover_neutral);
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let mc = r_max.center();
+    let m_st = Stroke::new(1.2_f32, icon_col);
+    if is_maximized {
+        let front = Rect::from_center_size(Pos2::new(mc.x - 1.0, mc.y + 1.0), Vec2::splat(7.5));
+        ui.painter().rect_stroke(front, 0.0, m_st, egui::StrokeKind::Inside);
+        ui.painter().line_segment([Pos2::new(front.min.x + 2.0, front.min.y - 2.0), Pos2::new(front.max.x + 2.0, front.min.y - 2.0)], m_st);
+        ui.painter().line_segment([Pos2::new(front.max.x + 2.0, front.min.y - 2.0), Pos2::new(front.max.x + 2.0, front.max.y - 2.0)], m_st);
+    } else {
+        let sq = Rect::from_center_size(mc, Vec2::splat(9.0));
+        ui.painter().rect_stroke(sq, 0.0, m_st, egui::StrokeKind::Inside);
+    }
+    let max_tip = if is_maximized { "Önceki Boyut" } else { "Ekranı Kapla" };
+    if resp_max.on_hover_text(max_tip).clicked() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
+    }
+
+    // 3. Simge Durumuna Küçült (`−`)
+    let (r_min, resp_min) = ui.allocate_exact_size(btn_sz, Sense::click());
+    if resp_min.hovered() {
+        ui.painter().rect_filled(r_min, 0.0, hover_neutral);
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let nc = r_min.center();
+    ui.painter().line_segment(
+        [Pos2::new(nc.x - 5.0, nc.y), Pos2::new(nc.x + 5.0, nc.y)],
+        Stroke::new(1.25_f32, icon_col),
+    );
+    if resp_min.on_hover_text("Simge Durumuna Küçült").clicked() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+    }
+
+    ui.spacing_mut().item_spacing.x = prev_spacing;
+    r_min.union(r_close)
+}
+
+/// Çerçevesiz (`with_decorations(false)`) pencerede 8 yönlü kenar/köşe yeniden boyutlandırma.
+pub fn handle_borderless_window_resize(ctx: &egui::Context) {
+    let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    if is_max {
+        return;
+    }
+    let (hover_pos, primary_pressed, any_down) = ctx.input(|i| {
+        (
+            i.pointer.hover_pos(),
+            i.pointer.primary_pressed(),
+            i.pointer.any_down(),
+        )
+    });
+    let Some(pos) = hover_pos else {
+        return;
+    };
+    let screen = ctx.screen_rect();
+    let edge = 5.0_f32;
+    let corner = 10.0_f32;
+    let left = pos.x <= screen.min.x + edge;
+    let right = pos.x >= screen.max.x - edge;
+    let top = pos.y <= screen.min.y + 3.5;
+    let bottom = pos.y >= screen.max.y - edge;
+    let near_left = pos.x <= screen.min.x + corner;
+    let near_right = pos.x >= screen.max.x - corner;
+    let near_top = pos.y <= screen.min.y + 3.5;
+    let near_bottom = pos.y >= screen.max.y - corner;
+
+    let in_close_zone = pos.x >= screen.max.x - 40.0 && pos.y <= screen.min.y + 36.0;
+    let dir = if (left && near_top) || (top && near_left) {
+        Some(egui::ResizeDirection::NorthWest)
+    } else if (!in_close_zone && ((right && near_top) || (top && near_right)))
+        || (pos.x >= screen.max.x - 2.5 && pos.y <= screen.min.y + 2.5)
+    {
+        Some(egui::ResizeDirection::NorthEast)
+    } else if (left && near_bottom) || (bottom && near_left) {
+        Some(egui::ResizeDirection::SouthWest)
+    } else if (right && near_bottom) || (bottom && near_right) {
+        Some(egui::ResizeDirection::SouthEast)
+    } else if left {
+        Some(egui::ResizeDirection::West)
+    } else if right && !in_close_zone {
+        Some(egui::ResizeDirection::East)
+    } else if top && !in_close_zone {
+        Some(egui::ResizeDirection::North)
+    } else if bottom {
+        Some(egui::ResizeDirection::South)
+    } else {
+        None
+    };
+
+    if let Some(d) = dir {
+        let cursor = match d {
+            egui::ResizeDirection::North | egui::ResizeDirection::South => egui::CursorIcon::ResizeVertical,
+            egui::ResizeDirection::East | egui::ResizeDirection::West => egui::CursorIcon::ResizeHorizontal,
+            egui::ResizeDirection::NorthWest | egui::ResizeDirection::SouthEast => egui::CursorIcon::ResizeNwSe,
+            egui::ResizeDirection::NorthEast | egui::ResizeDirection::SouthWest => egui::CursorIcon::ResizeNeSw,
+        };
+        if !any_down || primary_pressed {
+            ctx.set_cursor_icon(cursor);
+        }
+        if primary_pressed {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(d));
+        }
+    }
 }

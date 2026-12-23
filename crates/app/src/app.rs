@@ -2080,21 +2080,42 @@ impl AnvilWriteApp {
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let modal_open = self.any_modal_open();
 
-        // Ctrl + Fare Tekerleği (egui `zoom_delta`) ile akıcı yakınlaştırma/uzaklaştırma (%50 - %250)
+        // Ctrl + Fare Tekerleği ile keskin %10'luk yakınlaştırma/uzaklaştırma (%50 - %250)
+        // ÖNEMLİ: `egui::InputState::zoom_delta()` pürüzsüz kaydırma animasyonu boyunca ~25 kare tekrar tetiklenir
+        // ve tek çentikte %250'ye zıplatır! Bu yüzden doğrudan ham `Event::MouseWheel` / `Event::Zoom` olayları okunur.
         if !modal_open {
-            let (zd, ctrl_held, raw_y) = ctx.input(|i| {
-                (
-                    i.zoom_delta(),
-                    i.modifiers.ctrl || i.modifiers.command,
-                    i.raw_scroll_delta.y,
-                )
+            let (wheel_step, pinch_factor) = ctx.input(|i| {
+                let ctrl = i.modifiers.ctrl || i.modifiers.command;
+                let mut step = 0.0_f32;
+                let mut pinch: Option<f32> = None;
+                for ev in &i.events {
+                    match ev {
+                        egui::Event::MouseWheel { unit, delta, modifiers }
+                            if ctrl || modifiers.ctrl || modifiers.command =>
+                        {
+                            if delta.y.abs() > 0.001 {
+                                match unit {
+                                    egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => {
+                                        step += delta.y.signum() * 0.10;
+                                    }
+                                    egui::MouseWheelUnit::Point => {
+                                        step += (delta.y / 120.0).clamp(-0.15, 0.15);
+                                    }
+                                }
+                            }
+                        }
+                        egui::Event::Zoom(f) if (*f - 1.0).abs() > 0.001 => {
+                            pinch = Some(pinch.unwrap_or(1.0) * *f);
+                        }
+                        _ => {}
+                    }
+                }
+                (step, pinch)
             });
-            if (zd - 1.0).abs() > 0.001 {
-                let step = if zd > 1.0 { 0.1_f32 } else { -0.1_f32 };
-                self.zoom = (((self.zoom + step) * 10.0).round() / 10.0).clamp(0.5, 2.5);
-            } else if ctrl_held && raw_y.abs() > 0.1 {
-                let step = if raw_y > 0.0 { 0.1_f32 } else { -0.1_f32 };
-                self.zoom = (((self.zoom + step) * 10.0).round() / 10.0).clamp(0.5, 2.5);
+            if wheel_step.abs() > 0.0001 {
+                self.zoom = (((self.zoom + wheel_step) * 20.0).round() / 20.0).clamp(0.5, 2.5);
+            } else if let Some(pf) = pinch_factor {
+                self.zoom = (self.zoom * pf).clamp(0.5, 2.5);
             }
         }
 
@@ -2524,18 +2545,36 @@ impl AnvilWriteApp {
         // 4. Ana Sayfalanmış Belge Tuvali + Cetvel + Sağ Tık Menüsü + Mini Araç Çubuğu
         editor::draw_document_workspace(self, ctx);
 
-        // Odak Modu çıkış kapsülü (sağ üst köşeye sabitli — asla ekran dışına taşmaz!)
+        // Odak Modu çıkış kapsülü + pencere kontrol düğmeleri (sağ üst köşeye sabitli — asla ekran dışına taşmaz!)
         if self.focus_mode {
+            let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
             egui::Area::new(egui::Id::new("anvilwrite_focus_exit"))
                 .order(egui::Order::Foreground)
-                .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-12.0, 12.0))
+                .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-4.0, 4.0))
                 .show(ctx, |ui| {
                     let pal = self.palette();
-                    if crate::theme::fluent_secondary_btn(ui, &pal, "Odak Modundan Çık (F11)")
-                        .clicked()
-                    {
-                        self.focus_mode = false;
-                    }
+                    let light_top = self.settings.theme.has_light_title_bar();
+                    egui::Frame::new()
+                        .fill(pal.title_bg)
+                        .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(egui::Margin { left: 6, right: 0, top: 0, bottom: 0 })
+                        .show(ui, |ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let icon_col = if pal.dark || light_top {
+                                    pal.icon_stroke
+                                } else {
+                                    Color32::WHITE
+                                };
+                                ribbon::draw_window_control_buttons(ui, ctx, icon_col, light_top, is_max);
+                                ui.add_space(4.0);
+                                if crate::theme::fluent_secondary_btn(ui, &pal, "Odak Modundan Çık (F11)")
+                                    .clicked()
+                                {
+                                    self.focus_mode = false;
+                                }
+                            });
+                        });
                 });
         }
 
@@ -2544,6 +2583,7 @@ impl AnvilWriteApp {
         modals::draw_all_modals(self, ctx);
 
         self.font_mgr.flush_if_dirty(ctx);
+        ribbon::handle_borderless_window_resize(ctx);
         self.telemetry.last_cursor_icon = Some(ctx.output(|o| o.cursor_icon));
     }
 
