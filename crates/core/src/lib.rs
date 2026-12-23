@@ -13,8 +13,8 @@ pub mod templates;
 pub use autoformat::{apply_smart_typography, evaluate_autoformat, is_horizontal_rule_trigger, AutoFormatAction};
 pub use document::{
     Block, CalloutBlock, CalloutKind, ChartBlock, ChartKind, Document, DocumentStats,
-    FindReplaceOptions, HeadingOutlineItem, ImageBlock, ImagePositionMode, Paragraph, SearchMatch,
-    TableBlock, TableCell, TableStylePreset, TextRun, UndoHistory,
+    FindReplaceOptions, HeadingOutlineItem, ImageBlock, ImageBorderStyle, ImagePositionMode,
+    Paragraph, SearchMatch, TableBlock, TableCell, TableStylePreset, TextRun, UndoHistory,
 };
 pub use equation::{format_latex_to_unicode, EquationBlock, EQUATION_PRESETS};
 pub use mail_merge::{merge_all_rows_into_document, merge_document_for_row, MailMergeData};

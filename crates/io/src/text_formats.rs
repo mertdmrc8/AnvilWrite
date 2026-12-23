@@ -415,15 +415,53 @@ pub fn write_printable_html_with_options(
                 html.push_str("</table>");
             }
             Block::Image(im) => {
+                let mut fx_css = String::new();
+                let mut xf = Vec::new();
+                if im.flip_horizontal {
+                    xf.push("scaleX(-1)".to_string());
+                }
+                if im.flip_vertical {
+                    xf.push("scaleY(-1)".to_string());
+                }
+                if im.rotation_deg % 360 != 0 {
+                    xf.push(format!("rotate({}deg)", im.rotation_deg % 360));
+                }
+                if !xf.is_empty() {
+                    fx_css.push_str(&format!("transform:{};", xf.join(" ")));
+                }
+                let sw = im.border_style.stroke_pt();
+                if sw > 0.1 {
+                    fx_css.push_str(&format!(
+                        "border:{:.1}pt solid #{};",
+                        sw,
+                        im.border_color.to_hex()
+                    ));
+                }
+                if im.corner_radius_pt > 0.5 {
+                    fx_css.push_str(&format!("border-radius:{:.0}pt;", im.corner_radius_pt));
+                }
+                if im.drop_shadow
+                    || matches!(
+                        im.border_style,
+                        anvilwrite_core::ImageBorderStyle::ShadowCard
+                            | anvilwrite_core::ImageBorderStyle::Polaroid
+                    )
+                {
+                    fx_css.push_str("box-shadow:0 4px 14px rgba(0,0,0,0.24);");
+                }
+                if (im.opacity - 1.0).abs() > 0.02 {
+                    fx_css.push_str(&format!("opacity:{:.2};", im.opacity.clamp(0.15, 1.0)));
+                }
                 if im.position_mode == anvilwrite_core::ImagePositionMode::FreeFloating {
                     html.push_str(&format!(
-                        "<div style=\"position:absolute;left:{:.1}pt;top:{:.1}pt;z-index:10;text-align:center;\"><img src=\"data:{};base64,{}\" style=\"width:{:.1}pt;height:{:.1}pt;display:block;\" alt=\"",
+                        "<div style=\"position:absolute;left:{:.1}pt;top:{:.1}pt;z-index:10;text-align:center;\"><img src=\"data:{};base64,{}\" style=\"width:{:.1}pt;height:{:.1}pt;display:block;{}\" alt=\"",
                         im.pos_x_pt,
                         im.pos_y_pt,
                         im.mime,
                         encode_base64(&im.bytes),
                         im.width_pt,
-                        im.height_pt
+                        im.height_pt,
+                        fx_css
                     ));
                     push_xml_escaped(&mut html, &im.filename);
                     html.push_str("\"/>");
@@ -441,11 +479,12 @@ pub fn write_printable_html_with_options(
                     };
                     html.push_str(&format!("<div style=\"text-align:{};margin:10pt 0;\">", al));
                     html.push_str(&format!(
-                        "<img src=\"data:{};base64,{}\" style=\"width:{:.1}pt;height:{:.1}pt;max-width:100%;\" alt=\"",
+                        "<img src=\"data:{};base64,{}\" style=\"width:{:.1}pt;height:{:.1}pt;max-width:100%;{}\" alt=\"",
                         im.mime,
                         encode_base64(&im.bytes),
                         im.width_pt,
-                        im.height_pt
+                        im.height_pt,
+                        fx_css
                     ));
                     push_xml_escaped(&mut html, &im.filename);
                     html.push_str("\"/>");

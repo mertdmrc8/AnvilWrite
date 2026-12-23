@@ -774,7 +774,7 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                     &def,
                     cur_p_style == ps,
                     customized,
-                    Vec2::new(72.0, 58.0),
+                    Vec2::new(72.0, 50.0),
                 );
                 if resp.clicked() {
                     apply_style = Some(ps);
@@ -806,7 +806,7 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                 if style_strip_ctrl_btn(
                     ui,
                     pal,
-                    "✎",
+                    "Aa*",
                     app.show_style_editor,
                     "Seçili Stili Değiştir (MS Word gibi yazı tipi, renk, boyut, aralık düzenle)",
                 )
@@ -2136,7 +2136,7 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             if crate::theme::fluent_primary_btn(
                                 ui,
                                 &pal,
-                                &format!("✎ '{}' Stilini Değiştir...", cur_p_style.label_tr()),
+                                &format!("'{}' Stilini Değiştir...", cur_p_style.label_tr()),
                             )
                             .clicked()
                             {
@@ -2863,7 +2863,7 @@ fn style_strip_ctrl_btn(
     active: bool,
     tooltip: &str,
 ) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(24.0, 27.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(26.0, 23.0), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }

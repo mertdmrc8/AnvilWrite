@@ -275,7 +275,19 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
             }
             Block::Image(im) => {
                 // Gerçek ISO-32000-1 PDF Image XObject (`/Subtype /Image /ColorSpace /DeviceRGB`)
-                if let Ok(decoded) = image::load_from_memory(&im.bytes) {
+                if let Ok(mut decoded) = image::load_from_memory(&im.bytes) {
+                    if im.flip_horizontal {
+                        decoded = decoded.fliph();
+                    }
+                    if im.flip_vertical {
+                        decoded = decoded.flipv();
+                    }
+                    decoded = match im.rotation_deg % 360 {
+                        90 => decoded.rotate90(),
+                        180 => decoded.rotate180(),
+                        270 => decoded.rotate270(),
+                        _ => decoded,
+                    };
                     let rgb = decoded.to_rgb8();
                     let (px_w, px_h) = rgb.dimensions();
                     let im_name = format!("Im{}", pdf_images.len() + 1);
@@ -285,15 +297,51 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
                         height: px_h,
                         rgb_bytes: rgb.into_raw(),
                     });
+                    let draw_decor = |stream: &mut String, x: f32, y_bot: f32, w: f32, h: f32| {
+                        if im.drop_shadow
+                            || matches!(
+                                im.border_style,
+                                anvilwrite_core::ImageBorderStyle::ShadowCard
+                                    | anvilwrite_core::ImageBorderStyle::Polaroid
+                            )
+                        {
+                            stream.push_str(&format!(
+                                "q 0.84 0.86 0.90 rg {:.2} {:.2} {:.2} {:.2} re f Q\n",
+                                x + 3.0,
+                                y_bot - 3.0,
+                                w,
+                                h
+                            ));
+                        }
+                    };
+                    let draw_border = |stream: &mut String, x: f32, y_bot: f32, w: f32, h: f32| {
+                        let sw = im.border_style.stroke_pt();
+                        if sw > 0.1 {
+                            let c = im.border_color;
+                            stream.push_str(&format!(
+                                "q {:.2} w {:.3} {:.3} {:.3} RG {:.2} {:.2} {:.2} {:.2} re S Q\n",
+                                sw,
+                                c.r as f32 / 255.0,
+                                c.g as f32 / 255.0,
+                                c.b as f32 / 255.0,
+                                x,
+                                y_bot,
+                                w,
+                                h
+                            ));
+                        }
+                    };
                     if im.position_mode == anvilwrite_core::ImagePositionMode::FreeFloating {
                         let draw_w = im.width_pt.clamp(36.0, page_w - 24.0);
                         let draw_h = im.height_pt.clamp(24.0, page_h - 24.0);
                         let x = im.pos_x_pt.clamp(0.0, (page_w - draw_w).max(0.0));
                         let img_bottom = (page_h - im.pos_y_pt - draw_h).clamp(12.0, (page_h - draw_h).max(12.0));
+                        draw_decor(&mut cur_stream, x, img_bottom, draw_w, draw_h);
                         cur_stream.push_str(&format!(
                             "q {:.2} 0 0 {:.2} {:.2} {:.2} cm /{} Do Q\n",
                             draw_w, draw_h, x, img_bottom, im_name
                         ));
+                        draw_border(&mut cur_stream, x, img_bottom, draw_w, draw_h);
                     } else {
                         let max_w = content_w;
                         let mut draw_w = im.width_pt.clamp(36.0, max_w);
@@ -313,10 +361,12 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
                             Alignment::Right => (page_w - mr - draw_w).max(ml),
                             Alignment::Left | Alignment::Justify => ml,
                         };
+                        draw_decor(&mut cur_stream, x, img_bottom, draw_w, draw_h);
                         cur_stream.push_str(&format!(
                             "q {:.2} 0 0 {:.2} {:.2} {:.2} cm /{} Do Q\n",
                             draw_w, draw_h, x, img_bottom, im_name
                         ));
+                        draw_border(&mut cur_stream, x, img_bottom, draw_w, draw_h);
                         y = img_bottom - 4.0;
                         if !im.caption.trim().is_empty() {
                             y -= 11.0;

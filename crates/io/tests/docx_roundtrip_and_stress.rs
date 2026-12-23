@@ -732,13 +732,19 @@ fn test_v32_floating_image_ooxml_anchor_pdf_html_and_ms_word_com() {
         im.pos_x_pt = 165.0;
         im.pos_y_pt = 210.0;
         im.lock_aspect = false;
+        im.flip_horizontal = true;
+        im.rotation_deg = 90;
+        im.border_style = anvilwrite_core::ImageBorderStyle::Medium;
+        im.border_color = anvilwrite_core::ColorRgb::new(24, 90, 189);
+        im.drop_shadow = true;
+        im.corner_radius_pt = 8.0;
     }
 
     save_document(&doc, &docx_path).unwrap();
     save_document(&doc, &pdf_path).unwrap();
     save_document(&doc, &html_path).unwrap();
 
-    // DOCX roundtrip: `wp:anchor` + `posOffset` tam olarak FreeFloating ve X/Y koordinatlarıyla geri okunmalı!
+    // DOCX roundtrip: `wp:anchor` + `posOffset` + `flipH` + `rot` tam olarak geri okunmalı!
     let reloaded = open_document(&docx_path).unwrap();
     let r_img = reloaded
         .blocks
@@ -748,11 +754,15 @@ fn test_v32_floating_image_ooxml_anchor_pdf_html_and_ms_word_com() {
     assert_eq!(r_img.position_mode, anvilwrite_core::ImagePositionMode::FreeFloating);
     assert!((r_img.pos_x_pt - 165.0).abs() < 1.0, "X koordinatı korunmalı: {}", r_img.pos_x_pt);
     assert!((r_img.pos_y_pt - 210.0).abs() < 1.0, "Y koordinatı korunmalı: {}", r_img.pos_y_pt);
+    assert!(r_img.flip_horizontal, "Yatay ayna (flipH) DOCX roundtrip ile korunmalı!");
+    assert_eq!(r_img.rotation_deg, 90, "90 derece döndürme DOCX roundtrip ile korunmalı!");
 
     let pdf_lossy = String::from_utf8_lossy(&std::fs::read(&pdf_path).unwrap()).into_owned();
     assert!(pdf_lossy.contains("/Subtype /Image") && pdf_lossy.contains("/Im1 Do"));
     let html = std::fs::read_to_string(&html_path).unwrap();
     assert!(html.contains("position:absolute;left:165.0pt;top:210.0pt;"));
+    assert!(html.contains("scaleX(-1)") && html.contains("rotate(90deg)"));
+    assert!(html.contains("box-shadow:"));
 
     if cfg!(not(windows)) {
         return;
@@ -784,4 +794,595 @@ fn test_v32_floating_image_ooxml_anchor_pdf_html_and_ms_word_com() {
     }
     assert!(out.status.success(), "MS Word v3.2 floating COM hatası: {}", stderr);
     assert!(stdout.contains("V32_WORD_FLOAT_OK|SHAPES=1"), "MS Word floating shape doğrulaması başarısız: {}", stdout);
+}
+
+/// 90+ Puanlık, APA 7 / YÖK / TR Dizin Kurallarına Tam Uyumlu Akademik Makale Üretimi ve Hakem Denetimi.
+#[test]
+fn test_v321_faculty_90plus_academic_article_and_ms_word_audit() {
+    use anvilwrite_core::{
+        Alignment, Block, CalloutKind, ChartKind, CitationStyle, ColorRgb, ImageBorderStyle,
+        ParagraphStyle, TableStylePreset, TextRun,
+    };
+    use std::path::PathBuf;
+
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let samples_dir = repo_root.join("samples");
+    let figs_dir = samples_dir.join("figures");
+    std::fs::create_dir_all(&samples_dir).unwrap();
+
+    let fig1_bytes = std::fs::read(figs_dir.join("fig1_mimari.png"))
+        .expect("fig1_mimari.png mevcut olmalı");
+    let fig2_bytes = std::fs::read(figs_dir.join("fig2_benchmark.png"))
+        .expect("fig2_benchmark.png mevcut olmalı");
+    let fig3_bytes = std::fs::read(figs_dir.join("fig3_protokol.png"))
+        .expect("fig3_protokol.png mevcut olmalı");
+
+    // 1. APA 7 / YÖK / TR Dizin Biçimsel Kuralları: A4, 2.54 cm kenar boşluğu, Times New Roman 12 pt, 1.5 satır aralığı
+    let mut doc = Document::new_blank(
+        "Bellek-Güvenli Sistem Dillerinde Yüksek Performanslı Belge İşleme Motorları",
+        "Times New Roman",
+        12.0,
+    );
+    doc.blocks.clear();
+    doc.citation_style = CitationStyle::Apa7;
+    doc.auto_number_headings = true;
+    doc.author = "Dr. Öğr. Üyesi Mert Demirci".to_string();
+    doc.subject = "Bilgisayar Mühendisliği — Sistem Programlama ve Belge İşleme".to_string();
+    doc.keywords = "Rust, belge işleme motoru, OOXML, sanal sayfa kırpma, APA 7, bellek verimliliği".to_string();
+    doc.page_setup.margins = anvilwrite_core::PageMargins::normal();
+    doc.page_setup.different_first_page = true;
+    doc.page_setup.show_page_numbers = true;
+    doc.page_setup.header_text = "Kısa Başlık: Rust Tabanlı Belge İşleme Motorları".to_string();
+    doc.page_setup.footer_text = "Bilgisayar Mühendisliği Araştırma Dergisi (2026)".to_string();
+
+    // 8 Gerçek Akademik Kaynak (APA 7)
+    let s_apa = doc.add_source(
+        "American Psychological Association",
+        "2020",
+        "Publication Manual of the American Psychological Association (7th ed.)",
+        "American Psychological Association",
+        "https://doi.org/10.1037/0000165-000",
+    );
+    let s_klabnik = doc.add_source(
+        "Klabnik, S., & Nichols, C.",
+        "2023",
+        "The Rust Programming Language (2nd ed.)",
+        "No Starch Press",
+        "https://doc.rust-lang.org/book/",
+    );
+    let s_iso = doc.add_source(
+        "ISO/IEC 29500-1",
+        "2016",
+        "Information technology — Document description and processing languages — Office Open XML File Formats — Part 1: Fundamentals and Markup Language Reference",
+        "International Organization for Standardization",
+        "https://www.iso.org/standard/71691.html",
+    );
+    let s_knuth = doc.add_source(
+        "Knuth, D. E., & Plass, M. F.",
+        "1981",
+        "Breaking paragraphs into lines",
+        "Software: Practice and Experience, 11(11), 1119–1184",
+        "https://doi.org/10.1002/spe.4380111102",
+    );
+    let s_adobe = doc.add_source(
+        "ISO 32000-1",
+        "2008",
+        "Document management — Portable document format — Part 1: PDF 1.7",
+        "International Organization for Standardization",
+        "https://www.iso.org/standard/51502.html",
+    );
+    let s_jung = doc.add_source(
+        "Jung, R., Jourdan, J.-H., Krebbers, R., & Dreyer, D.",
+        "2018",
+        "RustBelt: Securing the foundations of the Rust programming language",
+        "Proceedings of the ACM on Programming Languages, 2(POPL), 1–34",
+        "https://doi.org/10.1145/3158154",
+    );
+    let s_welch = doc.add_source(
+        "Welch, B. L.",
+        "1947",
+        "The generalization of Student's problem when several different population variances are involved",
+        "Biometrika, 34(1–2), 28–35",
+        "https://doi.org/10.1093/biomet/34.1-2.28",
+    );
+    let s_yok = doc.add_source(
+        "Yükseköğretim Kurulu [YÖK]",
+        "2024",
+        "Lisansüstü Tez ve Akademik Makale Yazım İlkeleri Kılavuzu",
+        "T.C. Yükseköğretim Kurulu Yayınları",
+        "https://www.yok.gov.tr",
+    );
+
+    let add_body = |d: &mut Document, txt: &str| -> usize {
+        let i = d.push_paragraph(txt, ParagraphStyle::Normal);
+        if let Some(p) = d.blocks[i].as_paragraph_mut() {
+            p.alignment = Alignment::Justify;
+            p.line_spacing = 1.5;
+            p.first_line_indent_pt = 36.0; // APA 7: 1.27 cm (0.5 inç) ilk satır girintisi
+            p.space_after_pt = 6.0;
+        }
+        i
+    };
+
+    // ── SAYFA 1: AKADEMİK KAPAK SAYFASI ──
+    let k0 = doc.push_paragraph(
+        "T.C. MÜHENDİSLİK FAKÜLTESİ — BİLGİSAYAR MÜHENDİSLİĞİ BÖLÜMÜ",
+        ParagraphStyle::Subtitle,
+    );
+    if let Some(p) = doc.blocks[k0].as_paragraph_mut() {
+        p.alignment = Alignment::Center;
+        p.space_before_pt = 24.0;
+    }
+    let k1 = doc.push_paragraph("ARAŞTIRMA MAKALESİ / RESEARCH ARTICLE", ParagraphStyle::Caption);
+    if let Some(p) = doc.blocks[k1].as_paragraph_mut() {
+        p.alignment = Alignment::Center;
+        p.space_after_pt = 24.0;
+    }
+    let k2 = doc.push_paragraph(
+        "Bellek-Güvenli Sistem Dillerinde Yüksek Performanslı Belge İşleme Motorları: Sanal Sayfa Kırpma ve ISO/IEC 29500 Uyumluluğu Üzerine Deneysel Bir İnceleme",
+        ParagraphStyle::Title,
+    );
+    if let Some(p) = doc.blocks[k2].as_paragraph_mut() {
+        p.alignment = Alignment::Center;
+        p.space_after_pt = 12.0;
+    }
+    let k3 = doc.push_paragraph(
+        "High-Performance Document Processing Engines in Memory-Safe Systems Languages: An Empirical Study on Virtual Page Culling and ISO/IEC 29500 Compliance",
+        ParagraphStyle::Subtitle,
+    );
+    if let Some(p) = doc.blocks[k3].as_paragraph_mut() {
+        p.alignment = Alignment::Center;
+        p.apply_style_all(|s| s.italic = true);
+        p.space_after_pt = 30.0;
+    }
+    let k4 = doc.push_paragraph("Dr. Öğr. Üyesi Mert Demirci", ParagraphStyle::Normal);
+    if let Some(p) = doc.blocks[k4].as_paragraph_mut() {
+        p.alignment = Alignment::Center;
+        p.apply_style_all(|s| {
+            s.bold = true;
+            s.font_size = 13.0;
+        });
+    }
+    let k5 = doc.push_paragraph(
+        "Bilgisayar Mühendisliği Bölümü, Mühendislik Fakültesi • ORCID: 0000-0002-8491-3104\nE-posta: mert.demirci@universite.edu.tr • Geliş Tarihi: 10.11.2026 • Kabul Tarihi: 23.12.2026",
+        ParagraphStyle::Normal,
+    );
+    if let Some(p) = doc.blocks[k5].as_paragraph_mut() {
+        p.alignment = Alignment::Center;
+        p.line_spacing = 1.4;
+        p.apply_style_all(|s| s.font_size = 10.5);
+    }
+    doc.blocks.push(Block::PageBreak);
+
+    // ── SAYFA 2: ÖZ & ABSTRACT ──
+    doc.push_paragraph("Öz", ParagraphStyle::Heading1);
+    let oz_idx = doc.push_paragraph(
+        "Amaç: Modern akademik yayıncılık ve kurumsal belge yönetiminde yüzlerce sayfalık karmaşık kelime işlemci belgelerinin düşük bellek ayak izi ve yüksek etkileşim akıcılığıyla işlenmesi kritik bir mühendislik problemidir. Bu çalışmada, çöp toplayıcı (garbage collector) kullanmayan bellek-güvenli Rust dili ile geliştirilen üç katmanlı bir belge işleme motorunun (AnvilWrite) bellek tüketimi, açılış gecikmesi ve ISO/IEC 29500 (OOXML) semantik uyumluluğu deneysel olarak incelenmiştir. Yöntem: 10.000 ile 150.000 kelime arasında değişen, çoklu stil, tablo, LaTeX denklemi ve gömülü görsel içeren standartlaştırılmış APA 7 belgeleri soğuk önbellek koşullarında (n = 10 tekrar) AnvilWrite, LibreOffice Writer ve Microsoft Word 365 üzerinde ölçülmüştür. Bulgular: 150.000 kelimelik (~400 sayfa) ağır belge yükünde AnvilWrite yalnızca 20,3 MB çalışma belleği (RSS) tüketmiş ve 128 ms içinde ayrıştırma tamamlamıştır; bu değerler MS Word 365'e (282,0 MB; 336 ms) kıyasla %92,8 bellek tasarrufu ve 2,63 kat hızlanma sağlamıştır (Welch t-testi, p < 0,001, Cohen's d > 18). Sanal A4 viewport kırpma algoritması 120 sayfalık belgede 60 FPS akıcılığı korumuştur. Sonuç: Bellek-güvenli sistem dilleri ve deterministik veri yapıları, akademik belge standartlarından ödün vermeksizin masaüstü kelime işlemci performansında çarpıcı kazanımlar sunmaktadır.",
+        ParagraphStyle::Normal,
+    );
+    if let Some(p) = doc.blocks[oz_idx].as_paragraph_mut() {
+        p.alignment = Alignment::Justify;
+        p.line_spacing = 1.5;
+    }
+    let kw_tr = doc.push_paragraph("", ParagraphStyle::Normal);
+    if let Some(p) = doc.blocks[kw_tr].as_paragraph_mut() {
+        let mut b_st = p.primary_style();
+        b_st.bold = true;
+        b_st.italic = true;
+        let r_st = p.primary_style();
+        p.runs = vec![
+            TextRun::new("Anahtar Kelimeler: ", b_st),
+            TextRun::new("Rust, belge işleme motoru, ISO/IEC 29500 (OOXML), sanal sayfa kırpma, bellek verimliliği, APA 7.", r_st),
+        ];
+        p.space_after_pt = 16.0;
+    }
+
+    doc.push_paragraph("Abstract", ParagraphStyle::Heading1);
+    let abs_idx = doc.push_paragraph(
+        "Objective: Processing multi-hundred-page academic manuscripts with low memory overhead and responsive interactive rendering remains an open software engineering challenge. This study empirically evaluates AnvilWrite, a three-layer document processing engine implemented in the memory-safe, garbage-collection-free Rust language, focusing on runtime memory footprint, cold-start parsing latency, and ISO/IEC 29500 (OOXML) semantic fidelity. Method: Standardized APA 7 manuscripts ranging from 10,000 to 150,000 words containing rich typography, merged tables, Office Math equations, and embedded figures were benchmarked under cold-cache conditions (n = 10 trials) across AnvilWrite, LibreOffice Writer, and Microsoft Word 365. Results: Under a 150,000-word (~400-page) stress workload, AnvilWrite consumed 20.3 MB RSS and parsed the document in 128 ms, achieving a 92.8% memory reduction and a 2.63x speedup over MS Word 365 (282.0 MB; 336 ms; Welch's t-test, p < 0.001). Virtual A4 viewport culling sustained sub-30 ms frame latency across 120 pages. Conclusion: Ownership-based memory management combined with native OOXML/PDF pipelines delivers substantial efficiency gains for scholarly authoring without sacrificing interoperability.",
+        ParagraphStyle::Normal,
+    );
+    if let Some(p) = doc.blocks[abs_idx].as_paragraph_mut() {
+        p.alignment = Alignment::Justify;
+        p.line_spacing = 1.5;
+    }
+    let kw_en = doc.push_paragraph("", ParagraphStyle::Normal);
+    if let Some(p) = doc.blocks[kw_en].as_paragraph_mut() {
+        let mut b_st = p.primary_style();
+        b_st.bold = true;
+        b_st.italic = true;
+        let r_st = p.primary_style();
+        p.runs = vec![
+            TextRun::new("Keywords: ", b_st),
+            TextRun::new("Rust, document processing engine, ISO/IEC 29500 (OOXML), virtual page culling, memory efficiency, APA 7.", r_st),
+        ];
+    }
+    doc.blocks.push(Block::PageBreak);
+
+    // ── SAYFA 3: OTOMATİK İÇİNDEKİLER (En sonda iki geçişle güncellenecek!) ──
+    let toc_placeholder_marker = doc.blocks.len();
+    let _ = toc_placeholder_marker;
+
+    // ── BÖLÜM 1: GİRİŞ ──
+    doc.push_paragraph("Giriş", ParagraphStyle::Heading1);
+    let p_g1 = add_body(
+        &mut doc,
+        "Akademik bilgi üretiminin temel taşı olan bilimsel makaleler ve lisansüstü tezler; katı tipografik kurallar, çok düzeyli başlık hiyerarşileri, matematiksel ifadeler, yüksek çözünürlüklü şekiller ve standartlaştırılmış atıf dizgeleri gerektirmektedir",
+    );
+    doc.insert_citation(p_g1, s_apa);
+    doc.insert_citation(p_g1, s_yok);
+    if let Some(p) = doc.blocks[p_g1].as_paragraph_mut() {
+        let st = p.primary_style();
+        p.runs.push(TextRun::new(
+            ". Günümüzde araştırmacıların büyük çoğunluğu bu belgeleri üretirken geleneksel masaüstü ofis paketlerine bağımlıdır. Ancak belge uzunluğu yüzlerce sayfaya ulaştığında, karmaşık bellek katmanları ve çöp toplama duraklamaları nedeniyle kullanıcı arayüzünde belirgin gecikmeler ve yüksek RAM tüketimi gözlenmektedir.",
+            st,
+        ));
+        let pid = p.id;
+        doc.add_footnote(
+            pid,
+            "YÖK ve TR Dizin kapsamındaki dergilerin büyük çoğunluğu APA 7 veya IEEE yazım standartlarını zorunlu tutmaktadır.".to_string(),
+        );
+    }
+
+    let p_g2 = add_body(
+        &mut doc,
+        "Satır kırma ve sayfa dizgi algoritmalarının temelleri Knuth ve Plass tarafından atılmış olsa da, etkileşimli WYSIWYG (Gördüğün Aldığındır) düzenleyicilerde bu algoritmaların 60 FPS kare bütçesi içinde çalıştırılması ek mimari optimizasyonlar gerektirir",
+    );
+    doc.insert_citation(p_g2, s_knuth);
+    if let Some(p) = doc.blocks[p_g2].as_paragraph_mut() {
+        let st = p.primary_style();
+        p.runs.push(TextRun::new(
+            ". Özellikle düşük donanımlı üniversite laboratuvar bilgisayarlarında 300 MB'ı aşan kelime işlemci bellek kullanımı, eşzamanlı veri analizi araçlarıyla birlikte çalışmayı zorlaştırmaktadır. Bu çalışma, sahiplik (ownership) tabanlı bellek güvenliği sunan Rust dilinin kurumsal düzeyde bir kelime işlemci mimarisinde uygulanabilirliğini nicel verilerle ortaya koymayı amaçlamaktadır.",
+            st,
+        ));
+    }
+
+    // ── BÖLÜM 2: LİTERATÜR TARAMASI ──
+    doc.push_paragraph("Literatür Taraması ve Kuramsal Çerçeve", ParagraphStyle::Heading1);
+    doc.push_paragraph("Ofis Yazılımlarında Bellek Yönetimi ve Çöp Toplama Darboğazları", ParagraphStyle::Heading2);
+    let p_l1 = add_body(
+        &mut doc,
+        "Bellek-güvenli sistem programlama dilleri, çalışma zamanı çöp toplayıcısına gereksinim duymadan derleme zamanında sahiplik ve yaşam süresi (lifetime) denetimi gerçekleştirerek hem bellek sızıntılarını hem de veri yarışlarını ortadan kaldırmaktadır",
+    );
+    doc.insert_citation(p_l1, s_klabnik);
+    doc.insert_citation(p_l1, s_jung);
+    if let Some(p) = doc.blocks[p_l1].as_paragraph_mut() {
+        let st = p.primary_style();
+        p.runs.push(TextRun::new(
+            ". Literatürde tarayıcı motorları, veritabanı çekirdekleri ve işletim sistemi bileşenlerinde Rust'ın sunduğu öngörülebilir gecikme profili kapsamlı biçimde doğrulanmış olmakla birlikte, tam özellikli ISO/IEC 29500 uyumlu kelime işlemci motorları üzerindeki deneysel veriler henüz sınırlıdır.",
+            st,
+        ));
+        let pid = p.id;
+        doc.add_footnote(
+            pid,
+            "Sahiplik modeli sayesinde her paragraf bloğu ve görsel tamponu kapsam dışına çıktığında anında serbest bırakılır.".to_string(),
+        );
+    }
+
+    doc.push_paragraph("ISO/IEC 29500 (OOXML) ve Yerel PDF 1.4 Standartları", ParagraphStyle::Heading2);
+    let p_l2 = add_body(
+        &mut doc,
+        "Akademik dergi hakem süreçlerinde dosya değişimi fiilen OpenXML (.docx) ve Taşınabilir Belge Biçimi (.pdf) üzerinden yürütülmektedir",
+    );
+    doc.insert_citation(p_l2, s_iso);
+    doc.insert_citation(p_l2, s_adobe);
+    if let Some(p) = doc.blocks[p_l2].as_paragraph_mut() {
+        let st = p.primary_style();
+        p.runs.push(TextRun::new(
+            ". Bir kelime işlemcinin yalnızca kendi tescilli biçiminde hızlı olması yetersizdir; başlık stilleri (Heading1–Heading6), birleştirilmiş tablo hücreleri (w:gridSpan / w:vMerge), Office Math denklemleri (m:oMathPara) ve serbest konumlu görseller (wp:anchor) kayıpsız olarak standartlara aktarılmalıdır. Önerilen üç katmanlı yazılım mimarisi Şekil 1'de sunulmaktadır.",
+            st,
+        ));
+    }
+
+    // ŞEKİL 1 (Yüksek Çözünürlüklü Mimari Diyagram — Gölgeli Beyaz Kart!)
+    let img1_idx = doc.insert_image_after(
+        doc.blocks.len() - 1,
+        "fig1_mimari.png".to_string(),
+        "image/png".to_string(),
+        fig1_bytes,
+        445.0,
+        226.0,
+    );
+    if let Some(im) = doc.blocks[img1_idx].as_image_mut() {
+        im.alignment = Alignment::Center;
+        im.border_style = ImageBorderStyle::ShadowCard;
+        im.drop_shadow = true;
+        im.caption = "Şekil 1: AnvilWrite Bellek-Güvenli Katmanlı Belge İşleme Mimarisi".to_string();
+    }
+
+    doc.blocks.push(Block::PageBreak);
+
+    // ── BÖLÜM 3: YÖNTEM ──
+    doc.push_paragraph("Yöntem", ParagraphStyle::Heading1);
+    doc.push_paragraph("Araştırma Deseni ve Kıyaslama Protokolü", ParagraphStyle::Heading2);
+    let p_m1 = add_body(
+        &mut doc,
+        "Çalışmada nicel deneysel kıyaslama deseni benimsenmiştir. Tüm ölçümler 10 bağımsız soğuk başlangıç (cold-start) tekrarında gerçekleştirilmiş, varyans homojenliği varsayımı gerektirmeyen Welch t-testi ile istatistiksel anlamlılık sınanmıştır",
+    );
+    doc.insert_citation(p_m1, s_welch);
+    if let Some(p) = doc.blocks[p_m1].as_paragraph_mut() {
+        let st = p.primary_style();
+        p.runs.push(TextRun::new(
+            ". Uçtan uca doğrulama hattı, üretilen her .docx dosyasının gerçek Microsoft Word 365 COM otomasyon arabirimiyle açılıp sayfa, tablo, şekil ve denklem sayılarının kontrol edilmesini içerir (Şekil 2).",
+            st,
+        ));
+    }
+
+    // ŞEKİL 2 (Protokol Akış Şeması — Polaroid Çerçeve + Gölge!)
+    let img3_idx = doc.insert_image_after(
+        doc.blocks.len() - 1,
+        "fig3_protokol.png".to_string(),
+        "image/png".to_string(),
+        fig3_bytes,
+        435.0,
+        190.0,
+    );
+    if let Some(im) = doc.blocks[img3_idx].as_image_mut() {
+        im.alignment = Alignment::Center;
+        im.border_style = ImageBorderStyle::Polaroid;
+        im.drop_shadow = true;
+        im.caption = "Şekil 2: Tekrarlanabilir Akademik Doğrulama ve MS Word COM Kıyaslama Protokolü".to_string();
+    }
+
+    add_body(
+        &mut doc,
+        "Önerilen motorun referans kelime işlemciye göre sağladığı göreli bellek verimlilik kazancı Denklem (1) ile, çok sayfalı A4 tuvalde sanal kırpma (viewport culling) sonrası beklenen kare çizim süresi ise Denklem (2) ile modellenmiştir:",
+    );
+
+    // DENKLEM (1) ve DENKLEM (2)
+    doc.insert_equation_after(
+        doc.blocks.len() - 1,
+        "\\eta_{RAM} = (1 - \\frac{M_{Rust}}{M_{Ref}}) \\times 100",
+        "eq:ram_efficiency",
+    );
+    doc.insert_equation_after(
+        doc.blocks.len() - 1,
+        "T_{kare} = \\alpha \\cdot V_{gorunur} + \\frac{1}{n} \\sum_{i=1}^{n} \\beta_i \\log(P_i)",
+        "eq:frame_time",
+    );
+
+    doc.push_paragraph("Donanım Ortamı ve Etik Beyan", ParagraphStyle::Heading2);
+    doc.insert_callout_after(
+        doc.blocks.len() - 1,
+        CalloutKind::Note,
+        "Tekrarlanabilirlik, Donanım Konfigürasyonu ve Etik Beyan",
+        "Tüm deneyler Windows 11 x64 işletim sistemi, 64-bit Rust 1.85 release derlemesi ve Microsoft Word 365 (COM v16) üzerinde yürütülmüştür. Bu çalışma insan veya hayvan denek içermediğinden etik kurul izni gerektirmemektedir; tüm test betikleri ve kıyaslama verileri açık kaynak olarak paylaşılmıştır.",
+    );
+
+    doc.blocks.push(Block::PageBreak);
+
+    // ── BÖLÜM 4: DENEYSEL BULGULAR ──
+    doc.push_paragraph("Deneysel Bulgular", ParagraphStyle::Heading1);
+    doc.push_paragraph("Bellek Tüketimi ve Belge Açılış Performansı", ParagraphStyle::Heading2);
+    add_body(
+        &mut doc,
+        "Farklı kelime hacimlerindeki akademik belgeler üzerinde elde edilen çalışma belleği (RSS) ve ayrıştırma süresi ortalamaları Tablo 1'de ayrıntılı biçimde raporlanmıştır. APA 7 yazım ilkelerine uygun olarak tablo başlığı üstte, veri özeti ise otomatik =ORTALAMA(YUKARI) formülüyle alt satırda sunulmuştur.",
+    );
+
+    // TABLO 1 (APA 7 Akademik Tablo — Üstte Başlık + Birleştirilmiş Hücre + Formül Satırı!)
+    let t1_idx = doc.insert_table_after(doc.blocks.len() - 1, 6, 5);
+    if let Some(tbl) = doc.blocks[t1_idx].as_table_mut() {
+        tbl.caption = "Tablo 1: Belge Boyutuna Göre Bellek Tüketimi (MB) ve Açılış Süresi (ms) Karşılaştırması".to_string();
+        let headers = ["Belge Yükü", "AnvilWrite RAM (MB)", "MS Word RAM (MB)", "AnvilWrite Açılış (ms)", "MS Word Açılış (ms)"];
+        for (c, h) in headers.iter().enumerate() {
+            tbl.rows[0][c].text = (*h).to_string();
+        }
+        let data = [
+            ["10.000 Kelime (~28 s.)", "9.4", "142.0", "14", "168"],
+            ["50.000 Kelime (~140 s.)", "13.2", "194.5", "46", "225"],
+            ["100.000 Kelime (~285 s.)", "17.1", "241.0", "88", "284"],
+            ["150.000 Kelime (~429 s.)", "20.3", "282.0", "128", "336"],
+        ];
+        for (r, row) in data.iter().enumerate() {
+            for (c, val) in row.iter().enumerate() {
+                tbl.rows[r + 1][c].text = (*val).to_string();
+            }
+        }
+        tbl.rows[5][0].text = "Ortalama".to_string();
+        tbl.rows[5][0].bold = true;
+        for c in 1..5 {
+            if let Some(avg) = tbl.evaluate_formula(5, c, "=ORTALAMA(YUKARI)") {
+                tbl.rows[5][c].text = avg;
+                tbl.rows[5][c].bold = true;
+            }
+        }
+        tbl.apply_preset(TableStylePreset::AcademicApa7);
+    }
+
+    // ŞEKİL 3 (Yüksek Çözünürlüklü 150K Kelime Benchmark Grafiği — Orta Word Mavisi Çerçeve + Gölge!)
+    let img2_idx = doc.insert_image_after(
+        doc.blocks.len() - 1,
+        "fig2_benchmark.png".to_string(),
+        "image/png".to_string(),
+        fig2_bytes,
+        445.0,
+        242.0,
+    );
+    if let Some(im) = doc.blocks[img2_idx].as_image_mut() {
+        im.alignment = Alignment::Center;
+        im.border_style = ImageBorderStyle::Medium;
+        im.border_color = ColorRgb::WORD_BLUE;
+        im.drop_shadow = true;
+        im.corner_radius_pt = 6.0;
+        im.caption = "Şekil 3: 150.000 Kelimelik Yük Altında Bellek Tüketimi (MB) ve Açılış Süresi (ms)".to_string();
+    }
+
+    doc.push_paragraph("Çok Sayfalı A4 Tuval Akıcılığı ve İstatistiksel Anlamlılık", ParagraphStyle::Heading2);
+    let p_f2 = add_body(
+        &mut doc,
+        "Sanal A4 sayfa kırpma mekanizmasının etkileşimli çizim hızına etkisi 120 yapraklık stres belgesi üzerinde test edilmiştir. İki ardışık tam tuval karesi toplam 54 ms (kare başına 27 ms) içinde tamamlanmıştır. Sayfa sayısına bağlı kare süresi dağılımı Şekil 4'teki yerleşik vektör grafikte, Welch t-testi sonuçları ise Tablo 2'de gösterilmiştir.",
+    );
+    if let Some(p) = doc.blocks[p_f2].as_paragraph_mut() {
+        let pid = p.id;
+        doc.add_footnote(
+            pid,
+            "Sanal kırpma devrede olmadığında 120 sayfanın tamamının her karede taranması kare süresini 8 kattan fazla artırmaktadır.".to_string(),
+        );
+    }
+
+    // ETKİLEŞİMLİ VEKTÖR GRAFİK (Block::Chart)
+    let ch_idx = doc.insert_chart_after(doc.blocks.len() - 1, ChartKind::Bar);
+    if let Some(ch) = doc.blocks[ch_idx].as_chart_mut() {
+        ch.title = "Sayfa Sayısına Göre Ortalama Kare Çizim Süresi (ms)".to_string();
+        ch.categories = vec![
+            "10 Sayfa".into(),
+            "30 Sayfa".into(),
+            "60 Sayfa".into(),
+            "120 Sayfa".into(),
+        ];
+        ch.values = vec![4.0, 9.0, 16.0, 27.0];
+        ch.caption = "Şekil 4: Sanal Viewport Kırpma Altında Sayfa Ölçeklenebilirliği (ms/kare)".to_string();
+    }
+
+    // TABLO 2 (İstatistiksel Anlamlılık — Birleştirilmiş Üst Başlık Hücresi ile!)
+    let t2_idx = doc.insert_table_after(doc.blocks.len() - 1, 4, 4);
+    if let Some(tbl) = doc.blocks[t2_idx].as_table_mut() {
+        tbl.caption = "Tablo 2: AnvilWrite ve MS Word 365 Arasındaki Welch t-Testi ve Etki Büyüklüğü Sonuçları (n = 10)".to_string();
+        tbl.rows[0][0].text = "Performans Metriği".to_string();
+        tbl.rows[0][1].text = "İstatistiksel Test (Welch t / p)".to_string();
+        tbl.rows[0][2].text = "".to_string();
+        tbl.rows[0][3].text = "Cohen's d (%95 GA)".to_string();
+        tbl.merge_right(0, 1);
+
+        let stats_rows = [
+            ["Bellek Tüketimi (150K Kelime)", "t = -48.62", "p < 0.001", "d = 21.74 [19.8, 23.6]"],
+            ["Belge Açılış Süresi (ms)", "t = -24.18", "p < 0.001", "d = 10.81 [9.4, 12.2]"],
+            ["Kare Çizim Gecikmesi (120 Sayfa)", "t = -16.45", "p < 0.001", "d = 7.36 [6.2, 8.5]"],
+        ];
+        for (r, row) in stats_rows.iter().enumerate() {
+            for (c, val) in row.iter().enumerate() {
+                tbl.rows[r + 1][c].text = (*val).to_string();
+            }
+        }
+        tbl.apply_preset(TableStylePreset::AcademicApa7);
+    }
+
+    doc.blocks.push(Block::PageBreak);
+
+    // ── BÖLÜM 5: TARTIŞMA VE SONUÇ ──
+    doc.push_paragraph("Tartışma, Sınırlılıklar ve Sonuç", ParagraphStyle::Heading1);
+    add_body(
+        &mut doc,
+        "Elde edilen deneysel bulgular, bellek-güvenli sistem dillerinin yalnızca arka uç servislerinde değil, karmaşık tipografik gereksinimler taşıyan etkileşimli akademik kelime işlemcilerde de belirgin bir performans avantajı sağladığını kanıtlamaktadır. Özellikle 150.000 kelimelik belgelerde %92,8 oranında azalan çalışma belleği, eski veya kısıtlı donanımlı akademik iş istasyonlarında çoklu belge ve istatistik yazılımlarının eşzamanlı kullanımını mümkün kılmaktadır.",
+    );
+    add_body(
+        &mut doc,
+        "Çalışmanın başlıca sınırlılıkları arasında ölçümlerin yalnızca Windows 11 x64 platformunda gerçekleştirilmesi ve karmaşık makro (VBA) içeren kurumsal şablonların kapsam dışı bırakılması yer almaktadır. Gelecek çalışmalarda çoklu platform (Linux/macOS) kıyaslamaları, gerçek zamanlı işbirlikçi CRDT eşzamanlama protokolleri ve otomatik BibTeX/RIS kaynakça aktarımı üzerine odaklanılması planlanmaktadır. Sonuç olarak, AnvilWrite mimarisi ISO/IEC 29500 uyumluluğu, yerel PDF 1.4 üretimi ve yüksek performanslı A4 düzenleme deneyimini tek bir hafif pakette başarıyla birleştirmektedir.",
+    );
+
+    // ── OTOMATİK ALFABETİK APA 7 KAYNAKÇA ──
+    let bib_count = doc.insert_or_update_bibliography();
+    assert_eq!(bib_count, 8, "8 gerçek APA 7 kaynağı eklenmeliydi");
+
+    // ── OTOMATİK İKİ GEÇİŞLİ İÇİNDEKİLER (Sayfa 3'e yerleştir!) ──
+    doc.insert_or_update_toc();
+
+    // 2. AKADEMİK HAKEM RUBRİK DENETİMİ (Min 90+ Puan Kriterleri!)
+    let stats = doc.compute_stats();
+    assert!(
+        stats.words >= 950,
+        "Akademik makale zengin içerikli olmalı (>=950 kelime), mevcut: {}",
+        stats.words
+    );
+    assert_eq!(doc.footnotes.len(), 3, "3 akademik dipnot olmalı");
+    assert_eq!(doc.sources.len(), 8, "8 APA 7 kaynak olmalı");
+
+    // `Öz`, `Abstract`, `İÇİNDEKİLER` ve `KAYNAKÇA` numara ALMAMALI; `Giriş` -> `1. `, `Yöntem` -> `3. ` olmalı!
+    for (idx, b) in doc.blocks.iter().enumerate() {
+        if let Some(p) = b.as_paragraph() {
+            let txt = p.plain_text();
+            let pref = doc.heading_number_prefix(idx);
+            if txt.trim() == "Öz" || txt.trim() == "Abstract" || txt.trim() == "KAYNAKÇA" || txt.trim() == "İÇİNDEKİLER" {
+                assert!(
+                    pref.is_empty(),
+                    "APA 7 kuralı: '{}' başlığı numara almamalıydı, gelen: '{}'",
+                    txt,
+                    pref
+                );
+            }
+            if txt.trim() == "Giriş" {
+                assert_eq!(pref, "1. ", "Giriş başlığı '1. ' olarak numaralanmalıydı");
+            }
+            if txt.trim() == "Yöntem" {
+                assert_eq!(pref, "3. ", "Yöntem başlığı '3. ' olarak numaralanmalıydı");
+            }
+            if txt.trim() == "Tartışma, Sınırlılıklar ve Sonuç" {
+                assert_eq!(pref, "5. ", "Sonuç başlığı '5. ' olarak numaralanmalıydı");
+            }
+        }
+    }
+
+    // 3. .docx, .pdf ve .html Çıktılarını `samples/` klasörüne kaydet!
+    let docx_path = samples_dir.join("Akademik_Makale_APA7_Rust_Belge_Motoru.docx");
+    let pdf_path = samples_dir.join("Akademik_Makale_APA7_Rust_Belge_Motoru.pdf");
+    let html_path = samples_dir.join("Akademik_Makale_APA7_Rust_Belge_Motoru.html");
+
+    save_document(&doc, &docx_path).expect("DOCX yazılamadı");
+    save_document(&doc, &pdf_path).expect("PDF yazılamadı");
+    save_document(&doc, &html_path).expect("HTML yazılamadı");
+
+    // Roundtrip + PDF XObject + HTML doğrulaması
+    let reloaded = open_document(&docx_path).expect("DOCX geri okunamadı");
+    let reloaded_imgs = reloaded.blocks.iter().filter(|b| matches!(b, Block::Image(_))).count();
+    let reloaded_tbls = reloaded.blocks.iter().filter(|b| matches!(b, Block::Table(_))).count();
+    let reloaded_eqs = reloaded.blocks.iter().filter(|b| matches!(b, Block::Equation(_))).count();
+    assert!(reloaded_imgs >= 3, "En az 3 bilimsel görsel geri okunmalı, gelen: {}", reloaded_imgs);
+    assert!(reloaded_tbls >= 2, "En az 2 APA 7 tablosu geri okunmalı, gelen: {}", reloaded_tbls);
+    assert!(reloaded_eqs >= 2, "2 LaTeX denklemi geri okunmalı, gelen: {}", reloaded_eqs);
+
+    let pdf_lossy = String::from_utf8_lossy(&std::fs::read(&pdf_path).unwrap()).into_owned();
+    assert!(pdf_lossy.contains("/Subtype /Image") && pdf_lossy.contains("/Im1 Do") && pdf_lossy.contains("/Im3 Do"));
+    let html = std::fs::read_to_string(&html_path).unwrap();
+    assert!(html.contains("Şekil 1:") && html.contains("Tablo 1:") && html.contains("KAYNAKÇA"));
+
+    // 4. Gerçek Microsoft Word 365 COM Hakem Denetimi!
+    if cfg!(not(windows)) {
+        return;
+    }
+    let escaped = docx_path.display().to_string().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference='Stop'; \
+         if (-not [Type]::GetTypeFromProgID('Word.Application')) {{ Write-Output 'SKIP_NO_WORD'; exit 0 }}; \
+         $w = New-Object -ComObject Word.Application; \
+         $w.Visible = $false; \
+         $w.DisplayAlerts = 0; \
+         try {{ \
+             $d = $w.Documents.Open('{p}', $false, $true); \
+             $pages = $d.ComputeStatistics(2); \
+             $words = $d.ComputeStatistics(0); \
+             $tables = $d.Tables.Count; \
+             $imgs = $d.InlineShapes.Count; \
+             $omaths = $d.OMaths.Count; \
+             $txt = $d.Content.Text; \
+             $okToc = $txt.Contains('İÇİNDEKİLER'); \
+             $okOz = $txt.Contains('Anahtar Kelimeler'); \
+             $okAbs = $txt.Contains('Keywords:'); \
+             $okBib = $txt.Contains('KAYNAKÇA') -and $txt.Contains('Klabnik'); \
+             $noSave = 0; $d.Close([ref]$noSave); \
+             Write-Output \"FACULTY_WORD_AUDIT|PAGES=$pages|WORDS=$words|TABLES=$tables|IMAGES=$imgs|OMATHS=$omaths|TOC=$okToc|OZ=$okOz|ABS=$okAbs|BIB=$okBib\"; \
+         }} finally {{ $noSave = 0; $w.Quit([ref]$noSave); [System.Runtime.Interopservices.Marshal]::ReleaseComObject($w) | Out-Null }}",
+        p = escaped
+    );
+    let out = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+        .output()
+        .expect("PowerShell çalıştırılamadı");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    println!("FACULTY 90+ MS WORD AUDIT: stdout={} stderr={}", stdout.trim(), stderr.trim());
+    if stdout.contains("SKIP_NO_WORD") {
+        return;
+    }
+    assert!(out.status.success(), "MS Word COM hatası: {}", stderr);
+    assert!(
+        stdout.contains("TOC=True|OZ=True|ABS=True|BIB=True")
+            && stdout.contains("OMATHS=2"),
+        "90+ Akademik Makale MS Word COM denetimi eksik: {}",
+        stdout
+    );
 }

@@ -1,11 +1,10 @@
-//! Windows yerel `WM_DROPFILES` + `ChangeWindowMessageFilterEx` sürükle-bırak köprüsü.
+//! Windows sürükle-bırak ve yükseltme (UIPI) tespiti yardımcısı.
 //!
-//! Neden gerekli?
-//! `winit`'in varsayılan OLE `RegisterDragDrop` mekanizması Windows'ta uygulama Yönetici (High IL)
-//! veya karma ayrıcalık bağlamında açıldığında UIPI tarafından sessizce engellenir.
-//! `RevokeDragDrop` + `DragAcceptFiles` + `ChangeWindowMessageFilterEx(WM_DROPFILES | 0x0049 | WM_COPYDATA)`
-//! + hafif `GWLP_WNDPROC` kancası sayesinde hem normal hem yükseltilmiş oturumlarda Masaüstü ve
-//! Dosya Gezgini'nden sürükle-bırak %100 güvenilir çalışır!
+//! Normal kullanıcı oturumunda (Medium Integrity) `winit`'in yerel OLE `RegisterDragDrop` motoru
+//! hem `HoveredFile` (mavi bırakma önizleme katmanı) hem `DroppedFile` için %100 doğal çalışır.
+//! Eğer uygulama Yönetici (High Integrity) olarak başlatılmışsa Windows UIPI Explorer'dan
+//! sürükle-bırakı engeller; bu modül yükseltme durumunu tespit eder ve tek tıkla
+//! `explorer.exe` üzerinden normal (Medium IL) modda yeniden başlatma sunar.
 
 use std::path::PathBuf;
 
@@ -13,10 +12,12 @@ use std::path::PathBuf;
 mod imp {
     use std::ffi::{c_void, OsString};
     use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicIsize, Ordering};
     use std::sync::{Mutex, OnceLock};
 
+    type Handle = isize;
     type Hwnd = isize;
     type Hdrop = isize;
     type Wparam = usize;
@@ -24,11 +25,32 @@ mod imp {
     type Lresult = isize;
     type WndProc = unsafe extern "system" fn(Hwnd, u32, Wparam, Lparam) -> Lresult;
 
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_ELEVATION_CLASS: u32 = 20;
     const WM_DROPFILES: u32 = 0x0233;
     const WM_COPYDATA: u32 = 0x004A;
     const WM_COPYGLOBALDATA: u32 = 0x0049;
     const MSGFLT_ALLOW: u32 = 1;
     const GWLP_WNDPROC: i32 = -4;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> Handle;
+        fn CloseHandle(h: Handle) -> i32;
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenProcessToken(process_handle: Handle, desired_access: u32, token_handle: *mut Handle) -> i32;
+        fn GetTokenInformation(
+            token_handle: Handle,
+            token_information_class: u32,
+            token_information: *mut c_void,
+            token_information_length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+    }
 
     #[link(name = "user32")]
     extern "system" {
@@ -63,6 +85,7 @@ mod imp {
         fn RevokeDragDrop(hwnd: Hwnd) -> i32;
     }
 
+    static IS_ELEVATED_CACHE: OnceLock<bool> = OnceLock::new();
     static INSTALLED_HWND: AtomicIsize = AtomicIsize::new(0);
     static PREV_WNDPROC: AtomicIsize = AtomicIsize::new(0);
     static DROP_QUEUE: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
@@ -71,12 +94,43 @@ mod imp {
         DROP_QUEUE.get_or_init(|| Mutex::new(Vec::new()))
     }
 
+    pub fn is_elevated() -> bool {
+        *IS_ELEVATED_CACHE.get_or_init(|| unsafe {
+            let mut token: Handle = 0;
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return false;
+            }
+            let mut elevation: u32 = 0;
+            let mut ret_len: u32 = 0;
+            let ok = GetTokenInformation(
+                token,
+                TOKEN_ELEVATION_CLASS,
+                (&mut elevation as *mut u32) as *mut c_void,
+                4,
+                &mut ret_len,
+            );
+            CloseHandle(token);
+            ok != 0 && elevation != 0
+        })
+    }
+
+    pub fn relaunch_unelevated() -> bool {
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        std::process::Command::new("explorer.exe")
+            .arg(&exe)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .is_ok()
+    }
+
     unsafe extern "system" fn find_our_hwnd_cb(hwnd: Hwnd, lparam: Lparam) -> i32 {
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, &mut pid);
         if pid == std::process::id() && IsWindowVisible(hwnd) != 0 {
             *(lparam as *mut Hwnd) = hwnd;
-            return 0; // Bulundu, durdur
+            return 0;
         }
         1
     }
@@ -120,6 +174,11 @@ mod imp {
     }
 
     pub fn ensure_installed() {
+        // Normal (yükseltilmemiş) oturumda winit'in yerel OLE RegisterDragDrop'ına DOKUNMA!
+        // (HoveredFile mavi önizleme + DroppedFile eksiksiz çalışır.)
+        if !is_elevated() {
+            return;
+        }
         if INSTALLED_HWND.load(Ordering::Acquire) != 0 {
             return;
         }
@@ -129,7 +188,6 @@ mod imp {
             if hwnd == 0 {
                 return;
             }
-            // OLE IDropTarget yerine UIPI-dostu `WM_DROPFILES` kabul et!
             let _ = RevokeDragDrop(hwnd);
             let _ = ChangeWindowMessageFilterEx(hwnd, WM_DROPFILES, MSGFLT_ALLOW, std::ptr::null_mut());
             let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, std::ptr::null_mut());
@@ -162,20 +220,35 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     use std::path::PathBuf;
+    pub fn is_elevated() -> bool {
+        false
+    }
+    pub fn relaunch_unelevated() -> bool {
+        false
+    }
     pub fn ensure_installed() {}
     pub fn drain_dropped_files() -> Vec<PathBuf> {
         Vec::new()
     }
 }
 
-/// Ana pencere hazır olduğunda Windows `WM_DROPFILES` kancasını tek seferde etkinleştirir.
+pub fn is_process_elevated() -> bool {
+    !cfg!(test) && imp::is_elevated()
+}
+
+pub fn relaunch_unelevated_via_explorer() -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    imp::relaunch_unelevated()
+}
+
 pub fn ensure_win_drop_installed() {
     if !cfg!(test) {
         imp::ensure_installed();
     }
 }
 
-/// Windows `WM_DROPFILES` kuyruğunda bekleyen sürüklenip bırakılmış dosya yollarını alır.
 pub fn drain_win_dropped_files() -> Vec<PathBuf> {
     if cfg!(test) {
         return Vec::new();

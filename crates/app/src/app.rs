@@ -266,10 +266,10 @@ pub struct AnvilWriteApp {
     pub hyperlink_url: String,
     pub hyperlink_label: String,
 
-    // Çoklu sekme ve gömülü görsel GPU doku önbelleği
+    // Çoklu sekme ve gömülü görsel GPU doku önbelleği: (img_id, flip_h, flip_v, rot_deg)
     pub tabs: Vec<DocumentTab>,
     pub active_doc_tab: usize,
-    pub image_textures: HashMap<u64, egui::TextureHandle>,
+    pub image_textures: HashMap<(u64, bool, bool, u16), egui::TextureHandle>,
 
     pub show_settings: bool,
     pub settings_cat: SettingsCategory,

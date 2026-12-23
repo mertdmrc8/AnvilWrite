@@ -927,4 +927,112 @@ fn test_v32_free_floating_image_8_handle_resize_and_move_ui() {
     app.undo();
     let undone_im = app.doc.blocks[img_idx].as_image().unwrap();
     assert_eq!(undone_im.position_mode, anvilwrite_core::ImagePositionMode::Inline);
+
+    // 4. v3.2.1 Koyu Tema + Beyaz A4 Kağıt üzerinde görsel araç çubuğu + efektler + sağ tık menüsü sıfır çakışma!
+    app.settings.theme = ThemeMode::Dark;
+    app.settings.dark_page_in_dark_mode = false;
+    app.applied_theme = ThemeMode::Light;
+    if let Some(im) = app.doc.blocks[img_idx].as_image_mut() {
+        im.border_style = anvilwrite_core::ImageBorderStyle::Polaroid;
+        im.drop_shadow = true;
+        im.flip_horizontal = true;
+        im.rotation_deg = 90;
+        im.opacity = 0.85;
+    }
+    app.context_menu_block = img_idx;
+    app.context_menu_pos = Some(Pos2::new(520.0, 340.0));
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    let mini_r = app
+        .telemetry
+        .mini_toolbar_rect
+        .expect("Görsel sağ tık mini araç çubuğu çizilmeliydi");
+    let menu_r = app
+        .telemetry
+        .context_menu_rect
+        .expect("Görsel sağ tık MS Word biçimlendirme menüsü çizilmeliydi");
+    assert!(
+        mini_r.max.y <= menu_r.min.y + 0.5,
+        "Görsel mini çubuk ve sağ tık menüsü üst üste binmemeli! mini={:?}, menu={:?}",
+        mini_r,
+        menu_r
+    );
+    // Ayna/döndürme GPU doku önbelleği dönüşüm anahtarıyla güncellenmeli!
+    let im_id = app.doc.blocks[img_idx].as_image().unwrap().id;
+    assert!(
+        app.image_textures.contains_key(&(im_id, true, false, 90)),
+        "Yatay ayna + 90 derece döndürülmüş GPU doku önbelleğe alınmalıydı!"
+    );
+}
+
+/// 25. Üniversite Öğretim Görevlisi Gözüyle 90+ Puanlık Akademik Makale Tam UI/UX Denetimi.
+#[test]
+fn test_v321_faculty_academic_article_full_ui_audit() {
+    let ctx = egui::Context::default();
+    let sample_docx = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("samples")
+        .join("Akademik_Makale_APA7_Rust_Belge_Motoru.docx");
+
+    let mut app = if sample_docx.exists() {
+        AnvilWriteApp::new(&ctx, Some(sample_docx))
+    } else {
+        let mut a = AnvilWriteApp::new(&ctx, None);
+        a.open_template_tab(anvilwrite_core::DocumentTemplate::AcademicArticle);
+        a
+    };
+
+    // 1. Koyu Tema + Beyaz A4 Kağıt üzerinde tüm 8 sekme, Gezinti Bölmesi, Yazım Denetimi ve Bul/Değiştir sıfır çakışmayla çizilmeli!
+    app.settings.theme = ThemeMode::Dark;
+    app.settings.dark_page_in_dark_mode = false;
+    app.settings.show_navigation_pane = true;
+    app.settings.show_ruler = true;
+    app.applied_theme = ThemeMode::Light;
+
+    for &tab in RibbonTab::ALL {
+        app.active_tab = tab;
+        run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+        assert!(
+            app.telemetry.top_bar_left_end_x <= app.telemetry.top_bar_right_start_x + 1.0,
+            "{:?} sekmesinde üst bar çakışması!",
+            tab
+        );
+    }
+
+    // 2. İlk bilimsel görseli aktif et + Sağ Tık Menüsünü aç -> sıfır çakışma + yüksek kontrast!
+    if let Some(img_idx) = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, anvilwrite_core::Block::Image(_)))
+    {
+        app.active_block = img_idx;
+        app.context_menu_block = img_idx;
+        app.context_menu_pos = Some(Pos2::new(560.0, 320.0));
+        run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+        run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+        let mini = app.telemetry.mini_toolbar_rect.expect("Görsel mini bar çizilmeli");
+        let menu = app.telemetry.context_menu_rect.expect("Görsel bağlam menüsü çizilmeli");
+        assert!(mini.max.y <= menu.min.y + 0.5);
+        app.context_menu_pos = None;
+    }
+
+    // 3. Yazım Denetimi + Sözcük Sayımı + Açık Tema geçişi hatasız çalışmalı!
+    app.run_spellcheck_and_open();
+    app.show_word_count = true;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    app.show_spellcheck_modal = false;
+    app.show_word_count = false;
+
+    app.settings.theme = ThemeMode::Light;
+    app.applied_theme = ThemeMode::Dark;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    assert!(
+        app.telemetry.rendered_page_count >= 4,
+        "Akademik makale çoklu A4 yaprakları olarak çizilmeliydi, çizilen: {}",
+        app.telemetry.rendered_page_count
+    );
 }

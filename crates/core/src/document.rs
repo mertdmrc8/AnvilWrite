@@ -830,6 +830,59 @@ fn default_true() -> bool {
     true
 }
 
+fn default_opacity() -> f32 {
+    1.0
+}
+
+fn default_img_border_color() -> ColorRgb {
+    ColorRgb::new(51, 65, 85)
+}
+
+/// MS Word Resim Stilleri / Kenarlık Çerçeve türleri.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ImageBorderStyle {
+    #[default]
+    None,
+    Thin,
+    Medium,
+    Thick,
+    ShadowCard,
+    Polaroid,
+}
+
+impl ImageBorderStyle {
+    pub const ALL: &'static [ImageBorderStyle] = &[
+        Self::None,
+        Self::Thin,
+        Self::Medium,
+        Self::Thick,
+        Self::ShadowCard,
+        Self::Polaroid,
+    ];
+
+    pub fn label_tr(self) -> &'static str {
+        match self {
+            Self::None => "Çerçeve Yok",
+            Self::Thin => "İnce Çerçeve (1 pt)",
+            Self::Medium => "Orta Çerçeve (2.5 pt)",
+            Self::Thick => "Kalın Çerçeve (4.5 pt)",
+            Self::ShadowCard => "Gölgeli Beyaz Kart",
+            Self::Polaroid => "Polaroid Çerçeve",
+        }
+    }
+
+    pub fn stroke_pt(self) -> f32 {
+        match self {
+            Self::None => 0.0,
+            Self::Thin => 1.2,
+            Self::Medium => 2.6,
+            Self::Thick => 4.8,
+            Self::ShadowCard => 1.2,
+            Self::Polaroid => 1.0,
+        }
+    }
+}
+
 /// MS Word görsel konumlandırma ve metin kaydırma modu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ImagePositionMode {
@@ -849,7 +902,7 @@ impl ImagePositionMode {
     }
 }
 
-/// Belge içi gömülü görsel bloğu (`word/media/*` + `w:drawing` inline veya anchor).
+/// Belge içi gömülü görsel bloğu (`word/media/*` + `w:drawing` inline veya anchor + MS Word biçimlendirme).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ImageBlock {
     pub id: u64,
@@ -868,6 +921,22 @@ pub struct ImageBlock {
     pub pos_y_pt: f32,
     #[serde(default = "default_true")]
     pub lock_aspect: bool,
+    #[serde(default)]
+    pub border_style: ImageBorderStyle,
+    #[serde(default = "default_img_border_color")]
+    pub border_color: ColorRgb,
+    #[serde(default)]
+    pub corner_radius_pt: f32,
+    #[serde(default)]
+    pub drop_shadow: bool,
+    #[serde(default)]
+    pub flip_horizontal: bool,
+    #[serde(default)]
+    pub flip_vertical: bool,
+    #[serde(default)]
+    pub rotation_deg: u16,
+    #[serde(default = "default_opacity")]
+    pub opacity: f32,
 }
 
 impl ImageBlock {
@@ -1713,6 +1782,14 @@ impl Document {
             pos_x_pt: 72.0,
             pos_y_pt: 120.0,
             lock_aspect: true,
+            border_style: ImageBorderStyle::None,
+            border_color: ColorRgb::new(51, 65, 85),
+            corner_radius_pt: 0.0,
+            drop_shadow: false,
+            flip_horizontal: false,
+            flip_vertical: false,
+            rotation_deg: 0,
+            opacity: 1.0,
         };
         self.blocks.insert(insert_at, Block::Image(img));
         if insert_at + 1 == self.blocks.len() {
@@ -1862,14 +1939,8 @@ impl Document {
                 if let Some(lvl) = p.style.heading_level() {
                     let plain = p.plain_text();
                     let t = plain.trim();
-                    // İçindekiler, Özet ve Kaynakça başlıkları akademik kural gereği numaralanmaz
-                    if t.eq_ignore_ascii_case("İÇİNDEKİLER")
-                        || t.eq_ignore_ascii_case("TABLOLAR LİSTESİ")
-                        || t.eq_ignore_ascii_case("ŞEKİLLER LİSTESİ")
-                        || t.eq_ignore_ascii_case("KAYNAKÇA")
-                        || t.eq_ignore_ascii_case("ÖZET")
-                        || t.eq_ignore_ascii_case("ABSTRACT")
-                    {
+                    // İçindekiler, Öz/Özet, Abstract ve Kaynakça başlıkları APA 7 / YÖK / TR Dizin gereği numaralanmaz
+                    if is_unnumbered_academic_heading(t) {
                         if idx == target_idx {
                             return String::new();
                         }
@@ -2112,7 +2183,10 @@ impl Document {
     pub fn insert_or_update_bibliography(&mut self) -> usize {
         if let Some(bib_start) = self.blocks.iter().position(|b| {
             b.as_paragraph()
-                .map(|p| p.plain_text().trim().eq_ignore_ascii_case("KAYNAKÇA"))
+                .map(|p| {
+                    let low = p.plain_text().trim().to_lowercase();
+                    low == "kaynakça" || low == "references"
+                })
                 .unwrap_or(false)
         }) {
             let mut end = bib_start + 1;
@@ -2563,4 +2637,22 @@ impl UndoHistory {
         self.undo_stack.clear();
         self.redo_stack.clear();
     }
+}
+
+/// APA 7 / YÖK / TR Dizin kuralları gereği bölüm numarası almayan özel akademik başlıklar.
+fn is_unnumbered_academic_heading(title: &str) -> bool {
+    let low = title.trim().to_lowercase();
+    let norm = low.replace("i\u{307}", "i");
+    matches!(
+        norm.as_str(),
+        "öz"
+            | "özet"
+            | "abstract"
+            | "içindekiler"
+            | "tablolar listesi"
+            | "şekiller listesi"
+            | "kaynakça"
+            | "references"
+            | "ekler"
+    )
 }

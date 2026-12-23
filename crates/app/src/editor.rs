@@ -2,8 +2,8 @@
 
 use anvilwrite_core::{
     evaluate_autoformat, is_horizontal_rule_trigger, Alignment, AutoFormatAction, Block,
-    CalloutKind, FindReplaceOptions, ListKind, PageBorderStyle, ParagraphStyle, TableStylePreset,
-    PT_PER_MM, PX_PER_PT,
+    CalloutKind, ColorRgb, FindReplaceOptions, ImageBorderStyle, ImagePositionMode, ListKind,
+    PageBorderStyle, ParagraphStyle, TableStylePreset, PT_PER_MM, PX_PER_PT,
 };
 use egui::{
     text::{LayoutJob, TextFormat},
@@ -461,6 +461,33 @@ pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                 if ui.small_button("Düzenlemeyi Etkinleştir").clicked() {
                                     app.doc.read_only = false;
                                     app.status_message = "Salt Okunur koruma kaldırıldı — düzenleme aktif.".to_string();
+                                }
+                            });
+                        });
+                    });
+            }
+
+            // 0b. Yönetici (Elevated) Mod Uyarı Şeridi — Windows UIPI Explorer sürükle-bırakını engellediğinde tek tıkla Normal Moda geçir!
+            if crate::win_drop::is_process_elevated() {
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(254, 243, 199))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(217, 119, 6)))
+                    .inner_margin(egui::Margin::symmetric(12, 5))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Yönetici Modu Algılandı — Windows güvenlik kuralı (UIPI) gereği Yönetici penceresine sürükle-bırak engellenir.",
+                                )
+                                .font(bold_font(11.0))
+                                .color(Color32::from_rgb(120, 53, 15)),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("Normal Modda Aç (Sürükle-Bırak)").clicked()
+                                    && crate::win_drop::relaunch_unelevated_via_explorer()
+                                {
+                                    app.allow_close = true;
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                                 }
                             });
                         });
@@ -1768,6 +1795,28 @@ fn apply_block_action(app: &mut AnvilWriteApp, action: BlockAction) {
     }
 }
 
+/// Beyaz A4 kağıdı üzerinde Koyu Tema aktifken bile %100 yüksek kontrastlı blok içi araç çubuğu çerçevesi.
+fn draw_inline_block_toolbar(
+    ui: &mut Ui,
+    pal: &WordPalette,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    egui::Frame::new()
+        .fill(pal.ribbon_card_bg)
+        .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(8, 5))
+        .show(ui, |ui| {
+            ui.visuals_mut().override_text_color = Some(pal.text_primary);
+            ui.visuals_mut().selection.bg_fill = pal.word_blue;
+            ui.visuals_mut().selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+                add_contents(ui);
+            });
+        });
+}
+
 /// Etkileşimli belge içi Tablo düzenleyici (`w:tbl`).
 fn draw_table_block(
     app: &mut AnvilWriteApp,
@@ -1811,8 +1860,7 @@ fn draw_table_block(
             .active_table_cell
             .and_then(|(b, r, c)| if b == idx { Some((r, c)) } else { None })
             .unwrap_or((tbl.rows.len().saturating_sub(1), tbl.col_count().saturating_sub(1)));
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+        draw_inline_block_toolbar(ui, pal, |ui| {
             ui.label(egui::RichText::new("Tablo:").font(bold_font(10.5)).color(pal.word_blue_bright));
             if ui.small_button("+ Satır").clicked() {
                 tbl.add_row();
@@ -1885,7 +1933,7 @@ fn draw_table_block(
                 act = Some(BlockAction::RemoveBlock(idx));
             }
         });
-        ui.add_space(3.0);
+        ui.add_space(4.0);
     }
 
     let cols = tbl.col_count().max(1);
@@ -1961,21 +2009,118 @@ fn draw_table_block(
     act
 }
 
-/// Gömülü görsel (`w:drawing`) tembel GPU dokusunu tek seferde yükler.
+fn image_tex_key(im: &anvilwrite_core::ImageBlock) -> (u64, bool, bool, u16) {
+    (im.id, im.flip_horizontal, im.flip_vertical, im.rotation_deg % 360)
+}
+
+/// Gömülü görsel (`w:drawing`) tembel GPU dokusunu ayna/döndürme dönüşümleriyle birlikte önbellekler.
 fn ensure_image_texture(app: &mut AnvilWriteApp, ctx: &egui::Context, im: &anvilwrite_core::ImageBlock) {
-    if !app.image_textures.contains_key(&im.id) {
-        if let Ok(decoded) = image::load_from_memory(&im.bytes) {
+    let key = image_tex_key(im);
+    if !app.image_textures.contains_key(&key) {
+        if let Ok(mut decoded) = image::load_from_memory(&im.bytes) {
+            if im.flip_horizontal {
+                decoded = decoded.fliph();
+            }
+            if im.flip_vertical {
+                decoded = decoded.flipv();
+            }
+            decoded = match im.rotation_deg % 360 {
+                90 => decoded.rotate90(),
+                180 => decoded.rotate180(),
+                270 => decoded.rotate270(),
+                _ => decoded,
+            };
             let rgba = decoded.to_rgba8();
             let (w, h) = rgba.dimensions();
             let color_img =
                 egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw());
             let tex = ctx.load_texture(
-                format!("anvilwrite_img_{}", im.id),
+                format!("anvilwrite_img_{}_{}_{}_{}", key.0, key.1, key.2, key.3),
                 color_img,
                 egui::TextureOptions::LINEAR,
             );
-            app.image_textures.insert(im.id, tex);
+            app.image_textures.insert(key, tex);
         }
+    }
+}
+
+/// MS Word Resim Stilleri efektlerini (gölge, Polaroid/kart matı, çerçeve, saydamlık) canlı olarak çizer.
+fn paint_image_with_effects(
+    painter: &egui::Painter,
+    img_rect: Rect,
+    tex_id: Option<egui::TextureId>,
+    im: &anvilwrite_core::ImageBlock,
+    zoom: f32,
+    pal: &WordPalette,
+) {
+    let cr = (im.corner_radius_pt * zoom).clamp(0.0, 36.0).round() as u8;
+    let is_shadow_card = im.border_style == ImageBorderStyle::ShadowCard;
+    let is_polaroid = im.border_style == ImageBorderStyle::Polaroid;
+    let has_shadow = im.drop_shadow || is_shadow_card || is_polaroid;
+
+    let outer_rect = if is_polaroid {
+        let p = (6.0 * zoom).max(4.0);
+        let b = (22.0 * zoom).max(14.0);
+        Rect::from_min_max(
+            Pos2::new(img_rect.min.x - p, img_rect.min.y - p),
+            Pos2::new(img_rect.max.x + p, img_rect.max.y + b),
+        )
+    } else if is_shadow_card {
+        img_rect.expand((5.0 * zoom).max(3.0))
+    } else {
+        img_rect
+    };
+
+    if has_shadow {
+        let off = Vec2::new((4.0 * zoom).max(2.5), (5.0 * zoom).max(3.0));
+        painter.rect_filled(
+            outer_rect.translate(off).expand(1.5),
+            CornerRadius::same(cr.saturating_add(2)),
+            Color32::from_black_alpha(38),
+        );
+        painter.rect_filled(
+            outer_rect.translate(off * 0.55),
+            CornerRadius::same(cr.saturating_add(1)),
+            Color32::from_black_alpha(46),
+        );
+    }
+
+    if is_shadow_card || is_polaroid {
+        painter.rect_filled(outer_rect, CornerRadius::same(cr.max(3)), Color32::WHITE);
+    }
+
+    let alpha = (im.opacity.clamp(0.15, 1.0) * 255.0).round() as u8;
+    let tint = Color32::from_white_alpha(alpha);
+    if let Some(tid) = tex_id {
+        painter.image(
+            tid,
+            img_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            tint,
+        );
+    } else {
+        painter.rect_filled(img_rect, CornerRadius::same(4), Color32::from_rgb(235, 240, 248));
+        painter.rect_stroke(
+            img_rect,
+            CornerRadius::same(4),
+            Stroke::new(1.0_f32, pal.ribbon_border),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    let stroke_pt = im.border_style.stroke_pt();
+    if stroke_pt > 0.05 {
+        let stroke_col = if is_shadow_card || is_polaroid {
+            Color32::from_rgb(210, 216, 224)
+        } else {
+            rgb_to_c32(im.border_color)
+        };
+        painter.rect_stroke(
+            outer_rect,
+            CornerRadius::same(cr),
+            Stroke::new((stroke_pt * zoom).max(1.0), stroke_col),
+            egui::StrokeKind::Inside,
+        );
     }
 }
 
@@ -2188,8 +2333,7 @@ fn draw_image_block(
 
     ui.add_space(6.0);
     if is_active {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(5.0, 3.0);
+        draw_inline_block_toolbar(ui, pal, |ui| {
             ui.label(
                 egui::RichText::new("Görsel:")
                     .font(bold_font(10.5))
@@ -2200,7 +2344,7 @@ fn draw_image_block(
                 .on_hover_text("Görseli A4 sayfasının herhangi bir yerine fareyle serbestçe taşıyın")
                 .clicked()
             {
-                im.position_mode = anvilwrite_core::ImagePositionMode::FreeFloating;
+                im.position_mode = ImagePositionMode::FreeFloating;
                 im.pos_x_pt = 90.0;
                 im.pos_y_pt = 130.0;
                 dirty = true;
@@ -2210,13 +2354,14 @@ fn draw_image_block(
                 dirty = true;
                 need_snapshot = true;
             }
-            ui.label(egui::RichText::new("G:").font(regular_font(10.0)));
+            ui.label(egui::RichText::new("G:").font(regular_font(10.0)).color(pal.text_primary));
             let old_w = im.width_pt;
             if ui
                 .add(
                     egui::DragValue::new(&mut im.width_pt)
                         .range(36.0..=max_w_pt)
                         .speed(2.0)
+                        .fixed_decimals(0)
                         .suffix("pt"),
                 )
                 .changed()
@@ -2227,13 +2372,14 @@ fn draw_image_block(
                 dirty = true;
                 need_snapshot = true;
             }
-            ui.label(egui::RichText::new("Y:").font(regular_font(10.0)));
+            ui.label(egui::RichText::new("Y:").font(regular_font(10.0)).color(pal.text_primary));
             let old_h = im.height_pt;
             if ui
                 .add(
                     egui::DragValue::new(&mut im.height_pt)
                         .range(24.0..=680.0)
                         .speed(2.0)
+                        .fixed_decimals(0)
                         .suffix("pt"),
                 )
                 .changed()
@@ -2249,11 +2395,24 @@ fn draw_image_block(
                 ("Orta", Alignment::Center),
                 ("Sağ", Alignment::Right),
             ] {
-                if ui.selectable_label(im.alignment == al, lbl).clicked() {
+                let sel = im.alignment == al;
+                let txt = egui::RichText::new(lbl).color(if sel {
+                    Color32::WHITE
+                } else {
+                    pal.text_primary
+                });
+                if ui.selectable_label(sel, txt).clicked() {
                     im.alignment = al;
                     dirty = true;
                     need_snapshot = true;
                 }
+            }
+            let fmt_btn = ui
+                .small_button("Biçim (Sağ Tık) ▾")
+                .on_hover_text("Çerçeve, ayna, döndürme ve gölge menüsünü aç");
+            if fmt_btn.clicked() {
+                app.context_menu_block = idx;
+                app.context_menu_pos = Some(fmt_btn.rect.left_bottom() + Vec2::new(0.0, 4.0));
             }
             if idx > 0 && ui.small_button("↑").on_hover_text("Bloğu yukarı taşı").clicked() {
                 act = Some(BlockAction::MoveBlockUp(idx));
@@ -2267,7 +2426,7 @@ fn draw_image_block(
                 act = Some(BlockAction::RemoveBlock(idx));
             }
         });
-        ui.add_space(3.0);
+        ui.add_space(4.0);
     }
 
     let draw_w = (im.width_pt * px_per_pt).min(content_w);
@@ -2282,21 +2441,10 @@ fn draw_image_block(
         if pad_left > 0.5 {
             ui.add_space(pad_left);
         }
-        let resp = if let Some(tex) = app.image_textures.get(&im.id) {
-            let img_w = egui::Image::new((tex.id(), Vec2::new(draw_w, draw_h)))
-                .sense(Sense::click_and_drag());
-            ui.add(img_w)
-        } else {
-            let (r, resp) =
-                ui.allocate_exact_size(Vec2::new(draw_w, draw_h), Sense::click_and_drag());
-            ui.painter().rect_stroke(
-                r,
-                CornerRadius::same(4),
-                Stroke::new(1.0_f32, pal.ribbon_border),
-                egui::StrokeKind::Inside,
-            );
-            resp
-        };
+        let (img_rect, resp) =
+            ui.allocate_exact_size(Vec2::new(draw_w, draw_h), Sense::click_and_drag());
+        let tex_id = app.image_textures.get(&image_tex_key(&im)).map(|t| t.id());
+        paint_image_with_effects(ui.painter(), img_rect, tex_id, &im, app.zoom, pal);
         if resp.hovered() && !resp.dragged() {
             ctx.set_cursor_icon(egui::CursorIcon::Grab);
         }
@@ -2304,6 +2452,13 @@ fn draw_image_block(
             app.active_block = idx;
             app.editing_header = false;
             app.editing_footer = false;
+        }
+        if resp.secondary_clicked() {
+            app.active_block = idx;
+            app.editing_header = false;
+            app.editing_footer = false;
+            app.context_menu_block = idx;
+            app.context_menu_pos = resp.interact_pointer_pos();
         }
         // Görselin ortasından tutup sürükleyince anında "Serbest Taşı (Metnin Önünde)" moduna geç!
         if resp.dragged() && !app.doc.read_only {
@@ -2408,25 +2563,11 @@ fn draw_floating_images_on_page(
             .clamp(page_rect.min.y + 2.0, (page_rect.max.y - draw_h - 2.0).max(page_rect.min.y + 2.0));
         let img_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(draw_w, draw_h));
 
-        // 1. Görselin kendisini çiz
-        if let Some(tex) = app.image_textures.get(&im.id) {
-            ui.painter().image(
-                tex.id(),
-                img_rect,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        } else {
-            ui.painter().rect_filled(img_rect, CornerRadius::same(4), Color32::from_rgb(235, 240, 248));
-            ui.painter().rect_stroke(
-                img_rect,
-                CornerRadius::same(4),
-                Stroke::new(1.0_f32, pal.ribbon_border),
-                egui::StrokeKind::Inside,
-            );
-        }
+        // 1. Görseli çerçeve / gölge / Polaroid / saydamlık efektleriyle çiz
+        let tex_id = app.image_textures.get(&image_tex_key(&im)).map(|t| t.id());
+        paint_image_with_effects(ui.painter(), img_rect, tex_id, &im, app.zoom, pal);
 
-        // 2. Gövdeden tutarak serbest X/Y taşıma!
+        // 2. Gövdeden tutarak serbest X/Y taşıma + sağ tıkla MS Word Resim Biçimlendirme Menüsü!
         let body_resp = ui.interact(
             img_rect,
             egui::Id::new(("anvilwrite_float_img_body", im.id)),
@@ -2441,6 +2582,13 @@ fn draw_floating_images_on_page(
             app.active_block = idx;
             app.editing_header = false;
             app.editing_footer = false;
+        }
+        if body_resp.secondary_clicked() {
+            app.active_block = idx;
+            app.editing_header = false;
+            app.editing_footer = false;
+            app.context_menu_block = idx;
+            app.context_menu_pos = body_resp.interact_pointer_pos();
         }
         if body_resp.drag_started() {
             need_snapshot = true;
@@ -2512,6 +2660,9 @@ fn draw_floating_images_on_page(
                         })
                         .inner_margin(egui::Margin::symmetric(8, 4))
                         .show(ui, |ui| {
+                            ui.visuals_mut().override_text_color = Some(pal.text_primary);
+                            ui.visuals_mut().selection.bg_fill = pal.word_blue;
+                            ui.visuals_mut().selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 5.0;
                                 if ui
@@ -2519,7 +2670,7 @@ fn draw_floating_images_on_page(
                                     .on_hover_text("Görseli tekrar normal metin akışına döndür")
                                     .clicked()
                                 {
-                                    im.position_mode = anvilwrite_core::ImagePositionMode::Inline;
+                                    im.position_mode = ImagePositionMode::Inline;
                                     dirty = true;
                                     need_snapshot = true;
                                 }
@@ -2533,6 +2684,7 @@ fn draw_floating_images_on_page(
                                         egui::DragValue::new(&mut im.width_pt)
                                             .range(36.0..=(page_w_pt - 8.0))
                                             .speed(2.0)
+                                            .fixed_decimals(0)
                                             .prefix("G:")
                                             .suffix("pt"),
                                     )
@@ -2551,6 +2703,7 @@ fn draw_floating_images_on_page(
                                         egui::DragValue::new(&mut im.height_pt)
                                             .range(24.0..=720.0)
                                             .speed(2.0)
+                                            .fixed_decimals(0)
                                             .prefix("Y:")
                                             .suffix("pt"),
                                     )
@@ -2562,6 +2715,14 @@ fn draw_floating_images_on_page(
                                     }
                                     dirty = true;
                                     need_snapshot = true;
+                                }
+                                let fmt_btn = ui
+                                    .small_button("Biçim ▾")
+                                    .on_hover_text("Çerçeve, ayna, döndürme ve gölge menüsünü aç");
+                                if fmt_btn.clicked() {
+                                    app.context_menu_block = idx;
+                                    app.context_menu_pos =
+                                        Some(fmt_btn.rect.left_bottom() + Vec2::new(0.0, 4.0));
                                 }
                                 if ui.small_button("Sil").clicked() {
                                     *deferred_action = BlockAction::RemoveBlock(idx);
@@ -2599,15 +2760,20 @@ fn draw_callout_block(
 
     ui.add_space(6.0);
     if is_active {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+        draw_inline_block_toolbar(ui, pal, |ui| {
             ui.label(
                 egui::RichText::new("Metin Kutusu:")
                     .font(bold_font(10.5))
                     .color(pal.word_blue_bright),
             );
             for &k in CalloutKind::ALL {
-                if ui.selectable_label(cb.kind == k, k.label_tr()).clicked() {
+                let sel = cb.kind == k;
+                let txt = egui::RichText::new(k.label_tr()).color(if sel {
+                    Color32::WHITE
+                } else {
+                    pal.text_primary
+                });
+                if ui.selectable_label(sel, txt).clicked() {
                     cb.kind = k;
                     dirty = true;
                 }
@@ -2616,7 +2782,7 @@ fn draw_callout_block(
                 act = Some(BlockAction::RemoveBlock(idx));
             }
         });
-        ui.add_space(3.0);
+        ui.add_space(4.0);
     }
 
     let acc = rgb_to_c32(cb.kind.accent_color());
@@ -2700,15 +2866,20 @@ fn draw_chart_block(
 
     ui.add_space(6.0);
     if is_active {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+        draw_inline_block_toolbar(ui, pal, |ui| {
             ui.label(
                 egui::RichText::new("Grafik:")
                     .font(bold_font(10.5))
                     .color(pal.word_blue_bright),
             );
             for &k in anvilwrite_core::ChartKind::ALL {
-                if ui.selectable_label(ch.kind == k, k.label_tr()).clicked() {
+                let sel = ch.kind == k;
+                let txt = egui::RichText::new(k.label_tr()).color(if sel {
+                    Color32::WHITE
+                } else {
+                    pal.text_primary
+                });
+                if ui.selectable_label(sel, txt).clicked() {
                     ch.kind = k;
                     dirty = true;
                 }
@@ -2723,7 +2894,7 @@ fn draw_chart_block(
                 act = Some(BlockAction::RemoveBlock(idx));
             }
         });
-        ui.add_space(3.0);
+        ui.add_space(4.0);
     }
 
     let palette: [Color32; 6] = [
@@ -3014,8 +3185,7 @@ fn draw_equation_block(
 
     ui.add_space(6.0);
     if is_active {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+        draw_inline_block_toolbar(ui, pal, |ui| {
             ui.label(
                 egui::RichText::new("Denklem (LaTeX):")
                     .font(bold_font(10.5))
@@ -3044,7 +3214,7 @@ fn draw_equation_block(
                 act = Some(BlockAction::RemoveBlock(idx));
             }
         });
-        ui.add_space(3.0);
+        ui.add_space(4.0);
     }
 
     let box_resp = egui::Frame::new()
@@ -3259,6 +3429,14 @@ fn draw_context_menu_and_mini_toolbar(
         return;
     };
 
+    if matches!(
+        app.doc.blocks.get(app.context_menu_block),
+        Some(Block::Image(_))
+    ) {
+        draw_image_context_menu(app, ctx, pal, anchor);
+        return;
+    }
+
     let screen = ctx.screen_rect();
     let cur_style = app.active_paragraph_style();
     let mut close_menu = false;
@@ -3453,5 +3631,454 @@ fn ctx_menu_row(
             pal.text_muted,
         );
     }
+    resp
+}
+
+/// MS Word 365 Resim Biçimlendirme Sağ Tık Menüsü (Çerçeve, Ayna, Döndür, Gölge, Köşe, Saydamlık, Konum).
+fn draw_image_context_menu(
+    app: &mut AnvilWriteApp,
+    ctx: &egui::Context,
+    pal: &WordPalette,
+    anchor: Pos2,
+) {
+    let idx = app.context_menu_block;
+    let Some(mut im) = app.doc.blocks.get(idx).and_then(|b| b.as_image()).cloned() else {
+        app.context_menu_pos = None;
+        return;
+    };
+
+    let screen = ctx.screen_rect();
+    let mut dirty = false;
+    let mut close_menu = false;
+    let mut duplicate_img = false;
+    let mut delete_img = false;
+
+    let area_resp = egui::Area::new(egui::Id::new("anvilwrite_context_stack"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(anchor)
+        .constrain_to(screen.shrink(6.0))
+        .show(ctx, |ui| {
+            ui.visuals_mut().override_text_color = Some(pal.text_primary);
+            ui.visuals_mut().selection.bg_fill = pal.word_blue;
+            ui.visuals_mut().selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+
+                // 1. Üstte Hızlı Resim Mini Araç Çubuğu
+                let mini = egui::Frame::popup(ui.style())
+                    .fill(pal.ribbon_card_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(8, 5))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if mini_btn(ui, pal, "↔", im.flip_horizontal)
+                                .on_hover_text("Yatay Çevir (Ayna)")
+                                .clicked()
+                            {
+                                im.flip_horizontal = !im.flip_horizontal;
+                                dirty = true;
+                            }
+                            if mini_btn(ui, pal, "↕", im.flip_vertical)
+                                .on_hover_text("Dikey Çevir (Ayna)")
+                                .clicked()
+                            {
+                                im.flip_vertical = !im.flip_vertical;
+                                dirty = true;
+                            }
+                            if mini_wide_btn(ui, pal, "+90°", false)
+                                .on_hover_text("90° Sağa Döndür")
+                                .clicked()
+                            {
+                                im.rotation_deg = (im.rotation_deg + 90) % 360;
+                                std::mem::swap(&mut im.width_pt, &mut im.height_pt);
+                                dirty = true;
+                            }
+                            if mini_wide_btn(ui, pal, "-90°", false)
+                                .on_hover_text("90° Sola Döndür")
+                                .clicked()
+                            {
+                                im.rotation_deg = (im.rotation_deg + 270) % 360;
+                                std::mem::swap(&mut im.width_pt, &mut im.height_pt);
+                                dirty = true;
+                            }
+                            if mini_wide_btn(ui, pal, "Gölge", im.drop_shadow).clicked() {
+                                im.drop_shadow = !im.drop_shadow;
+                                dirty = true;
+                            }
+                            if mini_wide_btn(
+                                ui,
+                                pal,
+                                "Serbest",
+                                im.position_mode == ImagePositionMode::FreeFloating,
+                            )
+                            .clicked()
+                            {
+                                if im.position_mode == ImagePositionMode::FreeFloating {
+                                    im.position_mode = ImagePositionMode::Inline;
+                                } else {
+                                    im.position_mode = ImagePositionMode::FreeFloating;
+                                    if im.pos_x_pt < 4.0 && im.pos_y_pt < 4.0 {
+                                        im.pos_x_pt = 90.0;
+                                        im.pos_y_pt = 130.0;
+                                    }
+                                }
+                                dirty = true;
+                            }
+                        });
+                    });
+                app.telemetry.mini_toolbar_rect = Some(mini.response.rect);
+
+                // 2. Altta MS Word Resim Biçimlendirme Bağlam Menüsü (arada 6 px kesin boşluk!)
+                let menu = egui::Frame::popup(ui.style())
+                    .fill(pal.ribbon_card_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(7))
+                    .show(ui, |ui| {
+                        ui.set_width(264.0);
+                        egui::ScrollArea::vertical()
+                            .max_height((screen.height() - 120.0).max(200.0))
+                            .show(ui, |ui| {
+                                ctx_section_title(ui, pal, "Konum ve Metin Kaydırma");
+                                if ctx_check_row(
+                                    ui,
+                                    pal,
+                                    "Satır İçi (Metinle Akış)",
+                                    im.position_mode == ImagePositionMode::Inline,
+                                )
+                                .clicked()
+                                {
+                                    im.position_mode = ImagePositionMode::Inline;
+                                    dirty = true;
+                                    close_menu = true;
+                                }
+                                if ctx_check_row(
+                                    ui,
+                                    pal,
+                                    "Serbest Taşı (Metnin Önünde)",
+                                    im.position_mode == ImagePositionMode::FreeFloating,
+                                )
+                                .clicked()
+                                {
+                                    im.position_mode = ImagePositionMode::FreeFloating;
+                                    if im.pos_x_pt < 4.0 && im.pos_y_pt < 4.0 {
+                                        im.pos_x_pt = 90.0;
+                                        im.pos_y_pt = 130.0;
+                                    }
+                                    dirty = true;
+                                    close_menu = true;
+                                }
+
+                                ui.separator();
+                                ctx_section_title(ui, pal, "Ayna ve Döndür (Yerleştir)");
+                                if ctx_check_row(ui, pal, "Yatay Çevir (Ayna ↔)", im.flip_horizontal)
+                                    .clicked()
+                                {
+                                    im.flip_horizontal = !im.flip_horizontal;
+                                    dirty = true;
+                                }
+                                if ctx_check_row(ui, pal, "Dikey Çevir (Ayna ↕)", im.flip_vertical)
+                                    .clicked()
+                                {
+                                    im.flip_vertical = !im.flip_vertical;
+                                    dirty = true;
+                                }
+                                if ctx_check_row(
+                                    ui,
+                                    pal,
+                                    &format!("90° Sağa Döndür (+90° | Mevcut: {}°)", im.rotation_deg),
+                                    false,
+                                )
+                                .clicked()
+                                {
+                                    im.rotation_deg = (im.rotation_deg + 90) % 360;
+                                    std::mem::swap(&mut im.width_pt, &mut im.height_pt);
+                                    dirty = true;
+                                }
+                                if ctx_check_row(ui, pal, "90° Sola Döndür (-90°)", false).clicked() {
+                                    im.rotation_deg = (im.rotation_deg + 270) % 360;
+                                    std::mem::swap(&mut im.width_pt, &mut im.height_pt);
+                                    dirty = true;
+                                }
+
+                                ui.separator();
+                                ctx_section_title(ui, pal, "Resim Çerçevesi ve Stilleri");
+                                for &st in ImageBorderStyle::ALL {
+                                    if ctx_check_row(ui, pal, st.label_tr(), im.border_style == st)
+                                        .clicked()
+                                    {
+                                        im.border_style = st;
+                                        if matches!(
+                                            st,
+                                            ImageBorderStyle::ShadowCard | ImageBorderStyle::Polaroid
+                                        ) {
+                                            im.drop_shadow = true;
+                                        }
+                                        dirty = true;
+                                    }
+                                }
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("Çerçeve Rengi:")
+                                            .font(regular_font(10.5))
+                                            .color(pal.text_muted),
+                                    );
+                                    let swatches: [(&str, ColorRgb); 6] = [
+                                        ("Koyu Gri", ColorRgb::new(51, 65, 85)),
+                                        ("Siyah", ColorRgb::new(15, 23, 42)),
+                                        ("Word Mavisi", ColorRgb::new(24, 90, 189)),
+                                        ("Kırmızı", ColorRgb::new(220, 38, 38)),
+                                        ("Yeşil", ColorRgb::new(22, 163, 74)),
+                                        ("Altın", ColorRgb::new(217, 119, 6)),
+                                    ];
+                                    for (name, rgb) in swatches {
+                                        let (r, resp) = ui.allocate_exact_size(
+                                            Vec2::splat(17.0),
+                                            Sense::click(),
+                                        );
+                                        if resp.hovered() {
+                                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+                                        let sel = im.border_color == rgb;
+                                        ui.painter().rect_filled(
+                                            r,
+                                            CornerRadius::same(4),
+                                            rgb_to_c32(rgb),
+                                        );
+                                        ui.painter().rect_stroke(
+                                            r,
+                                            CornerRadius::same(4),
+                                            Stroke::new(
+                                                if sel { 2.0_f32 } else { 1.0_f32 },
+                                                if sel { pal.word_blue_bright } else { pal.ribbon_border },
+                                            ),
+                                            egui::StrokeKind::Outside,
+                                        );
+                                        if resp.on_hover_text(name).clicked() {
+                                            im.border_color = rgb;
+                                            if im.border_style == ImageBorderStyle::None {
+                                                im.border_style = ImageBorderStyle::Medium;
+                                            }
+                                            dirty = true;
+                                        }
+                                    }
+                                });
+
+                                ui.separator();
+                                ctx_section_title(ui, pal, "Resim Efektleri");
+                                if ctx_check_row(ui, pal, "Gölge (Drop Shadow)", im.drop_shadow)
+                                    .clicked()
+                                {
+                                    im.drop_shadow = !im.drop_shadow;
+                                    dirty = true;
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("Köşe:")
+                                            .font(regular_font(10.5))
+                                            .color(pal.text_muted),
+                                    );
+                                    for (lbl, rad) in [
+                                        ("Keskin", 0.0_f32),
+                                        ("Yumuşak", 8.0_f32),
+                                        ("Yuvarlak", 18.0_f32),
+                                    ] {
+                                        let sel = (im.corner_radius_pt - rad).abs() < 1.0;
+                                        let txt = egui::RichText::new(lbl).color(if sel {
+                                            Color32::WHITE
+                                        } else {
+                                            pal.text_primary
+                                        });
+                                        if ui.selectable_label(sel, txt).clicked() {
+                                            im.corner_radius_pt = rad;
+                                            dirty = true;
+                                        }
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("Saydamlık:")
+                                            .font(regular_font(10.5))
+                                            .color(pal.text_muted),
+                                    );
+                                    for (lbl, op) in [
+                                        ("%100", 1.0_f32),
+                                        ("%80", 0.80_f32),
+                                        ("%55", 0.55_f32),
+                                    ] {
+                                        let sel = (im.opacity - op).abs() < 0.05;
+                                        let txt = egui::RichText::new(lbl).color(if sel {
+                                            Color32::WHITE
+                                        } else {
+                                            pal.text_primary
+                                        });
+                                        if ui.selectable_label(sel, txt).clicked() {
+                                            im.opacity = op;
+                                            dirty = true;
+                                        }
+                                    }
+                                });
+
+                                ui.separator();
+                                if ctx_menu_row(
+                                    ui,
+                                    pal,
+                                    IconKind::Image,
+                                    "Orijinal Orana Sıfırla",
+                                    "",
+                                )
+                                .clicked()
+                                {
+                                    if let Ok(decoded) = image::load_from_memory(&im.bytes) {
+                                        let (mut w, mut h) = (decoded.width() as f32, decoded.height() as f32);
+                                        if im.rotation_deg % 180 == 90 {
+                                            std::mem::swap(&mut w, &mut h);
+                                        }
+                                        let ratio = (h / w.max(1.0)).clamp(0.15, 5.0);
+                                        im.height_pt = (im.width_pt * ratio).clamp(24.0, 680.0);
+                                        dirty = true;
+                                    }
+                                    close_menu = true;
+                                }
+                                if ctx_menu_row(
+                                    ui,
+                                    pal,
+                                    IconKind::ClearFormat,
+                                    "Resim Biçimini Sıfırla",
+                                    "",
+                                )
+                                .clicked()
+                                {
+                                    im.border_style = ImageBorderStyle::None;
+                                    im.border_color = ColorRgb::new(51, 65, 85);
+                                    im.corner_radius_pt = 0.0;
+                                    im.drop_shadow = false;
+                                    im.flip_horizontal = false;
+                                    im.flip_vertical = false;
+                                    im.rotation_deg = 0;
+                                    im.opacity = 1.0;
+                                    dirty = true;
+                                    close_menu = true;
+                                }
+                                if ctx_menu_row(ui, pal, IconKind::Copy, "Görseli Çoğalt", "")
+                                    .clicked()
+                                {
+                                    duplicate_img = true;
+                                    close_menu = true;
+                                }
+                                if ctx_menu_row(ui, pal, IconKind::Cut, "Görseli Sil", "Del")
+                                    .clicked()
+                                {
+                                    delete_img = true;
+                                    close_menu = true;
+                                }
+                            });
+                    });
+                app.telemetry.context_menu_rect = Some(menu.response.rect);
+            });
+        });
+
+    if delete_img && !app.doc.read_only {
+        app.snapshot_before_edit();
+        let next = app.doc.remove_block(idx);
+        app.active_block = next;
+        app.status_message = "Görsel silindi.".to_string();
+    } else if duplicate_img && !app.doc.read_only {
+        app.snapshot_before_edit();
+        let mut cloned = im.clone();
+        cloned.id = app.doc.alloc_id();
+        if cloned.position_mode == ImagePositionMode::FreeFloating {
+            cloned.pos_x_pt = (cloned.pos_x_pt + 22.0).min(460.0);
+            cloned.pos_y_pt = (cloned.pos_y_pt + 22.0).min(680.0);
+        }
+        let ins_at = (idx + 1).min(app.doc.blocks.len());
+        app.doc.blocks.insert(ins_at, Block::Image(cloned));
+        app.active_block = ins_at;
+        app.mark_modified();
+        app.status_message = "Görsel çoğaltıldı.".to_string();
+    } else if dirty && !app.doc.read_only {
+        app.snapshot_before_edit();
+        app.doc.blocks[idx] = Block::Image(im);
+        app.mark_modified();
+    }
+
+    if close_menu
+        || (ctx.input(|i| i.pointer.primary_clicked())
+            && ctx
+                .input(|i| i.pointer.interact_pos())
+                .map(|p| !area_resp.response.rect.contains(p))
+                .unwrap_or(true))
+    {
+        app.context_menu_pos = None;
+    }
+}
+
+fn mini_wide_btn(ui: &mut Ui, pal: &WordPalette, label: &str, active: bool) -> egui::Response {
+    let w = (label.chars().count() as f32 * 6.8 + 14.0).max(44.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if active {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(4), pal.word_blue);
+    } else if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(4), pal.btn_hover_bg);
+    }
+    let col = if active { Color32::WHITE } else { pal.text_primary };
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), bold_font(10.5), col);
+    ui.painter().galley(
+        Pos2::new(
+            (rect.center().x - g.size().x * 0.5).round(),
+            (rect.center().y - g.size().y * 0.5).round(),
+        ),
+        g,
+        col,
+    );
+    resp
+}
+
+fn ctx_section_title(ui: &mut Ui, pal: &WordPalette, title: &str) {
+    ui.add_space(2.0);
+    ui.label(
+        egui::RichText::new(title)
+            .font(bold_font(10.0))
+            .color(pal.word_blue_bright),
+    );
+}
+
+fn ctx_check_row(ui: &mut Ui, pal: &WordPalette, label: &str, checked: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(5), pal.btn_hover_bg);
+    }
+    if checked {
+        ui.painter().text(
+            Pos2::new(rect.min.x + 11.0, rect.center().y),
+            egui::Align2::CENTER_CENTER,
+            "✓",
+            bold_font(12.0),
+            pal.word_blue_bright,
+        );
+    }
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), regular_font(11.6), pal.text_primary);
+    ui.painter().galley(
+        Pos2::new(
+            (rect.min.x + 24.0).round(),
+            (rect.center().y - g.size().y * 0.5).round(),
+        ),
+        g,
+        pal.text_primary,
+    );
     resp
 }

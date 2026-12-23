@@ -7,8 +7,9 @@ use std::path::Path;
 
 use anvilwrite_core::{
     Alignment, Block, ColorRgb, Document, DocumentComment, EquationBlock, ImageBlock,
-    ImagePositionMode, ListKind, Orientation, PageBorderStyle, PageMargins, PageSetup, PageSize,
-    Paragraph, ParagraphStyle, TableBlock, TableCell, TextRun, TextStyle, PT_PER_MM, TWIPS_PER_PT,
+    ImageBorderStyle, ImagePositionMode, ListKind, Orientation, PageBorderStyle, PageMargins,
+    PageSetup, PageSize, Paragraph, ParagraphStyle, TableBlock, TableCell, TextRun, TextStyle,
+    PT_PER_MM, TWIPS_PER_PT,
 };
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -363,6 +364,9 @@ fn parse_document_xml(
     let mut in_pos_offset = false;
     let mut cur_pos_x_pt = 72.0_f32;
     let mut cur_pos_y_pt = 120.0_f32;
+    let mut cur_flip_h = false;
+    let mut cur_flip_v = false;
+    let mut cur_rot_deg = 0u16;
 
     let mut cur_para: Option<Paragraph> = None;
     let mut cur_run_text = String::new();
@@ -410,6 +414,9 @@ fn parse_document_xml(
                         cur_drawing_anchor = false;
                         cur_pos_x_pt = 72.0;
                         cur_pos_y_pt = 120.0;
+                        cur_flip_h = false;
+                        cur_flip_v = false;
+                        cur_rot_deg = 0;
                         cur_math_text.clear();
                     }
                     "pPr" if in_p => in_ppr = true,
@@ -443,6 +450,17 @@ fn parse_document_xml(
                     "positionH" if in_r => in_pos_h = true,
                     "positionV" if in_r => in_pos_v = true,
                     "posOffset" if in_r && (in_pos_h || in_pos_v) => in_pos_offset = true,
+                    "xfrm" if in_r => {
+                        if get_attr(&e, "flipH").as_deref() == Some("1") {
+                            cur_flip_h = true;
+                        }
+                        if get_attr(&e, "flipV").as_deref() == Some("1") {
+                            cur_flip_v = true;
+                        }
+                        if let Some(rot) = get_attr(&e, "rot").and_then(|s| s.parse::<u64>().ok()) {
+                            cur_rot_deg = ((rot / 60_000) % 360) as u16;
+                        }
+                    }
                     "extent" if in_r => {
                         if let (Some(cx), Some(cy)) = (
                             get_attr(&e, "cx").and_then(|s| s.parse::<f64>().ok()),
@@ -686,6 +704,14 @@ fn parse_document_xml(
                                             pos_x_pt: cur_pos_x_pt,
                                             pos_y_pt: cur_pos_y_pt,
                                             lock_aspect: true,
+                                            border_style: ImageBorderStyle::None,
+                                            border_color: ColorRgb::new(51, 65, 85),
+                                            corner_radius_pt: 0.0,
+                                            drop_shadow: false,
+                                            flip_horizontal: cur_flip_h,
+                                            flip_vertical: cur_flip_v,
+                                            rotation_deg: cur_rot_deg,
+                                            opacity: 1.0,
                                         }));
                                     }
                                 }

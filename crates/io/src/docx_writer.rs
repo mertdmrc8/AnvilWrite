@@ -6,8 +6,8 @@ use std::path::Path;
 
 use anvilwrite_core::{
     Alignment, Block, ChartBlock, ChartKind, ColorRgb, Document, EquationBlock, ImageBlock,
-    ImagePositionMode, ListKind, Orientation, PageBorderStyle, Paragraph, ParagraphStyle,
-    TableBlock, TextRun,
+    ImageBorderStyle, ImagePositionMode, ListKind, Orientation, PageBorderStyle, Paragraph,
+    ParagraphStyle, TableBlock, TextRun,
 };
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -762,11 +762,34 @@ fn write_image_xml(out: &mut String, im: &ImageBlock, rid: &str, doc_pr_id: u32)
     push_xml_escaped(out, &im.filename);
     out.push_str(r#""/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=""#);
     out.push_str(rid);
-    out.push_str(r#""/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx=""#);
+    out.push_str(r#""/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm"#);
+    if im.flip_horizontal {
+        out.push_str(r#" flipH="1""#);
+    }
+    if im.flip_vertical {
+        out.push_str(r#" flipV="1""#);
+    }
+    if im.rotation_deg % 360 != 0 {
+        let rot_emu = (im.rotation_deg as u64 % 360) * 60_000;
+        out.push_str(&format!(r#" rot="{}""#, rot_emu));
+    }
+    let geom = if im.corner_radius_pt > 0.5 { "roundRect" } else { "rect" };
     out.push_str(&format!(
-        "{}\" cy=\"{}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>",
-        cx, cy
+        r#"><a:off x="0" y="0"/><a:ext cx="{}" cy="{}"/></a:xfrm><a:prstGeom prst="{}"><a:avLst/></a:prstGeom>"#,
+        cx, cy, geom
     ));
+    if im.border_style != ImageBorderStyle::None {
+        let ln_w = (im.border_style.stroke_pt() * 12700.0).round() as u64;
+        out.push_str(&format!(
+            r#"<a:ln w="{}"><a:solidFill><a:srgbClr val="{}"/></a:solidFill></a:ln>"#,
+            ln_w,
+            im.border_color.to_hex()
+        ));
+    }
+    if im.drop_shadow || matches!(im.border_style, ImageBorderStyle::ShadowCard | ImageBorderStyle::Polaroid) {
+        out.push_str(r#"<a:effectLst><a:outerShdw blurRad="63500" dist="38100" dir="2700000" algn="tl"><a:srgbClr val="000000"><a:alpha val="35000"/></a:srgbClr></a:outerShdw></a:effectLst>"#);
+    }
+    out.push_str("</pic:spPr></pic:pic></a:graphicData></a:graphic>");
     if im.position_mode == ImagePositionMode::FreeFloating {
         out.push_str("</wp:anchor></w:drawing></w:r></w:p>");
     } else {
@@ -814,6 +837,14 @@ fn write_chart_xml(out: &mut String, ch: &ChartBlock, rid: &str, doc_pr_id: u32)
         pos_x_pt: 72.0,
         pos_y_pt: 120.0,
         lock_aspect: true,
+        border_style: ImageBorderStyle::None,
+        border_color: ColorRgb::new(51, 65, 85),
+        corner_radius_pt: 0.0,
+        drop_shadow: false,
+        flip_horizontal: false,
+        flip_vertical: false,
+        rotation_deg: 0,
+        opacity: 1.0,
     };
     write_image_xml(out, &fake_img, rid, doc_pr_id);
 }
