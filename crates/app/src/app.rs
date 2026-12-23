@@ -287,6 +287,7 @@ pub struct AnvilWriteApp {
     pub print_copies: u32,
     pub print_range_mode: u8,
     pub print_page_range: String,
+    pub print_preview_page: usize,
 
     // Güncelleme durumu
     pub update_tx: Sender<UpdateEvent>,
@@ -432,6 +433,7 @@ impl AnvilWriteApp {
             print_copies: 1,
             print_range_mode: 0,
             print_page_range: String::new(),
+            print_preview_page: 0,
             update_tx,
             update_rx,
             update_checking: false,
@@ -1167,6 +1169,7 @@ impl AnvilWriteApp {
             }
             self.print_printers = list;
         }
+        self.print_preview_page = 0;
         self.show_print_modal = true;
     }
 

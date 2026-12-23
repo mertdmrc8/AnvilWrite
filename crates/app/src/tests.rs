@@ -1207,9 +1207,14 @@ fn test_v324_ctrl_p_opens_print_modal_and_bicim_button_opens_image_menu() {
     let _ = ctx.run(ctrl_p, |c| app.render_frame(c));
     assert!(app.show_print_modal, "Ctrl+P Yazdır penceresini açmalıydı!");
     run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    let pr_rect = app
+        .telemetry
+        .last_modal_rect
+        .expect("Yazdır penceresi ekranda çizilmeliydi");
     assert!(
-        app.telemetry.last_modal_rect.is_some(),
-        "Yazdır penceresi ekranda çizilmeliydi"
+        pr_rect.height() <= 600.0 && pr_rect.width() >= 820.0,
+        "Yazdır penceresi sabit ve dengeli oranda olmalı (ekran boyuna uzamamalı): {:?}",
+        pr_rect
     );
     app.show_print_modal = false;
 
