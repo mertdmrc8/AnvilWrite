@@ -704,3 +704,105 @@ fn test_v31_chart_equation_merged_table_password_modals_and_print_ui() {
     assert!(app.unlock_encrypted_path(enc_file, "Test1234"));
     assert!(app.pending_encrypted_path.is_none());
 }
+
+/// 21. Şablon Galerisi Görsel Önizleme Testi: tüm 6 şablonun mini A4 kartları ve canlı A4 belge önizlemesi
+/// taşma/çakışma olmadan pencerede sorunsuz çizilir ve önbellek güncellenir.
+#[test]
+fn test_template_gallery_visual_thumbnails_and_live_a4_preview() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+    app.show_templates = true;
+
+    for &tpl in anvilwrite_core::DocumentTemplate::ALL {
+        app.selected_template = tpl;
+        run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+        let rect = app
+            .telemetry
+            .last_modal_rect
+            .expect("Şablon galerisi penceresi çizilmeli");
+        assert!(
+            rect.width() >= 760.0 && rect.width() <= 920.0,
+            "Şablon galerisi beklenen 2 sütunlu genişlikte olmalı: {:.0}px",
+            rect.width()
+        );
+        assert!(
+            rect.height() <= 680.0,
+            "Şablon galerisi ekrandan taşmamalı: {:.0}px",
+            rect.height()
+        );
+        let (cached_tpl, cached_doc) = app
+            .template_preview_cache
+            .as_ref()
+            .expect("Seçili şablon canlı önizleme belgesi önbelleklenmeli");
+        assert_eq!(*cached_tpl, tpl);
+        assert!(!cached_doc.blocks.is_empty());
+    }
+}
+
+/// 22. Görsel Sürükle-Bırak (dosya + ham bayt) ve Pano RGBA Yapıştırma Testi.
+#[test]
+fn test_image_drag_and_drop_and_clipboard_rgba_paste() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    // 1. Geçici PNG oluştur ve pencereye sürükle-bırak (`dropped_files`) simüle et
+    let dir = tempfile::tempdir().unwrap();
+    let png_path = dir.path().join("ekran_goruntusu.png");
+    let mut png_bytes = Vec::new();
+    let sample_img = image::RgbImage::from_fn(12, 10, |x, y| {
+        image::Rgb([(x * 20) as u8, (y * 22) as u8, 220])
+    });
+    image::DynamicImage::ImageRgb8(sample_img)
+        .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+        .unwrap();
+    std::fs::write(&png_path, &png_bytes).unwrap();
+
+    let mut raw = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+        ..Default::default()
+    };
+    raw.dropped_files.push(egui::DroppedFile {
+        path: Some(png_path.clone()),
+        name: "ekran_goruntusu.png".to_string(),
+        ..Default::default()
+    });
+    let _ = ctx.run(raw, |c| app.render_frame(c));
+    let img_count_after_drop = app
+        .doc
+        .blocks
+        .iter()
+        .filter(|b| matches!(b, anvilwrite_core::Block::Image(_)))
+        .count();
+    assert_eq!(img_count_after_drop, 1, "PNG sürükle-bırak belgeye görsel gömmeli!");
+
+    // 2. Ham bayt sürükle-bırak desteği
+    let mut raw_bytes_drop = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+        ..Default::default()
+    };
+    raw_bytes_drop.dropped_files.push(egui::DroppedFile {
+        name: "tarayici_resmi.png".to_string(),
+        bytes: Some(std::sync::Arc::from(png_bytes.into_boxed_slice())),
+        ..Default::default()
+    });
+    let _ = ctx.run(raw_bytes_drop, |c| app.render_frame(c));
+    let img_count_after_bytes = app
+        .doc
+        .blocks
+        .iter()
+        .filter(|b| matches!(b, anvilwrite_core::Block::Image(_)))
+        .count();
+    assert_eq!(img_count_after_bytes, 2, "Ham bayt sürükle-bırak belgeye görsel gömmeli!");
+
+    // 3. Pano RGBA ekran görüntüsü yapıştırma (`insert_image_from_rgba`)
+    let rgba = vec![255u8; 16 * 12 * 4];
+    assert!(app.insert_image_from_rgba(16, 12, rgba, "pano_gorsel"));
+    let img_count_after_paste = app
+        .doc
+        .blocks
+        .iter()
+        .filter(|b| matches!(b, anvilwrite_core::Block::Image(_)))
+        .count();
+    assert_eq!(img_count_after_paste, 3, "Pano RGBA görseli PNG'ye çevrilip gömülmeli!");
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+}

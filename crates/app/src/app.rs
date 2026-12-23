@@ -244,6 +244,8 @@ pub struct AnvilWriteApp {
     pub show_shortcuts_modal: bool,
     pub show_hyperlink: bool,
     pub show_templates: bool,
+    pub selected_template: DocumentTemplate,
+    pub template_preview_cache: Option<(DocumentTemplate, Document)>,
     pub show_review_panel: bool,
     pub show_watermark_modal: bool,
     pub watermark_draft: String,
@@ -382,6 +384,8 @@ impl AnvilWriteApp {
             show_shortcuts_modal: false,
             show_hyperlink: false,
             show_templates: false,
+            selected_template: DocumentTemplate::AcademicArticle,
+            template_preview_cache: None,
             show_review_panel: false,
             show_watermark_modal: false,
             watermark_draft: "TASLAK".to_string(),
@@ -620,46 +624,139 @@ impl AnvilWriteApp {
             .add_filter("Görseller (PNG, JPG)", &["png", "jpg", "jpeg"])
             .pick_file()
         {
-            if let Ok(bytes) = std::fs::read(&path) {
-                let mime = path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .map(|e| {
-                        if e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg") {
-                            "image/jpeg"
-                        } else {
-                            "image/png"
-                        }
-                    })
-                    .unwrap_or("image/png")
-                    .to_string();
-                let (w_pt, h_pt) = match image::load_from_memory(&bytes) {
-                    Ok(im) => {
-                        let (pw, ph) = (im.width().max(1) as f32, im.height().max(1) as f32);
-                        let target_w = (pw * 0.75).clamp(120.0, 380.0);
-                        let target_h = (target_w * (ph / pw)).clamp(48.0, 480.0);
-                        (target_w, target_h)
-                    }
-                    Err(_) => (260.0, 180.0),
-                };
-                let filename = path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("gorsel.png")
-                    .to_string();
-                self.snapshot_before_edit();
-                let idx = self.doc.insert_image_after(
-                    self.active_block,
-                    filename.clone(),
-                    mime,
-                    bytes,
-                    w_pt,
-                    h_pt,
-                );
-                self.active_block = idx;
-                self.status_message = format!("Görsel eklendi: {}", filename);
+            self.insert_image_from_path(&path);
+        }
+    }
+
+    /// Disk yolundan PNG/JPG görseli okuyup aktif bloğun hemen arkasına gömer (sürükle-bırak ve dosya seçici).
+    pub fn insert_image_from_path(&mut self, path: &std::path::Path) -> bool {
+        let Ok(bytes) = std::fs::read(path) else {
+            self.status_message = format!("Görsel dosyası okunamadı: {}", path.display());
+            return false;
+        };
+        let mime = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| {
+                if e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg") {
+                    "image/jpeg"
+                } else {
+                    "image/png"
+                }
+            })
+            .unwrap_or("image/png")
+            .to_string();
+        let filename = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("gorsel.png")
+            .to_string();
+        self.insert_image_from_bytes(filename, mime, bytes)
+    }
+
+    /// Bellek içi PNG/JPG baytlarını belgeye gömer ve Geri Al (Ctrl+Z) yığınına kaydeder.
+    pub fn insert_image_from_bytes(
+        &mut self,
+        filename: String,
+        mime: String,
+        bytes: Vec<u8>,
+    ) -> bool {
+        if self.doc.read_only {
+            self.status_message =
+                "Belge Salt Okunur modda! Görsel eklemek için korumayı kaldırın.".to_string();
+            return false;
+        }
+        let (w_pt, h_pt) = match image::load_from_memory(&bytes) {
+            Ok(im) => {
+                let (pw, ph) = (im.width().max(1) as f32, im.height().max(1) as f32);
+                let target_w = (pw * 0.75).clamp(120.0, 380.0);
+                let target_h = (target_w * (ph / pw)).clamp(48.0, 480.0);
+                (target_w, target_h)
+            }
+            Err(e) => {
+                self.status_message = format!("Desteklenmeyen veya bozuk görsel: {}", e);
+                return false;
+            }
+        };
+        self.snapshot_before_edit();
+        let idx = self.doc.insert_image_after(
+            self.active_block,
+            filename.clone(),
+            mime,
+            bytes,
+            w_pt,
+            h_pt,
+        );
+        self.active_block = idx;
+        self.scroll_to_block = Some(idx);
+        self.status_message = format!("Görsel eklendi: {}", filename);
+        true
+    }
+
+    /// Panodan (ekran görüntüsü / kopyalanmış resim) gelen ham RGBA piksellerini PNG'ye çevirip belgeye gömer.
+    pub fn insert_image_from_rgba(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        label: &str,
+    ) -> bool {
+        let Some(img) = image::RgbaImage::from_raw(width, height, rgba) else {
+            return false;
+        };
+        let mut png_bytes = Vec::with_capacity((width * height / 4).max(4096) as usize);
+        if image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .is_err()
+        {
+            return false;
+        }
+        let next_n = self
+            .doc
+            .blocks
+            .iter()
+            .filter(|b| matches!(b, Block::Image(_)))
+            .count()
+            + 1;
+        let filename = format!("{}_{}.png", label, next_n);
+        self.insert_image_from_bytes(filename, "image/png".to_string(), png_bytes)
+    }
+
+    /// Sistem panosunda görsel (ekran görüntüsü, tarayıcı resmi veya kopyalanmış görsel yolu) varsa yapıştırır.
+    pub fn try_paste_clipboard_image(&mut self) -> bool {
+        let Ok(mut cb) = arboard::Clipboard::new() else {
+            return false;
+        };
+        if let Ok(img) = cb.get_image() {
+            let w = img.width as u32;
+            let h = img.height as u32;
+            if w > 0 && h > 0 {
+                return self.insert_image_from_rgba(w, h, img.bytes.into_owned(), "pano_gorsel");
             }
         }
+        // Windows Dosya Gezgini'nden `Ctrl+C` ile kopyalanan görsel dosyaları (`CF_HDROP`)
+        if let Ok(files) = cb.get().file_list() {
+            let mut inserted = false;
+            for p in files {
+                if is_supported_image_path(&p) && p.is_file() {
+                    if self.insert_image_from_path(&p) {
+                        inserted = true;
+                    }
+                }
+            }
+            if inserted {
+                return true;
+            }
+        }
+        // Bazı uygulamalardan kopyalanan yerel görsel dosya yolunu da tanı
+        if let Ok(txt) = cb.get_text() {
+            let trimmed = txt.trim().trim_matches('"');
+            let p = std::path::Path::new(trimmed);
+            if is_supported_image_path(p) && p.is_file() {
+                return self.insert_image_from_path(p);
+            }
+        }
+        false
     }
 
     pub fn palette(&self) -> WordPalette {
@@ -1210,6 +1307,9 @@ impl AnvilWriteApp {
     }
 
     pub fn paste_from_clipboard(&mut self) {
+        if self.try_paste_clipboard_image() {
+            return;
+        }
         let Ok(mut cb) = arboard::Clipboard::new() else {
             return;
         };
@@ -1432,6 +1532,11 @@ impl AnvilWriteApp {
             self.undo();
         } else if ctx.input(|i| i.key_pressed(Key::Y)) {
             self.redo();
+        } else if ctx.input(|i| i.key_pressed(Key::V)) {
+            // Panoda ekran görüntüsü / resim varsa doğrudan belgeye göm (TextEdit metin dışındaki görselleri yok sayar!)
+            if !self.try_paste_clipboard_image() && !ctx.wants_keyboard_input() {
+                self.paste_from_clipboard();
+            }
         } else if ctx.input(|i| i.key_pressed(Key::B)) {
             let cur = self.active_paragraph_style().bold;
             self.mutate_active_paragraph_style(|st| st.bold = !cur);
@@ -1540,10 +1645,67 @@ impl AnvilWriteApp {
         self.poll_update_events(ctx);
         self.handle_shortcuts(ctx);
 
-        // Sürükle-bırak ile dosya açma
+        // Sürükle-bırak: görsel dosyaları (PNG/JPG) belgeye gömülür, belge dosyaları (.docx/.awdoc/.rtf/.md/.txt) açılır!
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
-        if let Some(path) = dropped.into_iter().find_map(|f| f.path) {
-            self.open_path(path);
+        for f in dropped {
+            if let Some(path) = f.path {
+                if is_supported_image_path(&path) {
+                    self.insert_image_from_path(&path);
+                } else {
+                    self.open_path(path);
+                }
+            } else if let Some(bytes) = f.bytes {
+                let raw = bytes.to_vec();
+                if let Some((mime, ext)) = detect_image_mime_from_bytes(&raw) {
+                    let fname = if f.name.trim().is_empty() {
+                        format!("suruklenen_gorsel.{}", ext)
+                    } else {
+                        f.name.clone()
+                    };
+                    self.insert_image_from_bytes(fname, mime.to_string(), raw);
+                }
+            }
+        }
+
+        // Dosya pencere üzerine sürüklenirken görsel bırakma katmanı göster
+        let hovered_files = ctx.input(|i| i.raw.hovered_files.clone());
+        if !hovered_files.is_empty() {
+            let is_img = hovered_files.iter().any(|hf| {
+                hf.path
+                    .as_deref()
+                    .map(is_supported_image_path)
+                    .unwrap_or(false)
+                    || hf.mime.starts_with("image/")
+            });
+            let screen = ctx.screen_rect();
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("anvilwrite_drop_overlay"),
+            ));
+            painter.rect_filled(
+                screen,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(15, 23, 42, 130),
+            );
+            let box_r = Rect::from_center_size(screen.center(), Vec2::new(420.0, 96.0));
+            painter.rect_filled(box_r, CornerRadius::same(10), Color32::from_rgb(24, 90, 189));
+            painter.rect_stroke(
+                box_r,
+                CornerRadius::same(10),
+                Stroke::new(2.0_f32, Color32::WHITE),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                box_r.center(),
+                egui::Align2::CENTER_CENTER,
+                if is_img {
+                    "Görseli belgeye gömmek için buraya bırakın (PNG / JPG)"
+                } else {
+                    "Belgeyi açmak veya görseli eklemek için buraya bırakın"
+                },
+                bold_font(14.0),
+                Color32::WHITE,
+            );
         }
 
         // Kapanış onayı (yalnızca gerçekten kaydedilmemiş değişiklik varsa!)
@@ -1973,4 +2135,21 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     (y + if m <= 2 { 1 } else { 0 }, m as u32, d as u32)
+}
+
+fn is_supported_image_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg"))
+        .unwrap_or(false)
+}
+
+fn detect_image_mime_from_bytes(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some(("image/png", "png"))
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some(("image/jpeg", "jpg"))
+    } else {
+        None
+    }
 }

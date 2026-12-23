@@ -322,56 +322,221 @@ fn draw_templates_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     let pal = app.palette();
     let mut open = true;
     let mut chosen = None;
-    egui::Window::new("Hazır Belge Şablonları Galerisi")
+
+    // Seçili şablonun gerçek belgesini yalnızca değiştiğinde üret ve önbellekle (sıfır kare başı yük!)
+    let sel = app.selected_template;
+    let needs_rebuild = app
+        .template_preview_cache
+        .as_ref()
+        .map(|(cached_t, _)| *cached_t != sel)
+        .unwrap_or(true);
+    if needs_rebuild {
+        let preview_doc = sel.build(&app.settings.default_font, &app.settings.author_name);
+        app.template_preview_cache = Some((sel, preview_doc));
+    }
+
+    let resp = egui::Window::new("Hazır Belge Şablonları Galerisi")
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
+        .auto_sized()
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
-            ui.set_width(480.0);
+            ui.set_width(824.0);
             ui.label(
-                egui::RichText::new("Yeni bir belge başlatmak için hazır şablon seçin:")
-                    .font(regular_font(12.0))
-                    .color(pal.text_muted),
+                egui::RichText::new(
+                    "Bir şablon seçerek canlı A4 önizlemesini inceleyin; çift tıklayarak veya 'Bu Şablonla Oluştur' ile yeni sekmede açın:",
+                )
+                .font(regular_font(11.5))
+                .color(pal.text_muted),
             );
             ui.add_space(8.0);
-            for &tpl in DocumentTemplate::ALL {
-                let card = egui::Frame::new()
-                    .fill(pal.input_bg)
-                    .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
-                    .corner_radius(CornerRadius::same(7))
-                    .inner_margin(egui::Margin::symmetric(12, 8));
-                card.show(ui, |ui| {
-                    ui.set_width(452.0);
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(
-                                egui::RichText::new(tpl.label_tr())
-                                    .font(bold_font(12.8))
-                                    .color(pal.text_primary),
-                            );
-                            ui.label(
-                                egui::RichText::new(tpl.desc_tr())
-                                    .font(regular_font(11.0))
-                                    .color(pal.text_muted),
-                            );
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if fluent_primary_btn(ui, &pal, "Oluştur").clicked() {
-                                chosen = Some(tpl);
+
+            ui.horizontal_top(|ui| {
+                // SOL SÜTUN: 2×3 MS Word 365 Görsel A4 Küçük Resim (Thumbnail) Kartları
+                ui.vertical(|ui| {
+                    ui.set_width(422.0);
+                    let all = DocumentTemplate::ALL;
+                    for pair in all.chunks(2) {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            for &tpl in pair {
+                                let is_sel = app.selected_template == tpl;
+                                let (card_rect, card_resp) = ui.allocate_exact_size(
+                                    Vec2::new(204.0, 142.0),
+                                    Sense::click(),
+                                );
+                                if card_resp.hovered() {
+                                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                let p = ui.painter();
+                                let bg = if is_sel {
+                                    pal.btn_active_bg
+                                } else if card_resp.hovered() {
+                                    pal.btn_hover_bg
+                                } else {
+                                    pal.input_bg
+                                };
+                                let border = if is_sel {
+                                    Stroke::new(1.8_f32, pal.word_blue_bright)
+                                } else {
+                                    Stroke::new(1.0_f32, pal.ribbon_border)
+                                };
+                                p.rect_filled(card_rect, CornerRadius::same(7), bg);
+                                p.rect_stroke(
+                                    card_rect,
+                                    CornerRadius::same(7),
+                                    border,
+                                    egui::StrokeKind::Inside,
+                                );
+
+                                // Mini A4 Kağıt Önizlemesi (74 × 98 px — şablona özel gerçek mizanpaj!)
+                                let paper_rect = Rect::from_center_size(
+                                    Pos2::new(card_rect.center().x, card_rect.min.y + 58.0),
+                                    Vec2::new(74.0, 98.0),
+                                );
+                                // Kağıt gölgesi
+                                p.rect_filled(
+                                    paper_rect.translate(Vec2::new(1.5, 2.0)),
+                                    CornerRadius::same(2),
+                                    Color32::from_black_alpha(if pal.dark { 75 } else { 28 }),
+                                );
+                                p.rect_filled(paper_rect, CornerRadius::same(2), Color32::WHITE);
+                                p.rect_stroke(
+                                    paper_rect,
+                                    CornerRadius::same(2),
+                                    Stroke::new(0.8_f32, Color32::from_rgb(196, 204, 216)),
+                                    egui::StrokeKind::Inside,
+                                );
+                                paint_template_mini_thumb(p, paper_rect, tpl);
+
+                                // Alt başlık (sıfır taşma, ortalı)
+                                p.text(
+                                    Pos2::new(card_rect.center().x, card_rect.max.y - 16.0),
+                                    Align2::CENTER_CENTER,
+                                    tpl.label_tr(),
+                                    if is_sel { bold_font(11.4) } else { regular_font(11.2) },
+                                    if is_sel { pal.word_blue_bright } else { pal.text_primary },
+                                );
+
+                                if card_resp.clicked() {
+                                    app.selected_template = tpl;
+                                }
+                                if card_resp.double_clicked() {
+                                    app.selected_template = tpl;
+                                    chosen = Some(tpl);
+                                }
                             }
                         });
-                    });
+                        ui.add_space(8.0);
+                    }
                 });
-                ui.add_space(4.0);
-            }
-            ui.add_space(6.0);
-            modal_footer_row(ui, |ui| {
-                if fluent_secondary_btn(ui, &pal, "Kapat").clicked() {
-                    app.show_templates = false;
-                }
+
+                ui.add_space(10.0);
+
+                // SAĞ SÜTUN: Seçili Şablonun Canlı A4 Sayfa Önizlemesi & Detayları
+                ui.vertical(|ui| {
+                    ui.set_width(374.0);
+                    let sel_tpl = app.selected_template;
+                    let preview_doc_ref = app.template_preview_cache.as_ref().map(|(_, d)| d);
+                    let (pages_cnt, words_cnt, has_tbl, has_bib) = preview_doc_ref
+                        .map(|d| {
+                            let (_, pg) = d.compute_block_page_map();
+                            let st = d.compute_stats();
+                            let tbl = d.blocks.iter().any(|b| matches!(b, Block::Table(_)));
+                            let bib = !d.sources.is_empty();
+                            (pg.max(1), st.words, tbl, bib)
+                        })
+                        .unwrap_or((1, 0, false, false));
+
+                    ui.label(
+                        egui::RichText::new(sel_tpl.label_tr())
+                            .font(bold_font(14.0))
+                            .color(pal.word_blue_bright),
+                    );
+                    ui.label(
+                        egui::RichText::new(sel_tpl.desc_tr())
+                            .font(regular_font(11.0))
+                            .color(pal.text_muted),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(5.0, 3.0);
+                        let mut badges = vec![
+                            format!("{} Sayfa", pages_cnt),
+                            format!("{} Sözcük", words_cnt),
+                        ];
+                        if has_tbl {
+                            badges.push("Tablo".to_string());
+                        }
+                        if has_bib {
+                            badges.push("APA 7 Kaynakça".to_string());
+                        }
+                        if sel_tpl == DocumentTemplate::AcademicArticle {
+                            badges.push("Otomatik İçindekiler".to_string());
+                        }
+                        for b in badges {
+                            Frame::new()
+                                .fill(pal.btn_active_bg)
+                                .stroke(Stroke::new(0.8_f32, pal.ribbon_border))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::symmetric(7, 2))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new(b)
+                                            .font(bold_font(9.8))
+                                            .color(pal.word_blue_bright),
+                                    );
+                                });
+                        }
+                    });
+                    ui.add_space(6.0);
+
+                    // Gerçek Belge Bloklarından Canlı A4 Sayfa Önizleme Tuvali
+                    Frame::new()
+                        .fill(pal.canvas_bg)
+                        .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(352.0);
+                            ui.set_height(344.0);
+                            egui::ScrollArea::vertical()
+                                .id_salt(("anvilwrite_tpl_live_preview", sel_tpl as usize))
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    if let Some(pdoc) = preview_doc_ref {
+                                        draw_live_template_a4_preview(ui, pdoc);
+                                    }
+                                });
+                        });
+                });
+            });
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.set_height(34.0);
+                ui.label(
+                    egui::RichText::new("İpucu: Bir şablona çift tıklayarak anında yeni sekmede açabilirsiniz.")
+                        .font(regular_font(10.8))
+                        .color(pal.text_muted),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if fluent_primary_btn(ui, &pal, "Bu Şablonla Oluştur").clicked() {
+                        chosen = Some(app.selected_template);
+                    }
+                    if fluent_secondary_btn(ui, &pal, "Kapat").clicked() {
+                        app.show_templates = false;
+                    }
+                });
             });
         });
+
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
     if let Some(tpl) = chosen {
         app.open_template_tab(tpl);
         app.show_templates = false;
@@ -379,6 +544,406 @@ fn draw_templates_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     if !open {
         app.show_templates = false;
     }
+}
+
+/// Her şablon kartının içindeki mini A4 kağıdına şablona özgü vektör sayfa önizlemesi çizer.
+fn paint_template_mini_thumb(p: &egui::Painter, r: Rect, tpl: DocumentTemplate) {
+    let x0 = r.min.x + 8.0;
+    let x1 = r.max.x - 8.0;
+    let w = (x1 - x0).max(20.0);
+    let y = r.min.y + 8.0;
+    let ink = Color32::from_rgb(51, 65, 85);
+    let muted = Color32::from_rgb(176, 186, 200);
+    let soft = Color32::from_rgb(218, 226, 236);
+    let blue = Color32::from_rgb(24, 90, 189);
+    let navy = Color32::from_rgb(27, 54, 93);
+
+    match tpl {
+        DocumentTemplate::Blank => {
+            // Temiz A4 kenar boşluğu köşeleri + mavi imleç çizgisi
+            p.rect_stroke(
+                r.shrink(8.0),
+                CornerRadius::ZERO,
+                Stroke::new(0.6_f32, soft),
+                egui::StrokeKind::Inside,
+            );
+            p.line_segment(
+                [Pos2::new(x0 + 3.0, y + 4.0), Pos2::new(x0 + 3.0, y + 14.0)],
+                Stroke::new(1.4_f32, blue),
+            );
+        }
+        DocumentTemplate::AcademicArticle => {
+            // Akademik kapak / başlık + ÖZET + 1. Giriş + mini tablo
+            p.rect_filled(Rect::from_min_size(Pos2::new(x0 + 6.0, y), Vec2::new(w - 12.0, 4.5)), CornerRadius::same(1), navy);
+            p.rect_filled(Rect::from_min_size(Pos2::new(x0 + 14.0, y + 7.5), Vec2::new(w - 28.0, 2.5)), CornerRadius::same(1), muted);
+            p.line_segment([Pos2::new(x0, y + 14.0), Pos2::new(x1, y + 14.0)], Stroke::new(0.8_f32, blue));
+            p.rect_filled(Rect::from_min_size(Pos2::new(x0 + 18.0, y + 18.0), Vec2::new(w - 36.0, 3.0)), CornerRadius::same(1), blue);
+            for i in 0..3 {
+                p.rect_filled(
+                    Rect::from_min_size(Pos2::new(x0, y + 24.0 + i as f32 * 5.0), Vec2::new(w, 2.2)),
+                    CornerRadius::same(1),
+                    muted,
+                );
+            }
+            p.rect_filled(Rect::from_min_size(Pos2::new(x0, y + 43.0), Vec2::new(w * 0.52, 3.2)), CornerRadius::same(1), blue);
+            for i in 0..2 {
+                p.rect_filled(
+                    Rect::from_min_size(Pos2::new(x0, y + 49.0 + i as f32 * 4.5), Vec2::new(w, 2.2)),
+                    CornerRadius::same(1),
+                    muted,
+                );
+            }
+            // Mini akademik tablo
+            let tbl_r = Rect::from_min_size(Pos2::new(x0, y + 61.0), Vec2::new(w, 16.0));
+            p.rect_filled(Rect::from_min_size(tbl_r.min, Vec2::new(w, 5.0)), CornerRadius::ZERO, Color32::from_rgb(228, 238, 250));
+            p.rect_stroke(tbl_r, CornerRadius::ZERO, Stroke::new(0.6_f32, muted), egui::StrokeKind::Inside);
+            p.line_segment([Pos2::new(tbl_r.center().x, tbl_r.min.y), Pos2::new(tbl_r.center().x, tbl_r.max.y)], Stroke::new(0.5_f32, muted));
+            p.rect_filled(Rect::from_min_size(Pos2::new(r.center().x - 6.0, r.max.y - 7.0), Vec2::new(12.0, 2.0)), CornerRadius::same(1), soft);
+        }
+        DocumentTemplate::Petition => {
+            // Resmi Dilekçe: ortalı kurum başlığı + sağ tarih + girintili paragraflar + sağ imza
+            p.rect_filled(Rect::from_min_size(Pos2::new(x0 + 8.0, y + 2.0), Vec2::new(w - 16.0, 3.5)), CornerRadius::same(1), ink);
+            p.rect_filled(Rect::from_min_size(Pos2::new(x1 - 18.0, y + 10.0), Vec2::new(18.0, 2.2)), CornerRadius::same(1), muted);
+            for row in 0..5 {
+                let indent = if row == 0 || row == 3 { 8.0 } else { 0.0 };
+                p.rect_filled(
+                    Rect::from_min_size(Pos2::new(x0 + indent, y + 20.0 + row as f32 * 6.0), Vec2::new(w - indent, 2.3)),
+                    CornerRadius::same(1),
+                    muted,
+                );
+            }
+            // Sağ alt imza + sol alt iletişim
+            p.rect_filled(Rect::from_min_size(Pos2::new(x1 - 22.0, y + 58.0), Vec2::new(22.0, 2.5)), CornerRadius::same(1), ink);
+            p.rect_filled(Rect::from_min_size(Pos2::new(x1 - 18.0, y + 63.0), Vec2::new(18.0, 2.0)), CornerRadius::same(1), muted);
+            p.rect_filled(Rect::from_min_size(Pos2::new(x0, y + 73.0), Vec2::new(24.0, 2.0)), CornerRadius::same(1), soft);
+            p.rect_filled(Rect::from_min_size(Pos2::new(x0, y + 77.0), Vec2::new(20.0, 2.0)), CornerRadius::same(1), soft);
+        }
+        DocumentTemplate::Resume => {
+            // Modern CV: üst mavi şerit + isim + bölümler ve madde işaretleri
+            p.rect_filled(
+                Rect::from_min_size(r.min, Vec2::new(r.width(), 19.0)),
+                CornerRadius { nw: 2, ne: 2, sw: 0, se: 0 },
+                blue,
+            );
+            p.rect_filled(Rect::from_min_size(Pos2::new(x0, r.min.y + 5.0), Vec2::new(w * 0.62, 4.0)), CornerRadius::same(1), Color32::WHITE);
+            p.rect_filled(Rect::from_min_size(Pos2::new(x0, r.min.y + 11.5), Vec2::new(w * 0.48, 2.0)), CornerRadius::same(1), Color32::from_rgb(196, 222, 255));
+            let mut cy = r.min.y + 25.0;
+            for _ in 0..3 {
+                p.rect_filled(Rect::from_min_size(Pos2::new(x0, cy), Vec2::new(w * 0.42, 3.0)), CornerRadius::same(1), blue);
+                p.line_segment([Pos2::new(x0, cy + 4.5), Pos2::new(x1, cy + 4.5)], Stroke::new(0.6_f32, soft));
+                for b in 0..2 {
+                    p.circle_filled(Pos2::new(x0 + 2.0, cy + 9.0 + b as f32 * 5.5), 1.3, ink);
+                    p.rect_filled(Rect::from_min_size(Pos2::new(x0 + 6.0, cy + 8.0 + b as f32 * 5.5), Vec2::new(w - 8.0, 2.2)), CornerRadius::same(1), muted);
+                }
+                cy += 22.0;
+            }
+        }
+        DocumentTemplate::MeetingMinutes => {
+            // Toplantı Tutanağı: başlık + bilgi kutusu + karar tablosu
+            p.rect_filled(Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w * 0.68, 4.2)), CornerRadius::same(1), navy);
+            p.rect_filled(Rect::from_min_size(Pos2::new(x0, y + 8.0), Vec2::new(w, 14.0)), CornerRadius::same(2), Color32::from_rgb(241, 245, 249));
+            p.rect_filled(Rect::from_min_size(Pos2::new(x0 + 3.0, y + 11.0), Vec2::new(w * 0.55, 2.2)), CornerRadius::same(1), muted);
+            p.rect_filled(Rect::from_min_size(Pos2::new(x0 + 3.0, y + 16.0), Vec2::new(w * 0.72, 2.2)), CornerRadius::same(1), muted);
+            for i in 0..3 {
+                p.circle_filled(Pos2::new(x0 + 2.0, y + 29.0 + i as f32 * 6.0), 1.3, blue);
+                p.rect_filled(Rect::from_min_size(Pos2::new(x0 + 6.0, y + 28.0 + i as f32 * 6.0), Vec2::new(w - 8.0, 2.2)), CornerRadius::same(1), muted);
+            }
+            let tbl_r = Rect::from_min_size(Pos2::new(x0, y + 48.0), Vec2::new(w, 28.0));
+            p.rect_filled(Rect::from_min_size(tbl_r.min, Vec2::new(w, 7.0)), CornerRadius::ZERO, blue);
+            p.rect_stroke(tbl_r, CornerRadius::ZERO, Stroke::new(0.7_f32, muted), egui::StrokeKind::Inside);
+            for r_i in 1..3 {
+                let ry = tbl_r.min.y + 7.0 + r_i as f32 * 7.0;
+                p.line_segment([Pos2::new(tbl_r.min.x, ry), Pos2::new(tbl_r.max.x, ry)], Stroke::new(0.5_f32, soft));
+            }
+        }
+        DocumentTemplate::CorporateReport => {
+            // Kurumsal Rapor: lacivert kapak bandı + KPI vurgusu + özet tablo
+            p.rect_filled(
+                Rect::from_min_size(r.min, Vec2::new(r.width(), 22.0)),
+                CornerRadius { nw: 2, ne: 2, sw: 0, se: 0 },
+                navy,
+            );
+            p.rect_filled(Rect::from_min_size(Pos2::new(x0, r.min.y + 7.0), Vec2::new(w * 0.76, 4.2)), CornerRadius::same(1), Color32::WHITE);
+            p.rect_filled(Rect::from_min_size(Pos2::new(x0, r.min.y + 14.0), Vec2::new(w * 0.44, 2.0)), CornerRadius::same(1), Color32::from_rgb(147, 197, 253));
+            // Vurgu kutusu
+            p.rect_filled(Rect::from_min_size(Pos2::new(x0, r.min.y + 28.0), Vec2::new(w, 12.0)), CornerRadius::same(2), Color32::from_rgb(236, 243, 252));
+            p.rect_filled(Rect::from_min_size(Pos2::new(x0, r.min.y + 28.0), Vec2::new(2.5, 12.0)), CornerRadius::same(1), blue);
+            for i in 0..3 {
+                p.rect_filled(Rect::from_min_size(Pos2::new(x0, r.min.y + 45.0 + i as f32 * 5.0), Vec2::new(w, 2.2)), CornerRadius::same(1), muted);
+            }
+            let tbl_r = Rect::from_min_size(Pos2::new(x0, r.min.y + 64.0), Vec2::new(w, 22.0));
+            p.rect_filled(Rect::from_min_size(tbl_r.min, Vec2::new(w, 6.0)), CornerRadius::ZERO, Color32::from_rgb(219, 234, 254));
+            p.rect_stroke(tbl_r, CornerRadius::ZERO, Stroke::new(0.7_f32, muted), egui::StrokeKind::Inside);
+        }
+    }
+}
+
+/// Sağ önizleme bölmesinde seçili şablonun GERÇEK `Document` içeriğini ölçekli beyaz A4 kağıdında gösterir.
+fn draw_live_template_a4_preview(ui: &mut egui::Ui, doc: &anvilwrite_core::Document) {
+    let paper_w = 320.0;
+    let paper_bg = doc
+        .page_setup
+        .page_color
+        .map(|c| Color32::from_rgb(c.r, c.g, c.b))
+        .unwrap_or(Color32::WHITE);
+    let ink = Color32::from_rgb(24, 28, 36);
+    let muted = Color32::from_rgb(100, 116, 139);
+
+    ui.vertical_centered(|ui| {
+        Frame::new()
+            .fill(paper_bg)
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(196, 204, 216)))
+            .shadow(egui::Shadow {
+                offset: [0, 3],
+                blur: 10,
+                spread: 0,
+                color: Color32::from_black_alpha(38),
+            })
+            .inner_margin(Margin::symmetric(18, 16))
+            .show(ui, |ui| {
+                ui.set_width(paper_w - 36.0);
+                ui.set_min_height(310.0);
+
+                if !doc.page_setup.header_text.trim().is_empty() {
+                    ui.with_layout(egui::Layout::top_down(egui::Align::RIGHT), |ui| {
+                        ui.label(
+                            egui::RichText::new(doc.page_setup.header_text.trim())
+                                .font(regular_font(7.8))
+                                .color(muted),
+                        );
+                    });
+                    ui.add_space(4.0);
+                }
+
+                let mut page_num = 1usize;
+                let max_blocks = 34usize;
+                for (idx, block) in doc.blocks.iter().take(max_blocks).enumerate() {
+                    match block {
+                        Block::PageBreak => {
+                            page_num += 1;
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new(format!("──────────  Sayfa {}  ──────────", page_num))
+                                    .font(regular_font(7.5))
+                                    .color(Color32::from_rgb(148, 163, 184)),
+                            );
+                            ui.add_space(6.0);
+                        }
+                        Block::HorizontalRule => {
+                            let (hr_r, _) =
+                                ui.allocate_exact_size(Vec2::new(paper_w - 40.0, 6.0), Sense::hover());
+                            ui.painter().line_segment(
+                                [
+                                    Pos2::new(hr_r.min.x, hr_r.center().y),
+                                    Pos2::new(hr_r.max.x, hr_r.center().y),
+                                ],
+                                Stroke::new(0.8_f32, Color32::from_rgb(203, 213, 225)),
+                            );
+                        }
+                        Block::Paragraph(p) => {
+                            let raw = p.plain_text();
+                            if raw.trim().is_empty() && doc.blocks.len() == 1 {
+                                ui.add_space(12.0);
+                                ui.label(
+                                    egui::RichText::new("Temiz A4 sayfası — doğrudan yazmaya başlayabilirsiniz.")
+                                        .font(regular_font(9.2))
+                                        .color(muted),
+                                );
+                                continue;
+                            }
+                            if raw.trim().is_empty() {
+                                ui.add_space(4.0);
+                                continue;
+                            }
+                            let st = p.primary_style();
+                            let sz = (st.font_size * 0.68).clamp(7.8, 15.0);
+                            let font = if st.bold { bold_font(sz) } else { regular_font(sz) };
+                            let col = st
+                                .color
+                                .map(|c| Color32::from_rgb(c.r, c.g, c.b))
+                                .unwrap_or(ink);
+                            let hp = doc.heading_number_prefix(idx);
+                            let bullet = match p.list_kind {
+                                anvilwrite_core::ListKind::Bullet => "• ",
+                                anvilwrite_core::ListKind::Numbered => "1. ",
+                                anvilwrite_core::ListKind::None => "",
+                            };
+                            let display_txt = if !hp.is_empty() && !raw.trim_start().starts_with(hp.trim()) {
+                                format!("{}{}{}", bullet, hp, raw)
+                            } else {
+                                format!("{}{}", bullet, raw)
+                            };
+                            let preview_txt = if display_txt.chars().count() > 160 {
+                                format!("{}…", display_txt.chars().take(158).collect::<String>())
+                            } else {
+                                display_txt
+                            };
+                            let align = match p.alignment {
+                                Alignment::Center => egui::Align::Center,
+                                Alignment::Right => egui::Align::RIGHT,
+                                Alignment::Left | Alignment::Justify => egui::Align::LEFT,
+                            };
+                            let shd = p
+                                .shading
+                                .map(|c| Color32::from_rgb(c.r, c.g, c.b))
+                                .unwrap_or(Color32::TRANSPARENT);
+                            Frame::new()
+                                .fill(shd)
+                                .corner_radius(CornerRadius::same(2))
+                                .inner_margin(if p.shading.is_some() {
+                                    Margin::symmetric(4, 2)
+                                } else {
+                                    Margin::ZERO
+                                })
+                                .show(ui, |ui| {
+                                    ui.with_layout(egui::Layout::top_down(align), |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(preview_txt).font(font).color(col),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
+                                });
+                            ui.add_space(2.0);
+                        }
+                        Block::Table(tbl) => {
+                            if !tbl.caption.trim().is_empty() {
+                                ui.label(
+                                    egui::RichText::new(tbl.caption.trim())
+                                        .font(bold_font(8.0))
+                                        .color(ink),
+                                );
+                            }
+                            let cols = tbl.col_count().max(1);
+                            let cw = ((paper_w - 44.0) / cols as f32).max(32.0);
+                            Frame::new()
+                                .stroke(Stroke::new(0.7_f32, Color32::from_rgb(186, 196, 210)))
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                    for (ri, row) in tbl.rows.iter().take(5).enumerate() {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                            for cell in row {
+                                                if cell.merged_hidden {
+                                                    continue;
+                                                }
+                                                let bg = cell
+                                                    .shading
+                                                    .map(|c| Color32::from_rgb(c.r, c.g, c.b))
+                                                    .unwrap_or(if ri == 0 && tbl.header_row {
+                                                        Color32::from_rgb(236, 243, 252)
+                                                    } else {
+                                                        Color32::WHITE
+                                                    });
+                                                Frame::new()
+                                                    .fill(bg)
+                                                    .stroke(Stroke::new(
+                                                        0.4_f32,
+                                                        Color32::from_rgb(208, 216, 226),
+                                                    ))
+                                                    .inner_margin(Margin::symmetric(3, 2))
+                                                    .show(ui, |ui| {
+                                                        ui.set_width(cw * cell.col_span.max(1) as f32);
+                                                        let t_short: String = cell.text.chars().take(16).collect();
+                                                        ui.label(
+                                                            egui::RichText::new(t_short)
+                                                                .font(if ri == 0 && tbl.header_row {
+                                                                    bold_font(7.6)
+                                                                } else {
+                                                                    regular_font(7.4)
+                                                                })
+                                                                .color(ink),
+                                                        );
+                                                    });
+                                            }
+                                        });
+                                    }
+                                });
+                            ui.add_space(4.0);
+                        }
+                        Block::Image(im) => {
+                            Frame::new()
+                                .fill(Color32::from_rgb(241, 245, 249))
+                                .stroke(Stroke::new(0.8_f32, Color32::from_rgb(203, 213, 225)))
+                                .corner_radius(CornerRadius::same(3))
+                                .inner_margin(Margin::symmetric(8, 10))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new(if im.caption.is_empty() {
+                                            format!("[Görsel: {}]", im.filename)
+                                        } else {
+                                            im.caption.clone()
+                                        })
+                                        .font(regular_font(8.0))
+                                        .color(muted),
+                                    );
+                                });
+                            ui.add_space(4.0);
+                        }
+                        Block::Callout(cb) => {
+                            let acc = cb.kind.accent_color();
+                            let bg = cb.kind.bg_color();
+                            Frame::new()
+                                .fill(Color32::from_rgb(bg.r, bg.g, bg.b))
+                                .stroke(Stroke::new(0.8_f32, Color32::from_rgb(acc.r, acc.g, acc.b)))
+                                .corner_radius(CornerRadius::same(3))
+                                .inner_margin(Margin::symmetric(6, 4))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new(&cb.title)
+                                            .font(bold_font(8.2))
+                                            .color(Color32::from_rgb(acc.r, acc.g, acc.b)),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(&cb.body)
+                                            .font(regular_font(7.6))
+                                            .color(ink),
+                                    );
+                                });
+                            ui.add_space(4.0);
+                        }
+                        Block::Chart(ch) => {
+                            ui.label(
+                                egui::RichText::new(format!("[Grafik: {}]", ch.title))
+                                    .font(bold_font(8.0))
+                                    .color(Color32::from_rgb(24, 90, 189)),
+                            );
+                        }
+                        Block::Equation(eq) => {
+                            ui.label(
+                                egui::RichText::new(eq.pretty_unicode())
+                                    .font(bold_font(9.0))
+                                    .color(ink),
+                            );
+                        }
+                    }
+                }
+                if doc.blocks.len() > max_blocks {
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "… ve {} blok daha (belgeyi oluşturduğunuzda tamamı açılır)",
+                            doc.blocks.len() - max_blocks
+                        ))
+                        .font(regular_font(7.8))
+                        .color(muted),
+                    );
+                }
+
+                if doc.page_setup.show_page_numbers || !doc.page_setup.footer_text.trim().is_empty() {
+                    ui.add_space(10.0);
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                        let ft = if doc.page_setup.footer_text.trim().is_empty() {
+                            "Sayfa 1".to_string()
+                        } else {
+                            format!("{} — Sayfa 1", doc.page_setup.footer_text.trim())
+                        };
+                        ui.label(egui::RichText::new(ft).font(regular_font(7.5)).color(muted));
+                    });
+                }
+            });
+    });
 }
 
 fn draw_watermark_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
