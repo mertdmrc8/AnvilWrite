@@ -1266,3 +1266,97 @@ fn test_v324_ctrl_p_opens_print_modal_and_bicim_button_opens_image_menu() {
         "Biçim menüsü ekranda görünür olmalı!"
     );
 }
+
+#[test]
+fn test_v326_print_preview_centered_and_multipage_filtering() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    // 1. Dikey ve Yatay modda Yazdır önizleme kağıdı sahne içine %100 sığmalı ve tam ortalanmalı!
+    app.open_print_modal();
+    for orient in [
+        anvilwrite_core::Orientation::Portrait,
+        anvilwrite_core::Orientation::Landscape,
+    ] {
+        app.doc.page_setup.orientation = orient;
+        run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+        run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+        let stage = app
+            .telemetry
+            .last_print_stage_rect
+            .expect("AnvilWrite baskı önizleme sahnesi kaydedilmeliydi");
+        let paper = app
+            .telemetry
+            .last_print_paper_rect
+            .expect("AnvilWrite baskı önizleme kağıdı kaydedilmeliydi");
+        assert!(
+            stage.contains_rect(paper),
+            "AnvilWrite kağıt ({:?}) sahneden taşmamalı! stage={:?}, paper={:?}",
+            orient,
+            stage,
+            paper
+        );
+        assert!(
+            (paper.center().x - stage.center().x).abs() <= 1.5,
+            "AnvilWrite kağıt yatayda tam ortalanmalı! stage_cx={}, paper_cx={}",
+            stage.center().x,
+            paper.center().x
+        );
+        assert!(
+            (paper.center().y - stage.center().y).abs() <= 1.5,
+            "AnvilWrite kağıt dikeyde tam ortalanmalı! stage_cy={}, paper_cy={}",
+            stage.center().y,
+            paper.center().y
+        );
+        assert!(paper.width() >= 240.0, "Kağıt genişliği makul olmalı: {}", paper.width());
+    }
+
+    // 2. Sayfa aralığı ayrıştırıcı doğrulaması ("1, 3, 5-6" ve geçersiz aralık)
+    assert_eq!(
+        AnvilWriteApp::parse_print_page_range("1, 3, 5-6", 8).unwrap(),
+        vec![1, 3, 5, 6]
+    );
+    assert_eq!(
+        AnvilWriteApp::format_print_page_selection(&[1, 2, 3, 5, 7, 8]),
+        "1-3, 5, 7-8"
+    );
+    assert!(AnvilWriteApp::parse_print_page_range("9", 4).is_err());
+
+    // 3. 4 sayfalık belgede "1, 3-4" seçilince Sayfa 2 kesinlikle yazdırma çıktısında olmamalı!
+    app.doc.blocks.clear();
+    for p in 1..=4 {
+        if p > 1 {
+            app.doc.blocks.push(anvilwrite_core::Block::PageBreak);
+        }
+        let para = anvilwrite_core::Paragraph::with_text(
+            p as u64,
+            format!("BELGE_SAYFA_{}_ICERIK", p),
+            anvilwrite_core::TextStyle::default(),
+        );
+        app.doc.blocks.push(anvilwrite_core::Block::Paragraph(para));
+    }
+    let pages = AnvilWriteApp::split_doc_into_print_pages(&app.doc);
+    assert_eq!(pages.len(), 4, "4 sayfa tespit edilmeliydi");
+
+    app.print_range_mode = 2;
+    app.print_page_range = "1, 3-4".to_string();
+    let html_path = app
+        .print_current_document()
+        .expect("Çoklu sayfa HTML yazdırma çıktısı üretilmeliydi");
+    let html = std::fs::read_to_string(&html_path).unwrap();
+    assert!(html.contains("BELGE_SAYFA_1_ICERIK"), "Sayfa 1 çıktıda olmalı");
+    assert!(!html.contains("BELGE_SAYFA_2_ICERIK"), "Sayfa 2 çıktıda olmamalı!");
+    assert!(html.contains("BELGE_SAYFA_3_ICERIK"), "Sayfa 3 çıktıda olmalı");
+    assert!(html.contains("BELGE_SAYFA_4_ICERIK"), "Sayfa 4 çıktıda olmalı");
+
+    // 4. "Geçerli Sayfa" modu (Sayfa 2 önizlenirken yalnızca Sayfa 2 yazdırılmalı!)
+    app.print_range_mode = 1;
+    app.print_preview_page = 1;
+    let html_path2 = app
+        .print_current_document()
+        .expect("Geçerli sayfa yazdırma çıktısı üretilmeliydi");
+    let html2 = std::fs::read_to_string(&html_path2).unwrap();
+    assert!(!html2.contains("BELGE_SAYFA_1_ICERIK"), "Sayfa 1 dışlanmalı");
+    assert!(html2.contains("BELGE_SAYFA_2_ICERIK"), "Yalnızca Sayfa 2 basılmalı");
+    assert!(!html2.contains("BELGE_SAYFA_3_ICERIK"), "Sayfa 3 dışlanmalı");
+}

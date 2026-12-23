@@ -173,6 +173,8 @@ pub struct LayoutTelemetry {
     pub page_footer_rect: Option<Rect>,
     pub rendered_page_count: usize,
     pub last_modal_rect: Option<Rect>,
+    pub last_print_stage_rect: Option<Rect>,
+    pub last_print_paper_rect: Option<Rect>,
     pub context_menu_rect: Option<Rect>,
     pub mini_toolbar_rect: Option<Rect>,
     pub last_cursor_icon: Option<egui::CursorIcon>,
@@ -1173,6 +1175,218 @@ impl AnvilWriteApp {
         self.show_print_modal = true;
     }
 
+    /// Sayfa aralığı ifadesini (`"1, 3, 5-8"`, `"2-4; 7"`, `"5-3"`) 1-tabanlı sıralı ve tekil listeye ayrıştırır.
+    pub fn parse_print_page_range(spec: &str, max_page: usize) -> Result<Vec<usize>, String> {
+        let max_p = max_page.max(1);
+        let trimmed = spec.trim();
+        if trimmed.is_empty() {
+            return Err("En az bir sayfa numarası girin (ör. 1, 3, 5-7)".to_string());
+        }
+        let mut set = std::collections::BTreeSet::new();
+        for raw_part in trimmed.split(|c| c == ',' || c == ';') {
+            let part = raw_part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            if let Some((a_str, b_str)) = part.split_once('-') {
+                let a = a_str
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| format!("Geçersiz aralık: '{}'", part))?;
+                let b = b_str
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| format!("Geçersiz aralık: '{}'", part))?;
+                if a == 0 || b == 0 || a > max_p || b > max_p {
+                    return Err(format!(
+                        "Sayfa aralığı 1 ile {} arasında olmalıdır ('{}')",
+                        max_p, part
+                    ));
+                }
+                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                for p in lo..=hi {
+                    set.insert(p);
+                }
+            } else {
+                let p = part
+                    .parse::<usize>()
+                    .map_err(|_| format!("Geçersiz sayfa numarası: '{}'", part))?;
+                if p == 0 || p > max_p {
+                    return Err(format!("Sayfa {} geçersiz (toplam {} sayfa)", p, max_p));
+                }
+                set.insert(p);
+            }
+        }
+        if set.is_empty() {
+            return Err("En az bir sayfa seçilmelidir".to_string());
+        }
+        Ok(set.into_iter().collect())
+    }
+
+    /// Sıralı 1-tabanlı sayfa listesini kompakt metne dönüştürür (`[1, 2, 3, 5, 7, 8]` -> `"1-3, 5, 7-8"`).
+    pub fn format_print_page_selection(pages: &[usize]) -> String {
+        if pages.is_empty() {
+            return String::new();
+        }
+        let mut sorted = pages.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let mut parts: Vec<String> = Vec::new();
+        let mut start = sorted[0];
+        let mut prev = sorted[0];
+        for &p in &sorted[1..] {
+            if p == prev + 1 {
+                prev = p;
+            } else {
+                if start == prev {
+                    parts.push(start.to_string());
+                } else {
+                    parts.push(format!("{}-{}", start, prev));
+                }
+                start = p;
+                prev = p;
+            }
+        }
+        if start == prev {
+            parts.push(start.to_string());
+        } else {
+            parts.push(format!("{}-{}", start, prev));
+        }
+        parts.join(", ")
+    }
+
+    /// Belge bloklarını baskı sayfalarına böler (manuel `PageBreak` / `page_break_before` + otomatik taşma).
+    pub fn split_doc_into_print_pages(doc: &Document) -> Vec<Vec<usize>> {
+        let (_w_mm, h_mm) = doc.page_setup.dimensions_mm();
+        let usable_pt = ((h_mm - doc.page_setup.margins.top_mm - doc.page_setup.margins.bottom_mm)
+            * 2.8346)
+            .max(240.0);
+        let mut pages: Vec<Vec<usize>> = vec![Vec::new()];
+        let mut used_pt = 0.0_f32;
+
+        for (idx, b) in doc.blocks.iter().enumerate() {
+            match b {
+                Block::PageBreak => {
+                    pages.push(Vec::new());
+                    used_pt = 0.0;
+                }
+                Block::Paragraph(p) => {
+                    if p.page_break_before && !pages.last().map(|s| s.is_empty()).unwrap_or(true) {
+                        pages.push(Vec::new());
+                        used_pt = 0.0;
+                    }
+                    let txt = p.plain_text();
+                    let fs = p.primary_style().font_size.max(9.0);
+                    let chars_per_line = (460.0 / (fs * 0.52)).max(24.0);
+                    let lines = ((txt.chars().count().max(1) as f32) / chars_per_line).ceil().max(1.0);
+                    let est_h = lines * fs * p.line_spacing.max(1.0) * 1.18 + p.space_after_pt + p.space_before_pt;
+                    if used_pt > 0.0 && used_pt + est_h > usable_pt && !pages.last().unwrap().is_empty() {
+                        pages.push(Vec::new());
+                        used_pt = 0.0;
+                    }
+                    pages.last_mut().unwrap().push(idx);
+                    used_pt += est_h;
+                }
+                Block::Table(t) => {
+                    let est_h = (t.rows.len().max(1) as f32) * 22.0 + 16.0;
+                    if used_pt > 0.0 && used_pt + est_h > usable_pt && !pages.last().unwrap().is_empty() {
+                        pages.push(Vec::new());
+                        used_pt = 0.0;
+                    }
+                    pages.last_mut().unwrap().push(idx);
+                    used_pt += est_h;
+                }
+                Block::Image(im) => {
+                    let est_h = im.height_pt.clamp(40.0, usable_pt * 0.85) + 14.0;
+                    if used_pt > 0.0 && used_pt + est_h > usable_pt && !pages.last().unwrap().is_empty() {
+                        pages.push(Vec::new());
+                        used_pt = 0.0;
+                    }
+                    pages.last_mut().unwrap().push(idx);
+                    used_pt += est_h;
+                }
+                Block::Chart(_) => {
+                    let est_h = 180.0;
+                    if used_pt > 0.0 && used_pt + est_h > usable_pt && !pages.last().unwrap().is_empty() {
+                        pages.push(Vec::new());
+                        used_pt = 0.0;
+                    }
+                    pages.last_mut().unwrap().push(idx);
+                    used_pt += est_h;
+                }
+                Block::Callout(_) => {
+                    let est_h = 68.0;
+                    if used_pt > 0.0 && used_pt + est_h > usable_pt && !pages.last().unwrap().is_empty() {
+                        pages.push(Vec::new());
+                        used_pt = 0.0;
+                    }
+                    pages.last_mut().unwrap().push(idx);
+                    used_pt += est_h;
+                }
+                Block::Equation(_) => {
+                    let est_h = 36.0;
+                    if used_pt > 0.0 && used_pt + est_h > usable_pt && !pages.last().unwrap().is_empty() {
+                        pages.push(Vec::new());
+                        used_pt = 0.0;
+                    }
+                    pages.last_mut().unwrap().push(idx);
+                    used_pt += est_h;
+                }
+                Block::HorizontalRule => {
+                    pages.last_mut().unwrap().push(idx);
+                    used_pt += 16.0;
+                }
+            }
+        }
+        pages
+    }
+
+    /// Geçerli Yazdır penceresi ayarlarına göre yazdırılacak 1-tabanlı sayfa listesini döndürür.
+    pub fn resolved_selected_print_pages(&self, total_pages: usize) -> Vec<usize> {
+        let total = total_pages.max(1);
+        match self.print_range_mode {
+            1 => vec![self.print_preview_page.min(total - 1) + 1],
+            2 => Self::parse_print_page_range(&self.print_page_range, total).unwrap_or_default(),
+            _ => (1..=total).collect(),
+        }
+    }
+
+    /// Yalnızca seçilen baskı sayfalarını (`Tüm Sayfalar` / `Geçerli Sayfa` / `Özel Aralık: 1, 3, 5-8`)
+    /// içeren filtrelenmiş bir `Document` oluşturur — hem HTML Yazdır hem de PDF dışa aktarım bunu kullanır!
+    pub fn build_filtered_print_document(&self) -> Document {
+        let pages = Self::split_doc_into_print_pages(&self.doc);
+        let total = pages.len().max(1);
+        let selected = self.resolved_selected_print_pages(total);
+        if self.print_range_mode == 0 || selected.is_empty() || selected.len() == total {
+            return self.doc.clone();
+        }
+        let mut filtered = self.doc.clone();
+        filtered.blocks.clear();
+        for (i, &pnum) in selected.iter().enumerate() {
+            if i > 0 {
+                filtered.blocks.push(Block::PageBreak);
+            }
+            if let Some(slice) = pages.get(pnum.saturating_sub(1)) {
+                for &b_idx in slice {
+                    if let Some(blk) = self.doc.blocks.get(b_idx) {
+                        filtered.blocks.push(blk.clone());
+                    }
+                }
+            }
+        }
+        if filtered.blocks.is_empty() {
+            let st = TextStyle {
+                font_family: self.doc.default_font.clone(),
+                font_size: self.doc.default_font_size,
+                ..TextStyle::default()
+            };
+            filtered
+                .blocks
+                .push(Block::Paragraph(anvilwrite_core::Paragraph::with_text(1, "", st)));
+        }
+        filtered
+    }
+
     /// Belgeyi tek tıkla doğrudan Windows Yazdır iletişim kutusuna gönderir (`Ctrl+Shift+P`).
     pub fn print_current_document(&mut self) -> Option<PathBuf> {
         let dir = std::env::temp_dir().join("AnvilWrite_Print");
@@ -1186,9 +1400,10 @@ impl AnvilWriteApp {
         let base = if safe_name.is_empty() { "Belge" } else { &safe_name };
         let html_path = dir.join(format!("{}_print.html", base));
         let pdf_path = dir.join(format!("{}_print.pdf", base));
-        let _ = anvilwrite_io::pdf_writer::write_pdf(&self.doc, &pdf_path);
+        let print_doc = self.build_filtered_print_document();
+        let _ = anvilwrite_io::pdf_writer::write_pdf(&print_doc, &pdf_path);
         match anvilwrite_io::text_formats::write_printable_html_with_options(
-            &self.doc,
+            &print_doc,
             &html_path,
             true,
         ) {
@@ -1202,8 +1417,17 @@ impl AnvilWriteApp {
                         .creation_flags(CREATE_NO_WINDOW)
                         .spawn();
                 }
-                self.status_message =
-                    "Yazdırma önizlemesi ve Windows Yazdır penceresi hazırlandı.".to_string();
+                let pages = Self::split_doc_into_print_pages(&self.doc);
+                let sel = self.resolved_selected_print_pages(pages.len());
+                self.status_message = format!(
+                    "Yazdırma hazırlandı ({} sayfa: {}) — Windows Yazdır penceresi açıldı.",
+                    sel.len().max(1),
+                    if sel.is_empty() {
+                        "Tümü".to_string()
+                    } else {
+                        Self::format_print_page_selection(&sel)
+                    }
+                );
                 Some(html_path)
             }
             Err(e) => {
@@ -1247,7 +1471,8 @@ impl AnvilWriteApp {
             .add_filter("PDF Belgesi (*.pdf)", &["pdf"])
             .save_file()
         {
-            match anvilwrite_io::pdf_writer::write_pdf(&self.doc, &path) {
+            let print_doc = self.build_filtered_print_document();
+            match anvilwrite_io::pdf_writer::write_pdf(&print_doc, &path) {
                 Ok(()) => {
                     self.status_message = format!("PDF başarıyla oluşturuldu: {}", path.display());
                 }

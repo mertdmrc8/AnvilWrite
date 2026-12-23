@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "anvilwrite-app"
-version = "3.2.5"
+version = "3.2.6"
 dependencies = [
  "anvilwrite-core",
  "anvilwrite-io",
@@ -88,14 +88,14 @@ dependencies = [
 
 [[package]]
 name = "anvilwrite-core"
-version = "3.2.5"
+version = "3.2.6"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "anvilwrite-io"
-version = "3.2.5"
+version = "3.2.6"
 dependencies = [
  "anvilwrite-core",
  "encoding_rs",

@@ -3268,40 +3268,52 @@ fn draw_password_modals(app: &mut AnvilWriteApp, ctx: &egui::Context) {
 }
 
 /// UI/UX Pro Max — MS Word 365 tarzı Yazdır Penceresi (`Ctrl+P`):
-/// Sabit oranlı (860×540, sıfır boşluk), Yazıcı/Kopya/Aralık/Kağıt/Yönlendirme/Kenar + Gerçek Canlı Baskı Önizlemesi!
+/// AnvilGrid ile birebir uyumlu iki sütunlu tasarım, tam ortalanmış gerçek Dikey/Yatay kağıt baskı önizlemesi
+/// ve etkileşimli çoklu sayfa / sayfa aralığı seçici (`1, 3, 5-8` + tıklanabilir sayfa çipleri)!
 fn draw_print_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     if !app.show_print_modal {
         return;
     }
     let pal = app.palette();
     let mut open = app.show_print_modal;
-    let page_slices = split_doc_into_print_pages(&app.doc);
+    let page_slices = AnvilWriteApp::split_doc_into_print_pages(&app.doc);
     let total_pages = page_slices.len().max(1);
     app.print_preview_page = app.print_preview_page.min(total_pages - 1);
+
+    let custom_parse = if app.print_range_mode == 2 {
+        Some(AnvilWriteApp::parse_print_page_range(
+            &app.print_page_range,
+            total_pages,
+        ))
+    } else {
+        None
+    };
+    let selected_pages = app.resolved_selected_print_pages(total_pages);
+    let can_print = !selected_pages.is_empty();
 
     let resp = egui::Window::new("Yazdır — AnvilWrite (Ctrl+P)")
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
-        .fixed_size(Vec2::new(860.0, 515.0))
+        .fixed_size(Vec2::new(876.0, 530.0))
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.horizontal_top(|ui| {
-                // ── SOL SÜTUN: MS Word 365 Yazdırma Ayarları (336 px) ──
+                // ── SOL SÜTUN: MS Word 365 Yazdırma Ayarları (344 px) ──
                 ui.vertical(|ui| {
-                    ui.set_width(336.0);
+                    ui.set_width(344.0);
                     egui::ScrollArea::vertical()
                         .id_salt("anvilwrite_print_settings_scroll")
-                        .max_height(432.0)
+                        .max_height(446.0)
                         .show(ui, |ui| {
                             ui.label(
                                 egui::RichText::new("Yazıcı ve Kopya")
-                                    .font(bold_font(12.5))
+                                    .font(bold_font(12.2))
                                     .color(pal.word_blue_bright),
                             );
                             ui.add_space(4.0);
                             egui::ComboBox::from_id_salt("anvilwrite_print_printer_combo")
-                                .width(322.0)
+                                .width(328.0)
                                 .selected_text(&app.print_selected_printer)
                                 .show_ui(ui, |ui| {
                                     let list = app.print_printers.clone();
@@ -3314,7 +3326,7 @@ fn draw_print_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                         }
                                     }
                                 });
-                            ui.add_space(6.0);
+                            ui.add_space(5.0);
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new("Kopya Sayısı:").font(bold_font(11.0)));
                                 ui.add(
@@ -3328,26 +3340,96 @@ fn draw_print_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             ui.separator();
                             ui.add_space(6.0);
 
+                            // ── SAYFA ARALIĞI VE ÇOKLU SAYFA SEÇİMİ ──
                             ui.label(
-                                egui::RichText::new("Sayfa Aralığı ve Düzen")
-                                    .font(bold_font(12.5))
+                                egui::RichText::new("Sayfa Aralığı ve Seçimi")
+                                    .font(bold_font(12.2))
                                     .color(pal.word_blue_bright),
                             );
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
-                                ui.radio_value(&mut app.print_range_mode, 0, "Tüm Sayfalar");
-                                ui.radio_value(&mut app.print_range_mode, 1, "Özel Aralık");
+                                if print_seg_btn(ui, &pal, "Tüm Sayfalar", app.print_range_mode == 0)
+                                    .clicked()
+                                {
+                                    app.print_range_mode = 0;
+                                }
+                                if print_seg_btn(ui, &pal, "Geçerli Sayfa", app.print_range_mode == 1)
+                                    .clicked()
+                                {
+                                    app.print_range_mode = 1;
+                                }
+                                if print_seg_btn(ui, &pal, "Özel / Seç", app.print_range_mode == 2)
+                                    .clicked()
+                                {
+                                    app.print_range_mode = 2;
+                                    if app.print_page_range.trim().is_empty() {
+                                        app.print_page_range = if total_pages > 1 {
+                                            format!("1-{}", total_pages)
+                                        } else {
+                                            "1".to_string()
+                                        };
+                                    }
+                                }
                             });
-                            if app.print_range_mode == 1 {
-                                ui.add_space(3.0);
+
+                            if app.print_range_mode == 2 {
+                                ui.add_space(4.0);
                                 ui.add(
                                     egui::TextEdit::singleline(&mut app.print_page_range)
-                                        .desired_width(322.0)
-                                        .hint_text(format!("Ör: 1-{} veya 1, 3, 5", total_pages)),
+                                        .desired_width(328.0)
+                                        .hint_text(format!(
+                                            "Ör: 1, 3, 5-{} (veya sağdan sayfa tıklayın)",
+                                            total_pages
+                                        )),
+                                );
+                                match &custom_parse {
+                                    Some(Ok(v)) => {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "Yazdırılacak ({} sayfa): {}",
+                                                v.len(),
+                                                AnvilWriteApp::format_print_page_selection(v)
+                                            ))
+                                            .font(regular_font(10.2))
+                                            .color(pal.word_blue_bright),
+                                        );
+                                    }
+                                    Some(Err(err)) => {
+                                        ui.label(
+                                            egui::RichText::new(err)
+                                                .font(regular_font(10.2))
+                                                .color(Color32::from_rgb(220, 68, 68)),
+                                        );
+                                    }
+                                    None => {}
+                                }
+                            } else {
+                                let info = if app.print_range_mode == 1 {
+                                    format!(
+                                        "Yalnızca geçerli sayfa ({} / {}) yazdırılacak.",
+                                        app.print_preview_page + 1,
+                                        total_pages
+                                    )
+                                } else {
+                                    format!("Toplam {} sayfanın tamamı yazdırılacak.", total_pages)
+                                };
+                                ui.label(
+                                    egui::RichText::new(info)
+                                        .font(regular_font(10.2))
+                                        .color(pal.text_muted),
                                 );
                             }
 
                             ui.add_space(8.0);
+                            ui.separator();
+                            ui.add_space(6.0);
+
+                            ui.label(
+                                egui::RichText::new("Düzen ve Kağıt")
+                                    .font(bold_font(12.2))
+                                    .color(pal.word_blue_bright),
+                            );
+                            ui.add_space(4.0);
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new("Yönlendirme:").font(bold_font(11.0)));
                                 let is_port = app.doc.page_setup.orientation
@@ -3369,7 +3451,7 @@ fn draw_print_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
                                 egui::ComboBox::from_id_salt("anvilwrite_print_pagesize")
-                                    .width(184.0)
+                                    .width(188.0)
                                     .selected_text(app.doc.page_setup.size.label_tr())
                                     .show_ui(ui, |ui| {
                                         for &ps in PageSize::ALL {
@@ -3395,7 +3477,7 @@ fn draw_print_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                     "Kenar: Normal"
                                 };
                                 egui::ComboBox::from_id_salt("anvilwrite_print_margins")
-                                    .width(130.0)
+                                    .width(132.0)
                                     .selected_text(m_lbl)
                                     .show_ui(ui, |ui| {
                                         for (lbl, preset) in [
@@ -3426,21 +3508,22 @@ fn draw_print_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                 app.mark_modified();
                             }
 
-                            ui.add_space(10.0);
+                            ui.add_space(8.0);
                             Frame::new()
                                 .fill(pal.input_bg)
                                 .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
                                 .corner_radius(CornerRadius::same(6))
-                                .inner_margin(Margin::symmetric(10, 8))
+                                .inner_margin(Margin::symmetric(10, 7))
                                 .show(ui, |ui| {
                                     ui.label(
                                         egui::RichText::new(format!(
-                                            "{} sayfa • {} sözcük • {}",
+                                            "{} sayfa ({} seçili) • {} sözcük • {}",
                                             total_pages,
+                                            selected_pages.len(),
                                             app.stats.words,
                                             app.doc.page_setup.size.label_tr()
                                         ))
-                                        .font(regular_font(10.8))
+                                        .font(regular_font(10.5))
                                         .color(pal.text_muted),
                                     );
                                 });
@@ -3456,18 +3539,20 @@ fn draw_print_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         } else {
                             "Yazdır"
                         };
-                        if fluent_primary_btn(ui, &pal, primary_lbl).clicked() {
-                            app.show_print_modal = false;
-                            if is_pdf_printer {
-                                app.export_pdf_dialog();
-                            } else {
-                                app.print_current_document();
+                        ui.add_enabled_ui(can_print, |ui| {
+                            if fluent_primary_btn(ui, &pal, primary_lbl).clicked() {
+                                app.show_print_modal = false;
+                                if is_pdf_printer {
+                                    app.export_pdf_dialog();
+                                } else {
+                                    app.print_current_document();
+                                }
                             }
-                        }
-                        if fluent_secondary_btn(ui, &pal, "PDF Olarak Kaydet...").clicked() {
-                            app.show_print_modal = false;
-                            app.export_pdf_dialog();
-                        }
+                            if fluent_secondary_btn(ui, &pal, "PDF Olarak Kaydet...").clicked() {
+                                app.show_print_modal = false;
+                                app.export_pdf_dialog();
+                            }
+                        });
                         if fluent_secondary_btn(ui, &pal, "Kapat").clicked() {
                             app.show_print_modal = false;
                         }
@@ -3477,6 +3562,8 @@ fn draw_print_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 ui.add_space(10.0);
 
                 // ── SAĞ SÜTUN: Gerçek Kağıt Baskı Önizlemesi (Şablon İpucu Metni YOK!) ──
+                // KRİTİK: `horizontal_top` içinde `Frame::show` yatay düzeni miras alır;
+                // içini mutlaka `ui.vertical(...)` ile sarmalayarak başlık + ortalanmış kağıt + sayfa çiplerini dikey diz!
                 Frame::new()
                     .fill(if pal.dark {
                         Color32::from_rgb(18, 21, 26)
@@ -3487,9 +3574,17 @@ fn draw_print_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
-                        ui.set_min_size(Vec2::new(488.0, 474.0));
-                        ui.set_max_size(Vec2::new(488.0, 474.0));
-                        draw_real_print_page_preview(ui, &pal, app, &page_slices);
+                        ui.vertical(|ui| {
+                            ui.set_min_size(Vec2::new(492.0, 484.0));
+                            ui.set_max_size(Vec2::new(492.0, 484.0));
+                            draw_real_print_page_preview(
+                                ui,
+                                &pal,
+                                app,
+                                &page_slices,
+                                &selected_pages,
+                            );
+                        });
                     });
             });
         });
@@ -3502,7 +3597,7 @@ fn draw_print_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
 }
 
 fn print_seg_btn(ui: &mut egui::Ui, pal: &WordPalette, label: &str, active: bool) -> egui::Response {
-    let w = (label.chars().count() as f32 * 7.2 + 20.0).max(56.0);
+    let w = (label.chars().count() as f32 * 6.8 + 18.0).max(52.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -3526,94 +3621,160 @@ fn print_seg_btn(ui: &mut egui::Ui, pal: &WordPalette, label: &str, active: bool
         rect.center(),
         Align2::CENTER_CENTER,
         label,
-        bold_font(11.0),
+        bold_font(10.6),
         fg,
     );
     resp
 }
 
-fn split_doc_into_print_pages(doc: &anvilwrite_core::Document) -> Vec<Vec<usize>> {
-    let mut pages: Vec<Vec<usize>> = vec![Vec::new()];
-    for (idx, b) in doc.blocks.iter().enumerate() {
-        match b {
-            Block::PageBreak => pages.push(Vec::new()),
-            Block::Paragraph(p) if p.page_break_before => {
-                if !pages.last().map(|s| s.is_empty()).unwrap_or(true) {
-                    pages.push(Vec::new());
-                }
-                pages.last_mut().unwrap().push(idx);
-            }
-            _ => pages.last_mut().unwrap().push(idx),
+fn toggle_writer_print_page(
+    app: &mut AnvilWriteApp,
+    page_num: usize,
+    total_pages: usize,
+    current_selected: &[usize],
+    exclusive_start_from_all: bool,
+) {
+    let mut set: std::collections::BTreeSet<usize> = current_selected.iter().copied().collect();
+    if app.print_range_mode == 0 && exclusive_start_from_all {
+        set.clear();
+        set.insert(page_num);
+    } else if set.contains(&page_num) {
+        if set.len() > 1 {
+            set.remove(&page_num);
         }
+    } else {
+        set.insert(page_num);
     }
-    pages
+    let list: Vec<usize> = set.into_iter().collect();
+    if list.len() == total_pages {
+        app.print_range_mode = 0;
+        app.print_page_range.clear();
+    } else {
+        app.print_range_mode = 2;
+        app.print_page_range = AnvilWriteApp::format_print_page_selection(&list);
+    }
 }
 
 /// Gerçek baskı önizlemesi: boş belgede hiçbir şablon ipucu yazısı göstermez;
-/// gerçek A4/Letter/Dikey/Yatay kağıt oranı, kenar boşluğu, üst/alt bilgi ve belge bloklarını çizer!
+/// tam ortalanmış gerçek A4/Letter/A5/Legal Dikey/Yatay kağıt, kenar boşluğu, üst/alt bilgi,
+/// belge blokları ve etkileşimli çoklu sayfa seçici çubuğunu çizer!
 fn draw_real_print_page_preview(
     ui: &mut egui::Ui,
     pal: &WordPalette,
     app: &mut AnvilWriteApp,
     page_slices: &[Vec<usize>],
+    selected_pages: &[usize],
 ) {
     let total_pages = page_slices.len().max(1);
     let cur_idx = app.print_preview_page.min(total_pages - 1);
     let page_num = cur_idx + 1;
     let landscape = app.doc.page_setup.orientation == anvilwrite_core::Orientation::Landscape;
+    let is_selected = selected_pages.contains(&page_num);
 
+    // 1. Üst Önizleme Başlık Çubuğu (tam genişlik 492px)
     ui.horizontal(|ui| {
+        ui.set_width(492.0);
         ui.label(
             egui::RichText::new(format!(
                 "Baskı Önizleme — {} ({})",
                 app.doc.page_setup.size.label_tr().split(' ').next().unwrap_or("A4"),
                 if landscape { "Yatay" } else { "Dikey" }
             ))
-            .font(bold_font(11.8))
+            .font(bold_font(11.6))
             .color(pal.text_primary),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // Geçerli sayfayı yazdırmaya dahil et / çıkar hapı
+            let inc_lbl = if is_selected { "Seçili" } else { "Atla" };
+            let (tr, tresp) = ui.allocate_exact_size(Vec2::new(52.0, 22.0), Sense::click());
+            if tresp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            ui.painter().rect_filled(
+                tr,
+                CornerRadius::same(11),
+                if is_selected { pal.word_blue } else { pal.input_bg },
+            );
+            ui.painter().rect_stroke(
+                tr,
+                CornerRadius::same(11),
+                Stroke::new(
+                    1.0_f32,
+                    if is_selected { pal.word_blue_bright } else { pal.ribbon_border },
+                ),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                tr.center(),
+                Align2::CENTER_CENTER,
+                inc_lbl,
+                bold_font(9.8),
+                if is_selected { Color32::WHITE } else { pal.text_muted },
+            );
+            if tresp
+                .on_hover_text("Bu sayfayı yazdırma listesine ekle / çıkar")
+                .clicked()
+            {
+                toggle_writer_print_page(app, page_num, total_pages, selected_pages, false);
+            }
+
+            ui.add_space(4.0);
             let (rr, rresp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-            if rresp.hovered() {
+            if rresp.hovered() && cur_idx + 1 < total_pages {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 ui.painter().rect_filled(rr, CornerRadius::same(4), pal.btn_hover_bg);
             }
-            paint_chevron_right(ui.painter(), rr.center(), pal.text_primary);
+            paint_chevron_right(
+                ui.painter(),
+                rr.center(),
+                if cur_idx + 1 < total_pages { pal.text_primary } else { pal.text_muted },
+            );
             if rresp.on_hover_text("Sonraki Sayfa").clicked() && cur_idx + 1 < total_pages {
                 app.print_preview_page = cur_idx + 1;
             }
 
             ui.label(
                 egui::RichText::new(format!("Sayfa {} / {}", page_num, total_pages))
-                    .font(bold_font(10.8))
+                    .font(bold_font(10.6))
                     .color(pal.text_muted),
             );
 
             let (lr, lresp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-            if lresp.hovered() {
+            if lresp.hovered() && cur_idx > 0 {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 ui.painter().rect_filled(lr, CornerRadius::same(4), pal.btn_hover_bg);
             }
-            paint_chevron_left(ui.painter(), lr.center(), pal.text_primary);
+            paint_chevron_left(
+                ui.painter(),
+                lr.center(),
+                if cur_idx > 0 { pal.text_primary } else { pal.text_muted },
+            );
             if lresp.on_hover_text("Önceki Sayfa").clicked() && cur_idx > 0 {
                 app.print_preview_page = cur_idx - 1;
             }
         });
     });
 
-    ui.add_space(6.0);
+    ui.add_space(8.0);
 
-    let (paper_w, paper_h) = if landscape {
-        (444.0_f32, 314.0_f32)
-    } else {
-        (292.0_f32, 412.0_f32)
-    };
-    let avail = ui.available_size();
-    let (stage_rect, _) = ui.allocate_exact_size(
-        Vec2::new(avail.x, (avail.y - 4.0).max(paper_h + 10.0)),
-        Sense::hover(),
-    );
+    // 2. Ortalanmış Kağıt Önizleme Sahnesi (tam genişlik 492px, sıfır taşma!)
+    let stage_w = 492.0_f32;
+    let stage_h = 412.0_f32;
+    let (stage_rect, _) = ui.allocate_exact_size(Vec2::new(stage_w, stage_h), Sense::hover());
+
+    // Gerçek belge kağıt oranına göre sahneye kusursuz sığdır
+    let (mm_w, mm_h) = app.doc.page_setup.dimensions_mm();
+    let max_pw = stage_w - 28.0;
+    let max_ph = stage_h - 22.0;
+    let fit = (max_pw / mm_w.max(1.0)).min(max_ph / mm_h.max(1.0));
+    let paper_w = (mm_w * fit).round();
+    let paper_h = (mm_h * fit).round();
     let paper_rect = Rect::from_center_size(stage_rect.center(), Vec2::new(paper_w, paper_h));
+
+    // Telemetri: testler kağıdın sahne içine tam oturduğunu ve ortalandığını doğrular!
+    app.telemetry.last_print_stage_rect = Some(stage_rect);
+    app.telemetry.last_print_paper_rect = Some(paper_rect);
+
     let paper_bg = app
         .doc
         .page_setup
@@ -3631,11 +3792,18 @@ fn draw_real_print_page_preview(
     painter.rect_stroke(
         paper_rect,
         CornerRadius::same(2),
-        Stroke::new(1.0_f32, Color32::from_rgb(192, 200, 210)),
+        Stroke::new(
+            1.2_f32,
+            if is_selected {
+                Color32::from_rgb(192, 200, 210)
+            } else {
+                Color32::from_rgb(200, 120, 120)
+            },
+        ),
         egui::StrokeKind::Inside,
     );
 
-    let scale = (paper_w / 794.0).clamp(0.32, 0.65);
+    let scale = (paper_w / (mm_w * 3.7795).max(300.0)).clamp(0.28, 0.65);
     let pad_x = (app.doc.page_setup.margins.left_mm * 2.834 * scale).clamp(14.0, 42.0);
     let pad_y = (app.doc.page_setup.margins.top_mm * 2.834 * scale).clamp(14.0, 40.0);
     let inner = Rect::from_min_max(
@@ -3829,4 +3997,102 @@ fn draw_real_print_page_preview(
             );
         }
     }
+
+    // Sayfa yazdırma kapsamı dışındaysa açık görsel uyarı rozeti göster
+    if !is_selected {
+        painter.rect_filled(
+            paper_rect,
+            CornerRadius::same(2),
+            Color32::from_rgba_unmultiplied(15, 23, 42, 42),
+        );
+        let badge = Rect::from_center_size(
+            Pos2::new(paper_rect.center().x, paper_rect.min.y + 18.0),
+            Vec2::new(174.0, 22.0),
+        );
+        painter.rect_filled(badge, CornerRadius::same(11), Color32::from_rgb(185, 56, 56));
+        painter.text(
+            badge.center(),
+            Align2::CENTER_CENTER,
+            "Bu sayfa yazdırılmayacak",
+            bold_font(10.0),
+            Color32::WHITE,
+        );
+    }
+
+    ui.add_space(6.0);
+
+    // 3. Alt Çoklu Sayfa Seçici Çubuğu (UI/UX Pro Max — tek tıkla birden fazla sayfa seç!)
+    ui.horizontal(|ui| {
+        ui.set_width(492.0);
+        ui.label(
+            egui::RichText::new("Sayfalar:")
+                .font(bold_font(10.2))
+                .color(pal.text_muted),
+        );
+        egui::ScrollArea::horizontal()
+            .id_salt("anvilwrite_print_page_chips")
+            .max_width(370.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for p in 1..=total_pages {
+                        let p_sel = selected_pages.contains(&p);
+                        let p_cur = p == page_num;
+                        let (cr, cresp) = ui.allocate_exact_size(Vec2::new(26.0, 22.0), Sense::click());
+                        if cresp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        let fill = if p_sel {
+                            pal.word_blue
+                        } else if cresp.hovered() {
+                            pal.btn_hover_bg
+                        } else {
+                            pal.input_bg
+                        };
+                        let stroke_col = if p_cur {
+                            if pal.dark {
+                                Color32::WHITE
+                            } else {
+                                Color32::from_rgb(15, 23, 42)
+                            }
+                        } else if p_sel {
+                            pal.word_blue_bright
+                        } else {
+                            pal.ribbon_border
+                        };
+                        ui.painter().rect_filled(cr, CornerRadius::same(5), fill);
+                        ui.painter().rect_stroke(
+                            cr,
+                            CornerRadius::same(5),
+                            Stroke::new(if p_cur { 1.6_f32 } else { 1.0_f32 }, stroke_col),
+                            egui::StrokeKind::Inside,
+                        );
+                        ui.painter().text(
+                            cr.center(),
+                            Align2::CENTER_CENTER,
+                            p.to_string(),
+                            bold_font(10.2),
+                            if p_sel { Color32::WHITE } else { pal.text_primary },
+                        );
+                        let tip = if app.print_range_mode == 0 {
+                            format!("Sayfa {}'i seç (çoklu seçim için diğer sayfalara da tıklayın)", p)
+                        } else if p_sel {
+                            format!("Sayfa {} seçili — kaldırmak için tıklayın", p)
+                        } else {
+                            format!("Sayfa {}'i yazdırmaya ekle", p)
+                        };
+                        if cresp.on_hover_text(tip).clicked() {
+                            app.print_preview_page = p - 1;
+                            toggle_writer_print_page(app, p, total_pages, selected_pages, true);
+                        }
+                    }
+                });
+            });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if app.print_range_mode != 0 && ui.small_button("Tümü").clicked() {
+                app.print_range_mode = 0;
+                app.print_page_range.clear();
+            }
+        });
+    });
 }
