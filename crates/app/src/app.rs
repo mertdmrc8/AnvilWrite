@@ -140,6 +140,9 @@ pub struct LayoutTelemetry {
     pub status_left_end_x: f32,
     pub status_right_start_x: f32,
     pub ribbon_group_rects: Vec<(String, Rect)>,
+    pub page_blocks_rect: Option<Rect>,
+    pub page_footer_rect: Option<Rect>,
+    pub last_modal_rect: Option<Rect>,
     pub context_menu_rect: Option<Rect>,
     pub mini_toolbar_rect: Option<Rect>,
     pub last_cursor_icon: Option<egui::CursorIcon>,
@@ -1055,10 +1058,44 @@ impl AnvilWriteApp {
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         let ctrl = ctx.input(|i| i.modifiers.ctrl && !i.modifiers.alt);
+        let ctrl_alt = ctx.input(|i| i.modifiers.ctrl && i.modifiers.alt);
         let shift = ctx.input(|i| i.modifiers.shift);
+
+        // Ctrl+Alt+... MS Word kısayolları (Başlık 1–3 ve Yeni Yorum)
+        if ctrl_alt {
+            if ctx.input(|i| i.key_pressed(Key::Num1)) {
+                self.apply_paragraph_named_style(ParagraphStyle::Heading1);
+            } else if ctx.input(|i| i.key_pressed(Key::Num2)) {
+                self.apply_paragraph_named_style(ParagraphStyle::Heading2);
+            } else if ctx.input(|i| i.key_pressed(Key::Num3)) {
+                self.apply_paragraph_named_style(ParagraphStyle::Heading3);
+            } else if ctx.input(|i| i.key_pressed(Key::M)) {
+                self.comment_draft.clear();
+                self.show_comment_modal = true;
+            }
+            return;
+        }
+
         if !ctrl {
             if ctx.input(|i| i.key_pressed(Key::F11)) {
                 self.focus_mode = !self.focus_mode;
+            } else if ctx.input(|i| i.key_pressed(Key::F12)) {
+                self.save_as_dialog();
+            } else if shift && ctx.input(|i| i.key_pressed(Key::F3)) {
+                // MS Word Shift+F3: Türkçe küçük → Başlık → BÜYÜK harf döngüsü
+                if let Some(p) = self.doc.blocks.get(self.active_block).and_then(|b| b.as_paragraph()) {
+                    let cur = p.plain_text();
+                    let upper = anvilwrite_core::transform_text_tr(&cur, CaseTransform::Uppercase);
+                    let lower = anvilwrite_core::transform_text_tr(&cur, CaseTransform::Lowercase);
+                    let next_mode = if cur == upper {
+                        CaseTransform::Lowercase
+                    } else if cur == lower {
+                        CaseTransform::TitleCase
+                    } else {
+                        CaseTransform::Uppercase
+                    };
+                    self.transform_active_case(next_mode);
+                }
             }
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.active_popup = ActivePopup::None;
@@ -1070,6 +1107,7 @@ impl AnvilWriteApp {
             }
             return;
         }
+
         if ctx.input(|i| i.key_pressed(Key::S)) {
             if shift {
                 self.save_as_dialog();
@@ -1079,7 +1117,19 @@ impl AnvilWriteApp {
         } else if ctx.input(|i| i.key_pressed(Key::O)) {
             self.open_dialog();
         } else if ctx.input(|i| i.key_pressed(Key::N)) {
-            self.new_document();
+            if shift {
+                self.apply_paragraph_named_style(ParagraphStyle::Normal);
+            } else {
+                self.new_document();
+            }
+        } else if ctx.input(|i| i.key_pressed(Key::P)) {
+            self.export_pdf_dialog();
+        } else if ctx.input(|i| i.key_pressed(Key::Enter)) {
+            self.snapshot_before_edit();
+            let next = self.doc.insert_page_break_after(self.active_block);
+            self.active_block = next;
+            self.focus_block = Some(next);
+            self.status_message = "Sayfa sonu eklendi (Ctrl+Enter).".to_string();
         } else if ctx.input(|i| i.key_pressed(Key::T)) {
             self.open_new_tab();
         } else if ctx.input(|i| i.key_pressed(Key::W)) {
@@ -1106,13 +1156,64 @@ impl AnvilWriteApp {
         } else if ctx.input(|i| i.key_pressed(Key::Comma)) {
             self.show_settings = true;
         } else if ctx.input(|i| i.key_pressed(Key::L)) {
-            self.set_active_alignment(Alignment::Left);
+            if shift {
+                self.toggle_active_list(ListKind::Bullet);
+            } else {
+                self.set_active_alignment(Alignment::Left);
+            }
         } else if ctx.input(|i| i.key_pressed(Key::E)) {
-            self.set_active_alignment(Alignment::Center);
+            if shift {
+                self.doc.track_changes_enabled = !self.doc.track_changes_enabled;
+                if self.doc.track_changes_enabled {
+                    self.show_review_panel = true;
+                }
+            } else {
+                self.set_active_alignment(Alignment::Center);
+            }
         } else if ctx.input(|i| i.key_pressed(Key::R)) {
             self.set_active_alignment(Alignment::Right);
         } else if ctx.input(|i| i.key_pressed(Key::J)) {
             self.set_active_alignment(Alignment::Justify);
+        } else if ctx.input(|i| i.key_pressed(Key::Space)) {
+            if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
+                self.snapshot_before_edit();
+                let df = self.doc.default_font.clone();
+                let ds = self.doc.default_font_size;
+                if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {
+                    p.clear_formatting(&df, ds);
+                }
+            }
+        } else if ctx.input(|i| i.key_pressed(Key::Num1)) {
+            self.set_active_line_spacing(1.0);
+        } else if ctx.input(|i| i.key_pressed(Key::Num2)) {
+            self.set_active_line_spacing(2.0);
+        } else if ctx.input(|i| i.key_pressed(Key::Num5)) {
+            self.set_active_line_spacing(1.5);
+        } else if shift && ctx.input(|i| i.key_pressed(Key::Num8)) {
+            self.settings.show_formatting_marks = !self.settings.show_formatting_marks;
+            self.settings.save();
+        } else if ctx.input(|i| i.key_pressed(Key::CloseBracket)) {
+            let next = (self.active_paragraph_style().font_size + 1.0).min(72.0);
+            self.mutate_active_paragraph_style(|st| st.font_size = next);
+        } else if ctx.input(|i| i.key_pressed(Key::OpenBracket)) {
+            let next = (self.active_paragraph_style().font_size - 1.0).max(8.0);
+            self.mutate_active_paragraph_style(|st| st.font_size = next);
+        } else if ctx.input(|i| i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) {
+            self.zoom = (self.zoom + 0.1).min(2.5);
+        } else if ctx.input(|i| i.key_pressed(Key::Minus)) {
+            self.zoom = (self.zoom - 0.1).max(0.5);
+        } else if ctx.input(|i| i.key_pressed(Key::Num0)) {
+            self.zoom = 1.0;
+        }
+    }
+
+    fn set_active_line_spacing(&mut self, spacing: f32) {
+        if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
+            self.snapshot_before_edit();
+            if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {
+                p.line_spacing = spacing;
+            }
+            self.status_message = format!("Satır aralığı: {:.2}x", spacing);
         }
     }
 

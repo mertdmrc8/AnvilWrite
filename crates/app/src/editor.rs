@@ -429,94 +429,137 @@ pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             });
 
                         let page_resp = page_frame.show(ui, |ui| {
-                            let base_content_w = (page_w - pad_l - pad_r).max(200.0);
-                            ui.set_min_width(base_content_w);
-                            ui.set_max_width(base_content_w);
-                            ui.set_min_height((page_min_h - pad_t - pad_b).max(320.0));
+                            // KRİTİK: `page_frame` üstteki `ui.horizontal` içindedir — sayfa içi tüm
+                            // elemanların (Üstbilgi → Paragraflar → Dipnotlar → Altbilgi) dikey dizilmesi
+                            // için mutlaka `ui.vertical` kullanılmalıdır!
+                            ui.vertical(|ui| {
+                                let base_content_w = (page_w - pad_l - pad_r).max(200.0);
+                                let min_body_h = (page_min_h - pad_t - pad_b).max(360.0);
+                                ui.set_min_width(base_content_w);
+                                ui.set_max_width(base_content_w);
+                                ui.set_min_height(min_body_h);
 
-                            if app.doc.page_setup.column_count > 1 {
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{} Sütunlu Sayfa Düzeni (.docx / HTML çıktıda çoklu sütun uygulanır)",
-                                        app.doc.page_setup.column_count
-                                    ))
-                                    .font(regular_font(9.5 * app.zoom))
-                                    .color(pal.word_blue_bright),
-                                );
-                                ui.add_space(4.0);
-                            }
+                                // Beyaz kağıtta Koyu Tema aktifken bile metin seçimi net görünsün
+                                if !dark_paper {
+                                    ui.visuals_mut().selection.bg_fill =
+                                        Color32::from_rgba_unmultiplied(24, 90, 189, 68);
+                                    ui.visuals_mut().selection.stroke =
+                                        Stroke::new(1.0_f32, Color32::from_rgb(24, 90, 189));
+                                }
 
-                            let content_w = if app.doc.page_setup.column_count > 1 {
-                                (base_content_w / (app.doc.page_setup.column_count as f32).min(2.2))
-                                    .max(220.0)
-                            } else {
-                                base_content_w
-                            };
-
-                            // Üstbilgi alanı
-                            if !app.doc.page_setup.header_text.trim().is_empty() {
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                                if app.doc.page_setup.column_count > 1 {
                                     ui.label(
-                                        egui::RichText::new(&app.doc.page_setup.header_text)
-                                            .font(regular_font(9.5 * app.zoom))
-                                            .color(Color32::from_gray(135)),
+                                        egui::RichText::new(format!(
+                                            "{} Sütunlu Sayfa Düzeni (.docx / HTML çıktıda çoklu sütun uygulanır)",
+                                            app.doc.page_setup.column_count
+                                        ))
+                                        .font(regular_font(9.5 * app.zoom))
+                                        .color(pal.word_blue_bright),
+                                    );
+                                    ui.add_space(4.0);
+                                }
+
+                                let content_w = if app.doc.page_setup.column_count > 1 {
+                                    (base_content_w
+                                        / (app.doc.page_setup.column_count as f32).min(2.2))
+                                    .max(220.0)
+                                } else {
+                                    base_content_w
+                                };
+
+                                // Üstbilgi alanı (tek yatay satır, sağa yaslı)
+                                if !app.doc.page_setup.header_text.trim().is_empty() {
+                                    ui.horizontal(|ui| {
+                                        ui.set_width(base_content_w);
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        &app.doc.page_setup.header_text,
+                                                    )
+                                                    .font(regular_font(9.5 * app.zoom))
+                                                    .color(Color32::from_gray(125)),
+                                                );
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(6.0);
+                                }
+
+                                // Belge bloklarını çiz ve etkileşimli düzenle
+                                let blocks_resp = ui.vertical(|ui| {
+                                    ui.set_width(base_content_w);
+                                    draw_document_blocks(
+                                        app,
+                                        ui,
+                                        ctx,
+                                        &pal,
+                                        content_w,
+                                        paper_text,
+                                        scroll_target,
                                     );
                                 });
-                                ui.add_space(6.0);
-                            }
+                                app.telemetry.page_blocks_rect = Some(blocks_resp.response.rect);
 
-                            // Belge bloklarını çiz ve etkileşimli düzenle
-                            draw_document_blocks(
-                                app,
-                                ui,
-                                ctx,
-                                &pal,
-                                content_w,
-                                paper_text,
-                                scroll_target,
-                            );
-
-                            // Sayfa altı Dipnotlar bölümü
-                            if !app.doc.footnotes.is_empty() {
-                                ui.add_space(16.0);
-                                ui.separator();
-                                for (fi, fn_item) in app.doc.footnotes.iter().enumerate() {
-                                    ui.label(
-                                        egui::RichText::new(format!("[{}] {}", fi + 1, fn_item.text))
+                                // Sayfa altı Dipnotlar bölümü
+                                if !app.doc.footnotes.is_empty() {
+                                    ui.add_space(16.0);
+                                    ui.separator();
+                                    for (fi, fn_item) in app.doc.footnotes.iter().enumerate() {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "[{}] {}",
+                                                fi + 1,
+                                                fn_item.text
+                                            ))
                                             .font(regular_font(9.2 * app.zoom))
                                             .color(Color32::from_gray(105)),
-                                    );
-                                }
-                            }
-
-                            // Altbilgi + Sayfa Numarası
-                            if !app.doc.page_setup.footer_text.trim().is_empty()
-                                || app.doc.page_setup.show_page_numbers
-                            {
-                                ui.add_space(24.0);
-                                let footer_str = match (
-                                    app.doc.page_setup.footer_text.trim().is_empty(),
-                                    app.doc.page_setup.show_page_numbers,
-                                ) {
-                                    (false, true) => format!(
-                                        "{}  —  Sayfa 1 / {}",
-                                        app.doc.page_setup.footer_text.trim(),
-                                        app.stats.estimated_pages
-                                    ),
-                                    (false, false) => app.doc.page_setup.footer_text.trim().to_string(),
-                                    (true, true) => {
-                                        format!("Sayfa 1 / {}", app.stats.estimated_pages)
+                                        );
                                     }
-                                    (true, false) => String::new(),
-                                };
-                                ui.vertical_centered(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(footer_str)
-                                            .font(regular_font(9.5 * app.zoom))
-                                            .color(Color32::from_gray(135)),
+                                }
+
+                                // Altbilgi + Sayfa Numarası: sayfanın en altında, tek yatay satırda ortalanır!
+                                if !app.doc.page_setup.footer_text.trim().is_empty()
+                                    || app.doc.page_setup.show_page_numbers
+                                {
+                                    let used_h = (ui.cursor().min.y - ui.min_rect().min.y).max(0.0);
+                                    let spacer = (min_body_h - used_h - 26.0).max(24.0);
+                                    ui.add_space(spacer);
+
+                                    let footer_str = match (
+                                        app.doc.page_setup.footer_text.trim().is_empty(),
+                                        app.doc.page_setup.show_page_numbers,
+                                    ) {
+                                        (false, true) => format!(
+                                            "{}  —  Sayfa 1 / {}",
+                                            app.doc.page_setup.footer_text.trim(),
+                                            app.stats.estimated_pages
+                                        ),
+                                        (false, false) => {
+                                            app.doc.page_setup.footer_text.trim().to_string()
+                                        }
+                                        (true, true) => {
+                                            format!("Sayfa 1 / {}", app.stats.estimated_pages)
+                                        }
+                                        (true, false) => String::new(),
+                                    };
+                                    let (f_rect, _) = ui.allocate_exact_size(
+                                        Vec2::new(base_content_w, 18.0),
+                                        Sense::hover(),
                                     );
-                                });
-                            }
+                                    ui.painter().text(
+                                        f_rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        footer_str,
+                                        regular_font(9.5 * app.zoom),
+                                        Color32::from_gray(130),
+                                    );
+                                    app.telemetry.page_footer_rect = Some(f_rect);
+                                } else {
+                                    app.telemetry.page_footer_rect = None;
+                                }
+                            });
                         });
 
                         // Çift çizgili kenarlık iç halkası + Yarı saydam Filigran (Watermark) katmanı
@@ -834,9 +877,10 @@ fn draw_document_blocks(
                         .text_color(txt_col)
                         .horizontal_align(align)
                         .hint_text(if idx == 0 && block_count == 1 {
-                            "Yazmaya başlayın..."
+                            egui::RichText::new("Yazmaya başlayın...")
+                                .color(Color32::from_rgb(136, 144, 158))
                         } else {
-                            ""
+                            egui::RichText::new("")
                         });
 
                     let resp = ui.add(te);

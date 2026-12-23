@@ -11,6 +11,7 @@ use crate::theme::{
 use crate::updater::{self, CURRENT_VERSION};
 
 pub fn draw_all_modals(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    app.telemetry.last_modal_rect = None;
     draw_find_replace_modal(app, ctx);
     draw_word_count_modal(app, ctx);
     draw_header_footer_modal(app, ctx);
@@ -25,6 +26,15 @@ pub fn draw_all_modals(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     draw_update_modal(app, ctx);
     draw_autorecover_modal(app, ctx);
     draw_close_confirm_modal(app, ctx);
+}
+
+/// Modal alt düğme çubuğu: sabit `34 px` yatay satır içinde sağa yaslar,
+/// böylece pencere yüksekliği ASLA ekran boyuna gereksizce uzamaz!
+fn modal_footer_row(ui: &mut egui::Ui, add_buttons: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_height(34.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add_buttons);
+    });
 }
 
 fn draw_find_replace_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
@@ -116,10 +126,11 @@ fn draw_word_count_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     let mins = st.reading_time_secs / 60;
     let secs = st.reading_time_secs % 60;
     let mut open = true;
-    egui::Window::new("Sözcük Sayımı ve Belge İstatistikleri")
+    let resp = egui::Window::new("Sözcük Sayımı ve Belge İstatistikleri")
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
+        .auto_sized()
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.set_width(320.0);
@@ -143,12 +154,15 @@ fn draw_word_count_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     }
                 });
             ui.add_space(10.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            modal_footer_row(ui, |ui| {
                 if fluent_primary_btn(ui, &pal, "Kapat").clicked() {
                     app.show_word_count = false;
                 }
             });
         });
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
     if !open {
         app.show_word_count = false;
     }
@@ -160,10 +174,11 @@ fn draw_header_footer_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     }
     let pal = app.palette();
     let mut open = true;
-    egui::Window::new("Üstbilgi ve Altbilgi Düzenle")
+    let resp = egui::Window::new("Üstbilgi ve Altbilgi Düzenle")
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
+        .auto_sized()
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.set_width(380.0);
@@ -202,12 +217,15 @@ fn draw_header_footer_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 app.mark_modified();
             }
             ui.add_space(10.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            modal_footer_row(ui, |ui| {
                 if fluent_primary_btn(ui, &pal, "Tamam").clicked() {
                     app.show_header_footer = false;
                 }
             });
         });
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
     if !open {
         app.show_header_footer = false;
     }
@@ -219,10 +237,11 @@ fn draw_hyperlink_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     }
     let pal = app.palette();
     let mut open = true;
-    egui::Window::new("Köprü (Bağlantı) Ekle")
+    let resp = egui::Window::new("Köprü (Bağlantı) Ekle")
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
+        .auto_sized()
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.set_width(360.0);
@@ -240,7 +259,7 @@ fn draw_hyperlink_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     .desired_width(340.0),
             );
             ui.add_space(10.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            modal_footer_row(ui, |ui| {
                 if fluent_primary_btn(ui, &pal, "Ekle").clicked()
                     && !app.hyperlink_url.trim().is_empty()
                 {
@@ -275,6 +294,9 @@ fn draw_hyperlink_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 }
             });
         });
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
     if !open {
         app.show_hyperlink = false;
     }
@@ -331,7 +353,7 @@ fn draw_templates_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 ui.add_space(4.0);
             }
             ui.add_space(6.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            modal_footer_row(ui, |ui| {
                 if fluent_secondary_btn(ui, &pal, "Kapat").clicked() {
                     app.show_templates = false;
                 }
@@ -352,10 +374,11 @@ fn draw_watermark_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     }
     let pal = app.palette();
     let mut open = true;
-    egui::Window::new("Filigran (Watermark) Ayarları")
+    let resp = egui::Window::new("Filigran (Watermark) Ayarları")
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
+        .auto_sized()
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.set_width(360.0);
@@ -371,7 +394,7 @@ fn draw_watermark_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
             ui.label("Özel Filigran Metni:");
             ui.add(egui::TextEdit::singleline(&mut app.watermark_draft).desired_width(340.0));
             ui.add_space(10.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            modal_footer_row(ui, |ui| {
                 if fluent_primary_btn(ui, &pal, "Uygula").clicked() {
                     let txt = app.watermark_draft.trim().to_string();
                     app.snapshot_before_edit();
@@ -389,6 +412,9 @@ fn draw_watermark_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 }
             });
         });
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
     if !open {
         app.show_watermark_modal = false;
     }
@@ -400,10 +426,11 @@ fn draw_comment_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     }
     let pal = app.palette();
     let mut open = true;
-    egui::Window::new("Yeni Yorum Ekle")
+    let resp = egui::Window::new("Yeni Yorum Ekle")
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
+        .auto_sized()
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.set_width(360.0);
@@ -414,7 +441,7 @@ fn draw_comment_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     .desired_rows(3),
             );
             ui.add_space(8.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            modal_footer_row(ui, |ui| {
                 if fluent_primary_btn(ui, &pal, "Yorum Ekle").clicked()
                     && !app.comment_draft.trim().is_empty()
                 {
@@ -437,6 +464,9 @@ fn draw_comment_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 }
             });
         });
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
     if !open {
         app.show_comment_modal = false;
     }
@@ -448,17 +478,18 @@ fn draw_footnote_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     }
     let pal = app.palette();
     let mut open = true;
-    egui::Window::new("Dipnot Ekle")
+    let resp = egui::Window::new("Dipnot Ekle")
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
+        .auto_sized()
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.set_width(360.0);
             ui.label("Dipnot metni (sayfa altında numaralanır):");
             ui.add(egui::TextEdit::singleline(&mut app.footnote_draft).desired_width(340.0));
             ui.add_space(8.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            modal_footer_row(ui, |ui| {
                 if fluent_primary_btn(ui, &pal, "Ekle").clicked()
                     && !app.footnote_draft.trim().is_empty()
                 {
@@ -480,6 +511,9 @@ fn draw_footnote_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 }
             });
         });
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
     if !open {
         app.show_footnote_modal = false;
     }
@@ -491,10 +525,11 @@ fn draw_bookmark_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     }
     let pal = app.palette();
     let mut open = true;
-    egui::Window::new("Yer İşareti (Bookmark) Ekle")
+    let resp = egui::Window::new("Yer İşareti (Bookmark) Ekle")
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
+        .auto_sized()
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.set_width(340.0);
@@ -505,7 +540,7 @@ fn draw_bookmark_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     .desired_width(320.0),
             );
             ui.add_space(8.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            modal_footer_row(ui, |ui| {
                 if fluent_primary_btn(ui, &pal, "Ekle").clicked()
                     && !app.bookmark_draft.trim().is_empty()
                 {
@@ -522,6 +557,9 @@ fn draw_bookmark_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 }
             });
         });
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
     if !open {
         app.show_bookmark_modal = false;
     }
@@ -591,7 +629,7 @@ fn draw_diff_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 }
             });
             ui.add_space(8.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            modal_footer_row(ui, |ui| {
                 if fluent_primary_btn(ui, &pal, "Kapat").clicked() {
                     app.show_diff_modal = false;
                 }
@@ -1058,10 +1096,11 @@ fn draw_update_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     }
     let pal = app.palette();
     let mut open = true;
-    egui::Window::new("AnvilWrite — Güncelleme Kontrolü")
+    let resp = egui::Window::new("AnvilWrite — Güncelleme Kontrolü")
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
+        .auto_sized()
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.set_width(380.0);
@@ -1071,8 +1110,8 @@ fn draw_update_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
             if let Some(rel) = app.update_release.clone() {
                 ui.add_space(6.0);
                 ui.label(egui::RichText::new(&rel.notes).color(pal.text_muted));
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                modal_footer_row(ui, |ui| {
                     if let Some(url) = rel.download_url {
                         if !app.update_downloading
                             && fluent_primary_btn(ui, &pal, "İndir ve Güncelle").clicked()
@@ -1093,14 +1132,17 @@ fn draw_update_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     }
                 });
             } else {
-                ui.add_space(10.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(14.0);
+                modal_footer_row(ui, |ui| {
                     if fluent_primary_btn(ui, &pal, "Tamam").clicked() {
                         app.update_dialog_open = false;
                     }
                 });
             }
         });
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
     if !open {
         app.update_dialog_open = false;
     }
@@ -1111,9 +1153,10 @@ fn draw_close_confirm_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
         return;
     }
     let pal = app.palette();
-    egui::Window::new("AnvilWrite — Değişiklikleri Kaydet")
+    let resp = egui::Window::new("AnvilWrite — Değişiklikleri Kaydet")
         .collapsible(false)
         .resizable(false)
+        .auto_sized()
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.set_width(390.0);
@@ -1130,7 +1173,7 @@ fn draw_close_confirm_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     .color(pal.text_muted),
             );
             ui.add_space(12.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            modal_footer_row(ui, |ui| {
                 if fluent_secondary_btn(ui, &pal, "İptal").clicked() {
                     app.show_close_confirm = false;
                 }
@@ -1147,6 +1190,9 @@ fn draw_close_confirm_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 }
             });
         });
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
     let _ = Color32::TRANSPARENT;
 }
 
@@ -1155,9 +1201,10 @@ fn draw_autorecover_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
         return;
     };
     let pal = app.palette();
-    egui::Window::new("AnvilWrite — Otomatik Belge Kurtarma")
+    let resp = egui::Window::new("AnvilWrite — Otomatik Belge Kurtarma")
         .collapsible(false)
         .resizable(false)
+        .auto_sized()
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.set_width(400.0);
@@ -1174,7 +1221,7 @@ fn draw_autorecover_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     .color(pal.text_muted),
             );
             ui.add_space(12.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            modal_footer_row(ui, |ui| {
                 if fluent_primary_btn(ui, &pal, "Belgeyi Kurtar").clicked() {
                     app.doc = recovered;
                     app.is_dirty = true;
@@ -1189,4 +1236,7 @@ fn draw_autorecover_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 }
             });
         });
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
 }

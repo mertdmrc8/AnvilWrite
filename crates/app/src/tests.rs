@@ -343,3 +343,59 @@ fn test_ribbon_groups_compact_never_stretch_offscreen() {
     app.apply_document_line_spacing(1.5, 10.0);
     assert!((app.doc.blocks[0].as_paragraph().unwrap().line_spacing - 1.5).abs() < 0.01);
 }
+
+#[test]
+fn test_small_modals_compact_and_page_footer_horizontal_below_blocks() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    // 1. Sayfa altbilgisi ("Sayfa 1 / 1") paragrafın SAĞINA değil ALTINA tek yatay satır olarak çizilmeli!
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    let blocks_r = app
+        .telemetry
+        .page_blocks_rect
+        .expect("Belge blok alanı ölçülmeliydi");
+    let footer_r = app
+        .telemetry
+        .page_footer_rect
+        .expect("Sayfa altbilgisi ölçülmeliydi");
+    assert!(
+        footer_r.min.y >= blocks_r.max.y - 1.0,
+        "Altbilgi paragrafın altında olmalı (sağına taşmamalı)! blocks={:?}, footer={:?}",
+        blocks_r,
+        footer_r
+    );
+    assert!(
+        footer_r.height() <= 28.0 && footer_r.width() >= 200.0,
+        "Altbilgi tek yatay satırda olmalı (harf harf dikey kırılmamalı)! footer={:?}",
+        footer_r
+    );
+
+    // 2. Güncelleme Kontrolü ve diğer küçük modallar ASLA 480px dev boşlukla uzamamalı!
+    app.update_dialog_open = true;
+    app.update_message = Some("AnvilWrite v1.3.2 zaten en güncel sürüm.".to_string());
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    let upd_r = app
+        .telemetry
+        .last_modal_rect
+        .expect("Güncelleme penceresi ölçülmeliydi");
+    assert!(
+        upd_r.height() <= 170.0,
+        "Güncelleme penceresi gereksiz uzun! height={:.1}, rect={:?}",
+        upd_r.height(),
+        upd_r
+    );
+    app.update_dialog_open = false;
+
+    app.show_close_confirm = true;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    let close_r = app.telemetry.last_modal_rect.unwrap();
+    assert!(
+        close_r.height() <= 200.0,
+        "Kapanış onayı penceresi gereksiz uzun! height={:.1}",
+        close_r.height()
+    );
+}
