@@ -1480,3 +1480,483 @@ fn test_v327_edge_autoscroll_and_full_ui_consistency_audit() {
         }
     }
 }
+
+#[test]
+fn test_v330_audit_fixes_and_ctrl_wheel_zoom() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+    let vp_size = Vec2::new(1360.0, 820.0);
+    run_frame_at(&mut app, &ctx, vp_size);
+
+    // 1. Ctrl + Fare Tekerleği ile Zoom In / Zoom Out!
+    let z0 = app.zoom;
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp_size)),
+            modifiers: egui::Modifiers::CTRL,
+            events: vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, 2.0),
+                modifiers: egui::Modifiers::CTRL,
+            }],
+            ..Default::default()
+        },
+        |c| app.render_frame(c),
+    );
+    assert!(app.zoom > z0, "AnvilWrite Ctrl+Tekerlek yukarı yakınlaştırmalı! z0={}, now={}", z0, app.zoom);
+    let z1 = app.zoom;
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp_size)),
+            modifiers: egui::Modifiers::CTRL,
+            events: vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, -2.0),
+                modifiers: egui::Modifiers::CTRL,
+            }],
+            ..Default::default()
+        },
+        |c| app.render_frame(c),
+    );
+    assert!(app.zoom < z1, "AnvilWrite Ctrl+Tekerlek aşağı uzaklaştırmalı! z1={}, now={}", z1, app.zoom);
+
+    // 2. [#1 & #2] Sekme değişiminde görsel doku önbelleği ve yazdırma aralığı sızmamalı!
+    let rgba = vec![200u8; 16 * 16 * 4];
+    assert!(app.insert_image_from_rgba(16, 16, rgba, "tab1_img"));
+    app.print_range_mode = 2;
+    app.print_page_range = "1".to_string();
+    app.open_new_tab();
+    assert!(app.image_textures.is_empty(), "Yeni sekmede eski sekmenin görsel önbelleği temizlenmeli!");
+    assert_eq!(app.print_range_mode, 0, "Yeni sekmede eski yazdırma aralığı sıfırlanmalı!");
+
+    // 3. [#4] PDF çıktısında Euro (€) ve Türkçe Ğ harfi asla çakışmamalı!
+    let mut pdf_doc = anvilwrite_core::Document::new_blank("EuroTest", "Calibri", 11.0);
+    pdf_doc.blocks[0] = anvilwrite_core::Block::Paragraph(anvilwrite_core::Paragraph::with_text(
+        1,
+        "Fiyat: 100 € — Ğğ Şş İı",
+        anvilwrite_core::TextStyle::default(),
+    ));
+    let tmp_pdf = std::env::temp_dir().join("anvilwrite_v330_euro_test.pdf");
+    anvilwrite_io::pdf_writer::write_pdf(&pdf_doc, &tmp_pdf).expect("PDF yazılabilmeli");
+    let pdf_bytes = std::fs::read(&tmp_pdf).unwrap();
+    let pdf_str = String::from_utf8_lossy(&pdf_bytes);
+    assert!(pdf_str.contains("129 /Gbreve"), "Ğ artık 129 yuvasında olmalı (0x80 Euro korunmalı!)");
+    assert!(pdf_str.contains("\\200"), "Euro 0x80 (octal 200) olarak yazılmalı");
+    assert!(pdf_str.contains("\\201"), "Ğ 129 (octal 201) olarak yazılmalı");
+
+    // 4. [Round-2 #1] save_document .awdoc uzantısını asla düz metin olarak yazmamalı!
+    let fake_awdoc = std::env::temp_dir().join("should_not_plaintext.awdoc");
+    assert!(
+        anvilwrite_io::save_document(&pdf_doc, &fake_awdoc).is_err(),
+        "save_document .awdoc dosyasını düz metin kaydetmeyi reddetmeli!"
+    );
+
+    // 5. [Round-2 #6] Yazım denetleyicisi 10 geçerli Türkçe sözcüğü asla hata saymamalı!
+    let mut sp_doc = anvilwrite_core::Document::new_blank("SpTest", "Calibri", 11.0);
+    sp_doc.blocks[0] = anvilwrite_core::Block::Paragraph(anvilwrite_core::Paragraph::with_text(
+        1,
+        "yalnızca şarj müdürlük ingilizce güncelleme psikolog şefkat tespit mevzuat yönetmelik",
+        anvilwrite_core::TextStyle::default(),
+    ));
+    let checker = anvilwrite_core::SpellChecker::new();
+    let issues = checker.check_document(&sp_doc);
+    assert!(issues.is_empty(), "Geçerli Türkçe sözcükler yanlış işaretlendi: {:?}", issues);
+
+    // 6. [Round-2 #10 & #14 & #17] Türkçe 1.250,50 tablo toplamı, Türkçe İ arama ve İçindekiler dışlama!
+    let mut tbl = anvilwrite_core::TableBlock::new(10, 3, 1);
+    tbl.rows[0][0].text = "1.250,50".to_string();
+    tbl.rows[1][0].text = "250,50".to_string();
+    tbl.rows[2][0].text = "=SUM(ABOVE)".to_string();
+    let sum_res = tbl
+        .evaluate_formula(2, 0, "=SUM(ABOVE)")
+        .expect("Tablo formülü değerlendirilmeli");
+    assert!(
+        sum_res.starts_with("1501"),
+        "Türkçe 1.250,50 + 250,50 toplamı 1501 olmalıydı, gelen: {}",
+        sum_res
+    );
+
+    let mut tr_doc = anvilwrite_core::Document::new_blank("TrFind", "Calibri", 11.0);
+    tr_doc.blocks.clear();
+    let mut toc_h = anvilwrite_core::Paragraph::with_text(1, "İçindekiler", anvilwrite_core::TextStyle::default());
+    toc_h.style = anvilwrite_core::ParagraphStyle::Heading1;
+    tr_doc.blocks.push(anvilwrite_core::Block::Paragraph(toc_h));
+    let mut h1 = anvilwrite_core::Paragraph::with_text(2, "İstanbul Şubesi Işık Raporu", anvilwrite_core::TextStyle::default());
+    h1.style = anvilwrite_core::ParagraphStyle::Heading1;
+    tr_doc.blocks.push(anvilwrite_core::Block::Paragraph(h1));
+    let outline = tr_doc.heading_outline();
+    assert_eq!(outline.len(), 1, "'İçindekiler' başlığı kendisini TOC'a almamalı!");
+    let hits = tr_doc.find_all("İSTANBUL", &anvilwrite_core::FindReplaceOptions::default());
+    assert_eq!(hits.len(), 1, "Büyük/küçük harf duyarsız Türkçe İ araması eşleşmeli!");
+
+    // 7. [#5 & #6] Modal açıkken Ctrl+Enter arkaya sayfa sonu eklememeli, Escape modalı kapatmalı & Kopya=2!
+    let before_blocks = app.doc.blocks.len();
+    app.show_find_replace = true;
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp_size)),
+            modifiers: egui::Modifiers::CTRL,
+            events: vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: Some(egui::Key::Enter),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+            ..Default::default()
+        },
+        |c| app.render_frame(c),
+    );
+    assert_eq!(app.doc.blocks.len(), before_blocks, "Modal açıkken Ctrl+Enter arkaya sayfa sonu ekledi!");
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp_size)),
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+        |c| app.render_frame(c),
+    );
+    assert!(!app.show_find_replace, "Escape açık Bul/Değiştir modalını kapatmalı!");
+
+    app.print_copies = 2;
+    let multi_copy_doc = app.build_filtered_print_document();
+    assert_eq!(
+        AnvilWriteApp::split_doc_into_print_pages(&multi_copy_doc).len(),
+        2,
+        "Kopya sayısı 2 iken 2 harmanlanmış kopya sayfası üretilmeli!"
+    );
+}
+
+#[test]
+fn test_v330_print_and_round3_audit_regressions() {
+    use anvilwrite_core::{Block, Document, TextStyle};
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    // 1. [Print #2, #5, #22] Geçerli CSS `@page`, çoklu sayfa üst/altbilgi, farklı ilk sayfa ve CSS enjeksiyon koruması!
+    app.doc.page_setup.orientation = anvilwrite_core::Orientation::Landscape;
+    app.doc.page_setup.different_first_page = true;
+    app.doc.page_setup.show_page_numbers = true;
+    app.doc.page_setup.header_text = "Üst Başlık".into();
+    app.doc.page_setup.footer_text = "Alt Bilgi".into();
+    app.doc.default_font = "Arial';}</style><script>alert(1)</script>".into();
+    app.doc.blocks.clear();
+    app.doc.push_paragraph("Kapak Sayfası", ParagraphStyle::Title);
+    app.doc.blocks.push(Block::PageBreak);
+    app.doc.push_paragraph("İkinci Sayfa İçeriği", ParagraphStyle::Normal);
+    app.doc.blocks.push(Block::PageBreak);
+    app.doc.push_paragraph("Üçüncü Sayfa İçeriği", ParagraphStyle::Normal);
+
+    let html_p = dir.path().join("print_check.html");
+    let meta = anvilwrite_io::text_formats::HtmlPrintMeta {
+        page_numbers: vec![1, 2, 3],
+        total_original_pages: 3,
+        printer_name: "TestPrinter".into(),
+        copies: 1,
+    };
+    anvilwrite_io::text_formats::write_printable_html_with_meta(&app.doc, &html_p, false, &meta)
+        .expect("HTML baskı yazılmalı");
+    let html = std::fs::read_to_string(&html_p).unwrap();
+    assert!(html.contains("@page { size: 297.0mm 210.0mm;"), "Geçerli CSS Paged Media size üretilmeli!");
+    assert!(!html.contains("210.0mm landscape"), "Geçersiz mm + landscape birleşimi olmamalı!");
+    assert!(!html.contains("<script>alert(1)</script>"), "Font adı CSS/HTML enjeksiyonundan arındırılmalı!");
+    assert!(html.contains("Sayfa 2 / 3") && html.contains("Sayfa 3 / 3"));
+    assert!(!html.contains("Sayfa 1 / 3"), "different_first_page 1. sayfada sayfa numarasını gizlemeli!");
+
+    // 2. [Print #4] Sadece Sayfa 2 yazdırıldığında orijinal sayfa numarası (2 / 3) ve üst/altbilgi korunmalı!
+    app.print_range_mode = 2;
+    app.print_page_range = "2".into();
+    let (filt_doc, pnums, tot_orig) = app.build_filtered_print_package();
+    assert_eq!(pnums, vec![2]);
+    assert_eq!(tot_orig, 3);
+    let pdf_p = dir.path().join("only_page_2.pdf");
+    anvilwrite_io::pdf_writer::write_pdf_with_meta(
+        &filt_doc,
+        &pdf_p,
+        &anvilwrite_io::pdf_writer::PdfPrintMeta {
+            page_numbers: pnums,
+            total_original_pages: tot_orig,
+        },
+    )
+    .expect("PDF yazılmalı");
+    let pdf_bytes = std::fs::read(&pdf_p).unwrap();
+    let pdf_str = String::from_utf8_lossy(&pdf_bytes);
+    assert!(pdf_str.contains("Sayfa 2 / 3"), "Sadece Sayfa 2 PDF'inde 'Sayfa 2 / 3' yazmalı!");
+
+    // 3. [Print #10] Geçersiz aralık boş sayfa basmamalı ve new_document() print durumunu sıfırlamalı!
+    app.print_page_range = "99".into();
+    assert!(app.print_current_document().is_none(), "Geçersiz aralık boş sayfa basmamalı!");
+    app.print_copies = 4;
+    app.new_document();
+    assert_eq!(app.print_range_mode, 0);
+    assert_eq!(app.print_copies, 1);
+    assert!(app.print_page_range.is_empty());
+
+    // 4. [Round-3 C1] Denklem düzenleyicide `x^{` veya `a_{` yazarken ASLA paniklememeli!
+    let eq_unclosed = anvilwrite_core::EquationBlock {
+        id: 1,
+        latex: "x^{".into(),
+        label: String::new(),
+        display_centered: true,
+    };
+    let _ = eq_unclosed.pretty_unicode();
+
+    // 5. [Round-3 C2] RTF `\u305\xFD` paniklememeli ve `\u287\'f0` çift `ğğ` üretmemeli!
+    let rtf_p = dir.path().join("tr_word.rtf");
+    std::fs::write(&rtf_p, b"{\\rtf1\\ansi\\ansicpg1254\\uc1 \\u287\\'f0\\u305\xfd}").unwrap();
+    let rtf_doc = anvilwrite_io::open_document(&rtf_p).expect("RTF güvenle açılmalı");
+    assert_eq!(rtf_doc.to_plain_text().trim(), "ğı", "RTF Türkçe karakterler çiftlenmemeli ve paniklememeli!");
+
+    // 6. [Round-3 C3] ColorRgb::from_hex UTF-8 çok baytlı dizelerde paniklememeli!
+    assert_eq!(anvilwrite_core::ColorRgb::from_hex("€€"), None);
+    assert_eq!(anvilwrite_core::ColorRgb::from_hex("ağğa"), None);
+
+    // 7. [Round-3 C5] DOCX altbilgi kaydet-aç döngüsünde bozulmamalı & show_page_numbers=false korunmalı!
+    let mut blank = Document::new_blank("Test", "Calibri", 11.0);
+    blank.page_setup.footer_text.clear();
+    blank.page_setup.show_page_numbers = true;
+    let docx_p = dir.path().join("footer_idempotent.docx");
+    anvilwrite_io::save_document(&blank, &docx_p).unwrap();
+    let reopened1 = anvilwrite_io::open_document(&docx_p).unwrap();
+    assert_eq!(reopened1.page_setup.footer_text, "", "Boş altbilgi '1' olmamalı!");
+    assert!(reopened1.page_setup.show_page_numbers);
+    let mut no_pnum = reopened1;
+    no_pnum.page_setup.show_page_numbers = false;
+    anvilwrite_io::save_document(&no_pnum, &docx_p).unwrap();
+    let reopened2 = anvilwrite_io::open_document(&docx_p).unwrap();
+    assert!(!reopened2.page_setup.show_page_numbers, "show_page_numbers=false korunmalı!");
+
+    // 8. [Round-3 C8] Büyük/küçük harf duyarlı replace_all çakışan eşleşme üretmemeli!
+    let mut rep_doc = Document::new_blank("Rep", "Calibri", 11.0);
+    rep_doc.blocks.clear();
+    rep_doc.push_paragraph("aaaa", ParagraphStyle::Normal);
+    let cnt = rep_doc.replace_all(
+        "aa",
+        "bc",
+        &anvilwrite_core::FindReplaceOptions {
+            match_case: true,
+            whole_word: false,
+        },
+    );
+    assert_eq!(cnt, 2);
+    assert_eq!(rep_doc.to_plain_text(), "bcbc");
+
+    // 9. [Round-3 H8 & M6] Run bölünmüş Mail Merge & genişleyen büyük harf (`ß` -> `SS`) kırpılmamalı!
+    let mut mm_doc = Document::new_blank("MM", "Calibri", 11.0);
+    mm_doc.blocks.clear();
+    let st = TextStyle::default();
+    let mut p = anvilwrite_core::Paragraph::new(1);
+    p.runs = vec![
+        anvilwrite_core::TextRun::new("Sayın «", st.clone()),
+        anvilwrite_core::TextRun::new("Ad", TextStyle { bold: true, ..st.clone() }),
+        anvilwrite_core::TextRun::new("»", st.clone()),
+    ];
+    mm_doc.blocks.push(Block::Paragraph(p));
+    let data = anvilwrite_core::MailMergeData {
+        headers: vec!["Ad".into()],
+        rows: vec![vec!["Mert".into()]],
+    };
+    let merged = anvilwrite_core::merge_document_for_row(&mm_doc, &data, 0);
+    assert_eq!(merged.to_plain_text(), "Sayın Mert");
+
+    let mut p_case = anvilwrite_core::Paragraph::new(2);
+    p_case.runs = vec![
+        anvilwrite_core::TextRun::new("Straße ", st.clone()),
+        anvilwrite_core::TextRun::new("Berlin", st),
+    ];
+    p_case.transform_case(CaseTransform::Uppercase);
+    assert_eq!(p_case.plain_text(), "STRASSE BERLİN");
+}
+
+#[test]
+fn test_v330_round4_deep_audit_regressions() {
+    use anvilwrite_core::{Block, Document, TextStyle};
+
+    // 1. [Round-4 H2] Sıradan "<metin>\t<sayı>" satırları TOC bağlantısı olarak kilitlenmemeli; gerçek TOC satırları tanınmalı!
+    let mut toc_doc = Document::new_blank("TOC Test", "Calibri", 11.0);
+    toc_doc.blocks.clear();
+    let idx_plain = toc_doc.push_paragraph("Toplam\t1500", ParagraphStyle::Normal);
+    assert!(
+        !toc_doc.is_toc_entry_at(idx_plain),
+        "Normal sekmeli satır TOC olarak kilitlenmemeli!"
+    );
+    toc_doc.push_paragraph("İÇİNDEKİLER", ParagraphStyle::Heading1);
+    let idx_toc = toc_doc.push_paragraph("1. Giriş\t2", ParagraphStyle::Normal);
+    assert!(
+        toc_doc.is_toc_entry_at(idx_toc),
+        "İÇİNDEKİLER altındaki satır tıklanabilir TOC satırı olmalı!"
+    );
+    let idx_dots = toc_doc.push_paragraph("Özet ········ 1", ParagraphStyle::Normal);
+    assert!(
+        toc_doc.is_toc_entry_at(idx_dots),
+        "Açık noktalı liderli satır TOC satırı olarak tanınmalı!"
+    );
+
+    // 2. [Round-4 H7] Değişiklikleri İzle (Track Changes) yukarı paragraf eklense bile paragraph_id ile doğru paragrafı reddetmeli!
+    let mut tc_doc = Document::new_blank("TC", "Calibri", 11.0);
+    tc_doc.blocks.clear();
+    tc_doc.push_paragraph("Birinci", ParagraphStyle::Normal);
+    tc_doc.push_paragraph("İkinci", ParagraphStyle::Normal);
+    tc_doc.track_changes_enabled = true;
+    if let Some(p) = tc_doc.blocks[1].as_paragraph_mut() {
+        p.set_plain_text_preserving_style("İkinci Düzenlendi".into());
+    }
+    tc_doc.record_tracked_change(
+        1,
+        "Yazar".into(),
+        anvilwrite_core::ChangeKind::Edit,
+        "İkinci".into(),
+        "İkinci Düzenlendi".into(),
+    );
+    let ch_id = tc_doc.tracked_changes[0].id;
+    // Yukarı yeni paragraf ekle -> eski blok 1 artık blok 2 oldu!
+    let new_p_id = tc_doc.alloc_id();
+    let mut top_p = anvilwrite_core::Paragraph::new(new_p_id);
+    top_p.set_plain_text_preserving_style("Yeni Üst Paragraf".into());
+    tc_doc.blocks.insert(0, Block::Paragraph(top_p));
+
+    tc_doc.reject_tracked_change(ch_id);
+    assert_eq!(tc_doc.blocks[0].as_paragraph().unwrap().plain_text(), "Yeni Üst Paragraf");
+    assert_eq!(tc_doc.blocks[1].as_paragraph().unwrap().plain_text(), "Birinci");
+    assert_eq!(
+        tc_doc.blocks[2].as_paragraph().unwrap().plain_text(),
+        "İkinci",
+        "Track Changes reddi paragraph_id üzerinden doğru paragrafı geri almalı!"
+    );
+
+    // 3. [Round-4 M5] paste_text_into_active imleç/seçim konumuna tek ve çok satırlı yapıştırmalı!
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+    app.doc.blocks.clear();
+    app.doc.push_paragraph("Merhaba Dünya", ParagraphStyle::Normal);
+    app.active_block = 0;
+    app.active_cursor_char = 8; // "Merhaba |Dünya"
+    app.active_selection = None;
+    app.paste_text_into_active("Güzel ");
+    assert_eq!(
+        app.doc.blocks[0].as_paragraph().unwrap().plain_text(),
+        "Merhaba Güzel Dünya"
+    );
+    app.active_selection = Some((8, 13)); // "Güzel" seçili
+    app.paste_text_into_active("Harika");
+    assert_eq!(
+        app.doc.blocks[0].as_paragraph().unwrap().plain_text(),
+        "Merhaba Harika Dünya"
+    );
+    app.active_cursor_char = 7; // "Merhaba| Harika Dünya"
+    app.active_selection = None;
+    app.paste_text_into_active("!\nİkinci Satır");
+    assert_eq!(app.doc.blocks[0].as_paragraph().unwrap().plain_text(), "Merhaba!");
+    assert_eq!(
+        app.doc.blocks[1].as_paragraph().unwrap().plain_text(),
+        "İkinci Satır Harika Dünya"
+    );
+
+    // 4. [Round-4 M8] merge_adjacent_runs baştaki boş hayalet run'ı temizlemeli!
+    let mut p_ghost = anvilwrite_core::Paragraph::new(99);
+    let mut bold_st = TextStyle::default();
+    bold_st.bold = true;
+    p_ghost.runs = vec![
+        anvilwrite_core::TextRun::plain(""),
+        anvilwrite_core::TextRun::new("Metin", bold_st),
+    ];
+    p_ghost.merge_adjacent_runs();
+    assert_eq!(p_ghost.runs.len(), 1);
+    assert_eq!(p_ghost.runs[0].text, "Metin");
+
+    // 5. [Round-4 M10] Kaynakça yer tutucu paragrafı kaynak eklenip güncellenince temizlenmeli!
+    let mut bib_doc = Document::new_blank("Bib", "Calibri", 11.0);
+    bib_doc.insert_or_update_bibliography();
+    assert!(bib_doc.to_plain_text().contains("Henüz kaynak eklenmedi"));
+    bib_doc.add_source("Demirci, M.", "2026", "Anvil Office", "Anvil Press", "");
+    let bib_cnt = bib_doc.insert_or_update_bibliography();
+    assert_eq!(bib_cnt, 1);
+    assert!(
+        !bib_doc.to_plain_text().contains("Henüz kaynak eklenmedi"),
+        "Kaynakça güncellenince eski yer tutucu temizlenmeli!"
+    );
+    assert!(bib_doc.to_plain_text().contains("Demirci, M."));
+
+    // 6. [Round-4 M1/M3] SideBySide 2 sayfa yan yana görünüm + Geniş kenar boşluğu 200% zoom paniksiz çizilmeli!
+    app.doc = Document::new_blank("SBS", "Calibri", 11.0);
+    app.doc.push_paragraph("Sayfa 1 İçeriği", ParagraphStyle::Normal);
+    app.doc.blocks.push(Block::PageBreak);
+    app.doc.push_paragraph("Sayfa 2 İçeriği", ParagraphStyle::Normal);
+    app.doc.page_setup.margins.left_mm = 50.8;
+    app.doc.page_setup.margins.right_mm = 50.8;
+    app.view_mode = crate::app::ViewMode::SideBySide;
+    app.zoom = 2.0;
+    run_frame_at(&mut app, &ctx, Vec2::new(1600.0, 900.0));
+}
+
+#[test]
+fn test_v330_ui_ux_audit_polish_regressions() {
+    use crate::theme::ThemeMode;
+    use anvilwrite_core::{Block, ColorRgb, Document};
+
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+    app.doc = Document::new_blank("UIUX Test", "Calibri", 11.0);
+    app.doc.blocks.clear();
+    let p_idx = app.doc.push_paragraph("Birinci satır girintili ve geniş aralıklı paragraf.", ParagraphStyle::Normal);
+    if let Some(p) = app.doc.blocks[p_idx].as_paragraph_mut() {
+        p.first_line_indent_pt = 24.0;
+        p.line_spacing = 2.0;
+        p.apply_style_all(|st| st.superscript = true);
+    }
+    app.doc.insert_table_after(p_idx, 2, 2);
+
+    // 1. Katmanlı Escape: Odak Modu açıkken Find/Replace kapatıldığında Odak Modu AÇIK kalmalı; ikinci Esc Odak Modu'ndan çıkmalı!
+    app.focus_mode = true;
+    app.show_find_replace = true;
+    let esc_ev = vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }];
+    let run_ev = |app: &mut AnvilWriteApp, evs: Vec<egui::Event>| {
+        let inp = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+            events: evs,
+            ..Default::default()
+        };
+        let _ = ctx.run(inp, |c| app.render_frame(c));
+    };
+    run_ev(&mut app, esc_ev.clone());
+    assert!(!app.show_find_replace, "İlk Esc Bul/Değiştir modalını kapatmalı!");
+    assert!(app.focus_mode, "İlk Esc Odak Modu'ndan çıkarmamalı!");
+    run_ev(&mut app, esc_ev);
+    assert!(!app.focus_mode, "İkinci Esc Odak Modu'ndan çıkmalı!");
+
+    // 2. Tüm 5 tema + Koyu Sayfa + Koyu Özel Kağıt + Yazdır + Ayarlar + Üstbilgi + Dar ekran (1024×680) paniksiz çizilmeli!
+    for &tm in ThemeMode::ALL {
+        app.settings.theme = tm;
+        app.settings.dark_page_in_dark_mode = matches!(tm, ThemeMode::Dark | ThemeMode::Midnight);
+        app.editing_header = true;
+        run_frame_at(&mut app, &ctx, Vec2::new(1024.0, 680.0));
+        app.editing_header = false;
+
+        app.show_print_modal = true;
+        run_frame_at(&mut app, &ctx, Vec2::new(1024.0, 680.0));
+        app.show_print_modal = false;
+
+        app.show_settings = true;
+        run_frame_at(&mut app, &ctx, Vec2::new(1024.0, 680.0));
+        app.show_settings = false;
+    }
+
+    // 3. Koyu özel sayfa rengi + Salt Okunur modda çizim paniksiz olmalı!
+    app.doc.page_setup.page_color = Some(ColorRgb::new(18, 24, 38));
+    app.doc.read_only = true;
+    app.doc.blocks.push(Block::HorizontalRule);
+    run_frame_at(&mut app, &ctx, Vec2::new(1024.0, 680.0));
+}

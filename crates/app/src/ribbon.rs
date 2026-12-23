@@ -244,6 +244,8 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                 1.0_f32,
                                 if pal.dark {
                                     Color32::from_rgb(42, 76, 128)
+                                } else if light_top {
+                                    Color32::from_rgb(164, 198, 240)
                                 } else {
                                     Color32::from_rgba_unmultiplied(255, 255, 255, 36)
                                 },
@@ -399,11 +401,11 @@ fn draw_file_ribbon(
             "PDF",
             "Kaydet",
             false,
-            "Gömülü görseller ve grafiklerle doğrudan PDF 1.4 üret (Ctrl+P)",
+            "Gömülü görseller ve grafiklerle doğrudan PDF 1.4 belgesi oluştur",
         )
         .clicked()
         {
-            app.export_pdf_dialog();
+            app.export_pdf_dialog(false);
         }
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(2.0, 4.0);
@@ -544,11 +546,11 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                 if sz_resp.clicked() {
                     toggle_popup(app, ActivePopup::FontSizePicker, sz_resp.rect);
                 }
-                if fmt_toggle_btn(ui, pal, "A^", false, "Yazı Tipi Boyutunu Büyüt").clicked() {
+                if fmt_toggle_btn(ui, pal, "A↑", false, "Yazı Tipi Boyutunu Büyüt").clicked() {
                     let next = (cur_style.font_size + 1.0).min(72.0);
                     app.mutate_active_paragraph_style(|st| st.font_size = next);
                 }
-                if fmt_toggle_btn(ui, pal, "Av", false, "Yazı Tipi Boyutunu Küçült").clicked() {
+                if fmt_toggle_btn(ui, pal, "A↓", false, "Yazı Tipi Boyutunu Küçült").clicked() {
                     let next = (cur_style.font_size - 1.0).max(8.0);
                     app.mutate_active_paragraph_style(|st| st.font_size = next);
                 }
@@ -580,15 +582,32 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                     let v = !cur_style.bold;
                     app.mutate_active_paragraph_style(|st| st.bold = v);
                 }
-                if fmt_toggle_btn(ui, pal, "İ", cur_style.italic, "İtalik (Ctrl+I)").clicked() {
+                let i_btn = fmt_toggle_btn(ui, pal, "T", cur_style.italic, "İtalik (Ctrl+I)");
+                if i_btn.clicked() {
                     let v = !cur_style.italic;
                     app.mutate_active_paragraph_style(|st| st.italic = v);
                 }
-                if fmt_toggle_btn(ui, pal, "A_", cur_style.underline, "Altı Çizili (Ctrl+U)").clicked() {
+                let u_btn = fmt_toggle_btn(ui, pal, "A", cur_style.underline, "Altı Çizili (Ctrl+U)");
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(u_btn.rect.center().x - 5.0, u_btn.rect.max.y - 4.0),
+                        Pos2::new(u_btn.rect.center().x + 5.0, u_btn.rect.max.y - 4.0),
+                    ],
+                    Stroke::new(1.2_f32, pal.text_primary),
+                );
+                if u_btn.clicked() {
                     let v = !cur_style.underline;
                     app.mutate_active_paragraph_style(|st| st.underline = v);
                 }
-                if fmt_toggle_btn(ui, pal, "ab", cur_style.strikethrough, "Üstü Çizili").clicked() {
+                let s_btn = fmt_toggle_btn(ui, pal, "ab", cur_style.strikethrough, "Üstü Çizili");
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(s_btn.rect.center().x - 6.5, s_btn.rect.center().y),
+                        Pos2::new(s_btn.rect.center().x + 6.5, s_btn.rect.center().y),
+                    ],
+                    Stroke::new(1.2_f32, pal.text_primary),
+                );
+                if s_btn.clicked() {
                     let v = !cur_style.strikethrough;
                     app.mutate_active_paragraph_style(|st| st.strikethrough = v);
                 }
@@ -722,13 +741,21 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                 if ls_resp.clicked() {
                     toggle_popup(app, ActivePopup::LineSpacingPicker, ls_resp.rect);
                 }
+                let active_shade = app
+                    .doc
+                    .blocks
+                    .get(app.active_block)
+                    .and_then(|b| b.as_paragraph())
+                    .and_then(|p| p.shading)
+                    .map(|c| Color32::from_rgb(c.r, c.g, c.b))
+                    .unwrap_or(Color32::from_rgb(217, 232, 248));
                 let sh_resp = color_swatch_btn(
                     ui,
                     pal,
-                    "BG",
-                    Color32::from_rgb(217, 232, 248),
+                    "D",
+                    active_shade,
                     app.active_popup == ActivePopup::ShadingPicker,
-                    "Paragraf Gölgelendirme",
+                    "Paragraf Gölgelendirme (Arka Plan Dolgusu)",
                 );
                 if sh_resp.clicked() {
                     toggle_popup(app, ActivePopup::ShadingPicker, sh_resp.rect);
@@ -998,7 +1025,7 @@ fn draw_design_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             pal,
             IconKind::Theme,
             "Temalar",
-            app.settings.theme.label_tr(),
+            app.settings.theme.short_label_tr(),
             app.active_popup == ActivePopup::DocThemePicker,
             "Anvil Office Suite arayüz temasını seç (5 MS Office 365 teması)",
         );
@@ -1812,7 +1839,20 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     ActivePopup::TablePicker => {
                         ui.label(egui::RichText::new("Tablo Boyutu Seçin").font(bold_font(11.5)));
                         ui.add_space(4.0);
+                        let grid_origin = ui.cursor().min;
+                        let cell_step = 23.0_f32; // 20px hücre + 3px boşluk
                         let mut hover_rc = (0usize, 0usize);
+                        if let Some(pp) = ui.ctx().input(|i| i.pointer.hover_pos()) {
+                            let dx = pp.x - grid_origin.x;
+                            let dy = pp.y - grid_origin.y;
+                            if dx >= 0.0 && dy >= 0.0 {
+                                let hc = (dx / cell_step).floor() as usize + 1;
+                                let hr = (dy / cell_step).floor() as usize + 1;
+                                if hr >= 1 && hr <= 6 && hc >= 1 && hc <= 6 {
+                                    hover_rc = (hr, hc);
+                                }
+                            }
+                        }
                         let mut clicked_rc = None;
                         for r in 1..=6 {
                             ui.horizontal(|ui| {
@@ -1827,7 +1867,7 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                     if resp.clicked() {
                                         clicked_rc = Some((r, c));
                                     }
-                                    let lit = resp.hovered();
+                                    let lit = hover_rc.0 > 0 && r <= hover_rc.0 && c <= hover_rc.1;
                                     ui.painter().rect_filled(
                                         rect,
                                         CornerRadius::same(3),
@@ -1845,16 +1885,16 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                 }
                             });
                         }
-                        if hover_rc.0 > 0 {
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{} satır × {} sütun",
-                                    hover_rc.0, hover_rc.1
-                                ))
+                        let footer_lbl = if hover_rc.0 > 0 {
+                            format!("{} satır × {} sütun", hover_rc.0, hover_rc.1)
+                        } else {
+                            "Boyut seçmek için üzerine gelin".to_string()
+                        };
+                        ui.label(
+                            egui::RichText::new(footer_lbl)
                                 .font(regular_font(10.8))
-                                .color(pal.word_blue_bright),
-                            );
-                        }
+                                .color(if hover_rc.0 > 0 { pal.word_blue_bright } else { pal.text_muted }),
+                        );
                         if let Some((r, c)) = clicked_rc {
                             app.snapshot_before_edit();
                             let tidx = app.doc.insert_table_after(app.active_block, r, c);
@@ -2414,16 +2454,23 @@ fn top_icon_btn(
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(26.0, 24.0), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        ui.painter().rect_filled(
-            rect,
-            CornerRadius::same(5),
+        let dark_icon = (color.r() as u16 + color.g() as u16 + color.b() as u16) < 384;
+        let hover_fill = if dark_icon {
+            Color32::from_rgba_unmultiplied(
+                15,
+                23,
+                42,
+                if resp.is_pointer_button_down_on() { 30 } else { 16 },
+            )
+        } else {
             Color32::from_rgba_unmultiplied(
                 255,
                 255,
                 255,
                 if resp.is_pointer_button_down_on() { 44 } else { 26 },
-            ),
-        );
+            )
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(5), hover_fill);
     }
     paint_icon(ui.painter(), rect.shrink(4.0), kind, color, accent);
     resp.on_hover_text(tooltip)
@@ -2508,8 +2555,9 @@ fn big_btn(
         Rect::from_center_size(Pos2::new(rect.center().x, icon_center_y), Vec2::splat(24.0));
     paint_icon(painter, icon_rect, kind, pal.icon_stroke, pal.word_blue_bright);
 
+    let clip_p = painter.with_clip_rect(rect.shrink2(Vec2::new(3.0, 0.0)));
     if line2.is_empty() {
-        painter.text(
+        clip_p.text(
             Pos2::new(rect.center().x.round(), (rect.max.y - 16.0).round()),
             Align2::CENTER_CENTER,
             line1,
@@ -2517,14 +2565,14 @@ fn big_btn(
             pal.text_primary,
         );
     } else {
-        painter.text(
+        clip_p.text(
             Pos2::new(rect.center().x.round(), (rect.max.y - 21.0).round()),
             Align2::CENTER_CENTER,
             line1,
             f.clone(),
             pal.text_primary,
         );
-        painter.text(
+        clip_p.text(
             Pos2::new(rect.center().x.round(), (rect.max.y - 8.0).round()),
             Align2::CENTER_CENTER,
             line2,

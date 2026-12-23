@@ -145,6 +145,9 @@ impl SystemFontManager {
                     if self.font_defs.font_data.contains_key("ui_regular") {
                         fam.push("ui_regular".to_owned());
                     }
+                    if self.font_defs.font_data.contains_key("ui_symbol") {
+                        fam.push("ui_symbol".to_owned());
+                    }
                     self.staged_keys.insert(key.clone());
                     self.needs_upload = true;
                 }

@@ -182,7 +182,16 @@ fn replace_scripts(input: &str) -> String {
                     }
                     j += 1;
                 }
-                let inner: String = chars[i + 2..j.saturating_sub(1)].iter().collect();
+                let end = if depth == 0 {
+                    j.saturating_sub(1)
+                } else {
+                    j
+                };
+                let inner: String = if i + 2 <= end {
+                    chars[i + 2..end].iter().collect()
+                } else {
+                    String::new()
+                };
                 for ch in inner.chars() {
                     out.push(map_script_char(ch, is_sup));
                 }

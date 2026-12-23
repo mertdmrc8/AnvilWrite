@@ -121,6 +121,9 @@ pub enum ChangeKind {
 pub struct TrackedChange {
     pub id: u64,
     pub block_index: usize,
+    /// Hedef paragrafın kalıcı kimliği (yukarı yeni paragraf eklenince indeks kaymasını önler).
+    #[serde(default)]
+    pub paragraph_id: u64,
     pub author: String,
     pub kind: ChangeKind,
     pub before_text: String,

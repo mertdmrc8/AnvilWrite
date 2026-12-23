@@ -321,7 +321,7 @@ fn test_phase4_native_pdf_and_rtf_roundtrip() {
     let pdf_str = String::from_utf8_lossy(&pdf_bytes);
     assert!(pdf_str.starts_with("%PDF-1.4"), "Geçerli PDF başlığı eksik");
     assert!(pdf_str.contains("/Type /Catalog"));
-    assert!(pdf_str.contains("/Differences [128 /Gbreve /gbreve /Scedilla /scedilla /Idotaccent /dotlessi]"));
+    assert!(pdf_str.contains("/Differences [129 /Gbreve 141 /gbreve 143 /Scedilla /scedilla 157 /Idotaccent 173 /dotlessi]"));
     assert!(pdf_str.contains("xref") && pdf_str.contains("%%EOF"));
 
     // 2. RTF yazma ve geri okuma (Türkçe Unicode dahil)

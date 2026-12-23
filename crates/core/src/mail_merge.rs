@@ -151,6 +151,14 @@ pub fn merge_document_for_row(
                 for run in &mut p.runs {
                     run.text = replace_fields_in_str(&run.text, &data.headers, row);
                 }
+                // Yer tutucu (`«Ad»` / `{{Ad}}`) birden fazla run'a bölünmüşse birleştirilmiş metin üzerinde değiştir!
+                let combined = p.plain_text();
+                if combined.contains('«') || combined.contains("{{") {
+                    let replaced = replace_fields_in_str(&combined, &data.headers, row);
+                    if replaced != combined {
+                        p.sync_plain_text_smart(replaced);
+                    }
+                }
             }
             Block::Table(t) => {
                 t.caption = replace_fields_in_str(&t.caption, &data.headers, row);

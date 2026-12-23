@@ -200,13 +200,18 @@ pub fn read_rtf(path: &Path) -> Result<Document, IoError> {
                         cur_buf.push(next);
                     }
                     i += 1;
-                } else if next == '\'' && i + 2 < bytes.len() {
-                    let hex = &src[i + 1..i + 3];
-                    if let Ok(b) = u8::from_str_radix(hex, 16) {
-                        if !state.skip_group {
-                            let single = [b];
-                            let (decoded, _, _) = WINDOWS_1254.decode(&single);
-                            cur_buf.push_str(&decoded);
+                } else if next == '\''
+                    && i + 2 < bytes.len()
+                    && bytes[i + 1].is_ascii_hexdigit()
+                    && bytes[i + 2].is_ascii_hexdigit()
+                {
+                    if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                        if let Ok(b) = u8::from_str_radix(hex, 16) {
+                            if !state.skip_group {
+                                let single = [b];
+                                let (decoded, _, _) = WINDOWS_1254.decode(&single);
+                                cur_buf.push_str(&decoded);
+                            }
                         }
                     }
                     i += 3;
@@ -262,13 +267,34 @@ pub fn read_rtf(path: &Path) -> Result<Document, IoError> {
                                 if let Some(c) = char::from_u32(u_val) {
                                     cur_buf.push(c);
                                 }
-                                // RTF `\uXXXX?` sonrası tek yedek karakteri atla
-                                if i < bytes.len() && bytes[i] != b'\\' && bytes[i] != b'{' && bytes[i] != b'}' {
-                                    i += 1;
+                                // RTF `\uXXXX` sonrası ANSI yedek karakterini (`\'xx` veya tek UTF-8 karakter) güvenle atla!
+                                if i + 3 < bytes.len()
+                                    && bytes[i] == b'\\'
+                                    && bytes[i + 1] == b'\''
+                                    && bytes[i + 2].is_ascii_hexdigit()
+                                    && bytes[i + 3].is_ascii_hexdigit()
+                                {
+                                    i += 4;
+                                } else if i < bytes.len()
+                                    && bytes[i] != b'\\'
+                                    && bytes[i] != b'{'
+                                    && bytes[i] != b'}'
+                                {
+                                    let step = src[i..]
+                                        .chars()
+                                        .next()
+                                        .map(|c| c.len_utf8())
+                                        .unwrap_or(1);
+                                    i += step;
                                 }
                             }
                         }
-                        "par" | "line" => {
+                        "cell" => {
+                            if !cur_buf.is_empty() && !cur_buf.ends_with('\t') {
+                                cur_buf.push('\t');
+                            }
+                        }
+                        "par" | "line" | "row" => {
                             flush_run(&mut cur_buf, &mut cur_para, &state.style);
                             cur_para.alignment = state.align;
                             if cur_para.runs.is_empty() {

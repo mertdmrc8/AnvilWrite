@@ -23,8 +23,20 @@ struct PdfImageXObj {
     rgb_bytes: Vec<u8>,
 }
 
+/// PDF çıktısı için orijinal sayfa numaraları & toplam sayfa üstverisi (filtreli aralık ve çoklu kopya için).
+#[derive(Clone, Debug, Default)]
+pub struct PdfPrintMeta {
+    pub page_numbers: Vec<usize>,
+    pub total_original_pages: usize,
+}
+
 /// Belgeyi doğrudan geçerli çok sayfalı `.pdf` dosyası olarak yazar.
 pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
+    write_pdf_with_meta(doc, path, &PdfPrintMeta::default())
+}
+
+/// Filtrelenmiş sayfa aralığı ve çoklu kopya üstverisiyle doğrudan çok sayfalı `.pdf` yazar.
+pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> Result<(), IoError> {
     let (w_mm, h_mm) = doc.page_setup.dimensions_mm();
     let page_w = w_mm * PT_PER_MM;
     let page_h = h_mm * PT_PER_MM;
@@ -40,9 +52,20 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
     let mut cur_stream = String::with_capacity(8192);
     let mut y = page_h - mt;
 
-    let start_page = |stream: &mut String, doc: &Document, is_first_page: bool| {
+    let start_page = |stream: &mut String, doc: &Document, page_index: usize| {
         stream.clear();
+        let orig_page_num = meta
+            .page_numbers
+            .get(page_index)
+            .copied()
+            .unwrap_or(page_index + 1);
+        let is_first_page = orig_page_num == 1;
         // 1. Özel sayfa arka plan rengi
+        let bg_rgb = doc
+            .page_setup
+            .page_color
+            .map(|c| (c.r as f32 / 255.0, c.g as f32 / 255.0, c.b as f32 / 255.0))
+            .unwrap_or((1.0, 1.0, 1.0));
         if let Some(bg) = doc.page_setup.page_color {
             stream.push_str(&format!(
                 "q {:.3} {:.3} {:.3} rg 0 0 {:.2} {:.2} re f Q\n",
@@ -88,35 +111,53 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
                 ));
             }
         }
-        // 3. Filigran (Watermark — açık gri diyagonal metin)
+        // 3. Filigran (Watermark — gerçek renk, opaklık ve diyagonal/yatay açı desteği!)
         if let Some(wm) = &doc.page_setup.watermark {
             let enc = encode_pdf_tr_bytes(&wm.text);
-            let cx = page_w * 0.24;
-            let cy = page_h * 0.42;
-            stream.push_str(&format!(
-                "q 0.86 0.88 0.91 rg BT /F2 52 Tf 0.82 0.57 -0.57 0.82 {:.2} {:.2} Tm ({}) Tj ET Q\n",
-                cx, cy, enc
-            ));
+            let op = wm.opacity.clamp(0.06, 0.55);
+            let wr = bg_rgb.0 * (1.0 - op) + (wm.color.r as f32 / 255.0) * op;
+            let wg = bg_rgb.1 * (1.0 - op) + (wm.color.g as f32 / 255.0) * op;
+            let wb = bg_rgb.2 * (1.0 - op) + (wm.color.b as f32 / 255.0) * op;
+            let approx_w = (wm.text.chars().count() as f32) * 26.0;
+            if wm.diagonal {
+                let cx = (page_w * 0.5 - approx_w * 0.38).max(40.0);
+                let cy = page_h * 0.40;
+                stream.push_str(&format!(
+                    "q {:.3} {:.3} {:.3} rg BT /F2 50 Tf 0.82 0.57 -0.57 0.82 {:.2} {:.2} Tm ({}) Tj ET Q\n",
+                    wr, wg, wb, cx, cy, enc
+                ));
+            } else {
+                let cx = ((page_w - approx_w) * 0.5).max(36.0);
+                let cy = page_h * 0.48;
+                stream.push_str(&format!(
+                    "q {:.3} {:.3} {:.3} rg BT /F2 50 Tf 1 0 0 1 {:.2} {:.2} Tm ({}) Tj ET Q\n",
+                    wr, wg, wb, cx, cy, enc
+                ));
+            }
         }
-        // 4. Üstbilgi (İlk Sayfa Farklı aktifken kapak sayfasında gizle)
+        // 4. Üstbilgi (sağa hizalı — Düzenleyici, Baskı Önizleme ve HTML ile birebir uyumlu!)
         if !(is_first_page && doc.page_setup.different_first_page)
             && !doc.page_setup.header_text.trim().is_empty()
         {
-            let hdr = encode_pdf_tr_bytes(doc.page_setup.header_text.trim());
+            let h_trim = doc.page_setup.header_text.trim();
+            let hdr = encode_pdf_tr_bytes(h_trim);
+            let approx_w = (h_trim.chars().count() as f32) * 4.5;
+            let hx = (page_w - mr - approx_w).max(ml);
             stream.push_str(&format!(
                 "q 0.48 0.48 0.48 rg BT /F1 9 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
-                ml,
+                hx,
                 page_h - (mt * 0.55).max(18.0),
                 hdr
             ));
         }
     };
 
-    start_page(&mut cur_stream, doc, true);
+    start_page(&mut cur_stream, doc, 0);
 
     let finish_and_new_page = |pages: &mut Vec<String>, stream: &mut String, y: &mut f32| {
         pages.push(std::mem::take(stream));
-        start_page(stream, doc, false);
+        let next_idx = pages.len();
+        start_page(stream, doc, next_idx);
         *y = page_h - mt;
     };
 
@@ -146,7 +187,8 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
                 let st = p.primary_style();
                 let font_sz = st.font_size.clamp(7.0, 48.0);
                 let font_tag = match (st.bold, st.italic) {
-                    (true, _) => "/F2",
+                    (true, true) => "/F4",
+                    (true, false) => "/F2",
                     (false, true) => "/F3",
                     (false, false) => "/F1",
                 };
@@ -220,22 +262,60 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
                 let wrapped = wrap_text_words(&full_text, max_chars);
 
                 y -= p.space_before_pt;
-                for line in wrapped {
+                for (li, line) in wrapped.iter().enumerate() {
                     if y - line_h < mb {
                         finish_and_new_page(&mut pages, &mut cur_stream, &mut y);
                     }
+                    let line_top = y;
                     y -= line_h;
+                    let fl_ind = if li == 0 { p.first_line_indent_pt } else { 0.0 };
                     let approx_w = (line.chars().count() as f32) * font_sz * 0.48;
                     let x = match p.alignment {
                         Alignment::Center => ml + ((content_w - approx_w) * 0.5).max(0.0),
                         Alignment::Right => (page_w - mr - approx_w).max(ml),
-                        Alignment::Left | Alignment::Justify => ml + indent,
+                        Alignment::Left | Alignment::Justify => ml + indent + fl_ind,
                     };
-                    let enc = encode_pdf_tr_bytes(&line);
+                    if let Some(shd) = p.shading {
+                        cur_stream.push_str(&format!(
+                            "q {:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} {:.2} re f Q\n",
+                            shd.r as f32 / 255.0,
+                            shd.g as f32 / 255.0,
+                            shd.b as f32 / 255.0,
+                            ml + indent,
+                            y - 2.0,
+                            (content_w - indent).max(40.0),
+                            line_top - y + 2.0
+                        ));
+                    }
+                    if let Some(hl) = st.highlight {
+                        cur_stream.push_str(&format!(
+                            "q {:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} {:.2} re f Q\n",
+                            hl.r as f32 / 255.0,
+                            hl.g as f32 / 255.0,
+                            hl.b as f32 / 255.0,
+                            x,
+                            y - 1.5,
+                            approx_w.min(content_w),
+                            font_sz * 1.05
+                        ));
+                    }
+                    let enc = encode_pdf_tr_bytes(line);
                     cur_stream.push_str(&format!(
                         "q {:.3} {:.3} {:.3} rg BT {} {:.1} Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
                         r, g, b, font_tag, font_sz, x, y, enc
                     ));
+                    if st.underline {
+                        cur_stream.push_str(&format!(
+                            "q 0.6 w {:.3} {:.3} {:.3} RG {:.2} {:.2} m {:.2} {:.2} l S Q\n",
+                            r, g, b, x, y - 1.5, (x + approx_w).min(page_w - mr), y - 1.5
+                        ));
+                    }
+                    if st.strikethrough {
+                        cur_stream.push_str(&format!(
+                            "q 0.6 w {:.3} {:.3} {:.3} RG {:.2} {:.2} m {:.2} {:.2} l S Q\n",
+                            r, g, b, x, y + font_sz * 0.32, (x + approx_w).min(page_w - mr), y + font_sz * 0.32
+                        ));
+                    }
                 }
                 y -= p.space_after_pt;
             }
@@ -256,17 +336,26 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
                     ));
                     y -= 6.0;
                 }
+                let total_rows = tbl.rows.len();
                 for (r_idx, row) in tbl.rows.iter().enumerate() {
                     if y - row_h < mb {
                         finish_and_new_page(&mut pages, &mut cur_stream, &mut y);
                     }
                     let row_bottom = y - row_h;
+                    let rows_fit_here = ((y - mb) / row_h).floor().max(1.0) as usize;
                     for (c_idx, cell) in row.iter().enumerate() {
                         if cell.merged_hidden {
                             continue;
                         }
                         let span_cols = cell.col_span.max(1) as f32;
+                        let span_rows = cell
+                            .row_span
+                            .max(1)
+                            .min(total_rows - r_idx)
+                            .min(rows_fit_here);
                         let cell_w = col_w * span_cols;
+                        let cell_h = row_h * span_rows as f32;
+                        let cell_bottom = y - cell_h;
                         let x0 = ml + c_idx as f32 * col_w;
                         if let Some(shd) = cell.shading {
                             cur_stream.push_str(&format!(
@@ -275,15 +364,15 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
                                 shd.g as f32 / 255.0,
                                 shd.b as f32 / 255.0,
                                 x0,
-                                row_bottom,
+                                cell_bottom,
                                 cell_w,
-                                row_h
+                                cell_h
                             ));
                         }
                         if tbl.show_borders {
                             cur_stream.push_str(&format!(
                                 "q 0.5 w 0.72 0.75 0.80 RG {:.2} {:.2} {:.2} {:.2} re S Q\n",
-                                x0, row_bottom, cell_w, row_h
+                                x0, cell_bottom, cell_w, cell_h
                             ));
                         }
                         let f_tag = if cell.bold || (r_idx == 0 && tbl.header_row) {
@@ -293,12 +382,18 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
                         };
                         let max_c = ((cell_w - 8.0) / 5.2).max(4.0) as usize;
                         let cell_txt: String = cell.text.replace('\n', " ").chars().take(max_c).collect();
+                        let approx_tw = (cell_txt.chars().count() as f32) * 4.8;
+                        let tx = match cell.alignment {
+                            Alignment::Center => x0 + ((cell_w - approx_tw) * 0.5).max(3.0),
+                            Alignment::Right => (x0 + cell_w - approx_tw - 4.0).max(x0 + 3.0),
+                            Alignment::Left | Alignment::Justify => x0 + 4.0,
+                        };
                         let enc = encode_pdf_tr_bytes(&cell_txt);
                         cur_stream.push_str(&format!(
                             "q 0.1 0.12 0.15 rg BT {} 9.5 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
                             f_tag,
-                            x0 + 4.0,
-                            row_bottom + 7.0,
+                            tx,
+                            cell_bottom + (cell_h - 9.5) * 0.5 + 1.5,
                             enc
                         ));
                     }
@@ -364,26 +459,44 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
                             ));
                         }
                     };
+                    let rotated_90 = (im.rotation_deg % 180) == 90;
+                    let (base_w, base_h) = if rotated_90 {
+                        (im.height_pt.max(24.0), im.width_pt.max(24.0))
+                    } else {
+                        (im.width_pt.max(24.0), im.height_pt.max(24.0))
+                    };
                     if im.position_mode == anvilwrite_core::ImagePositionMode::FreeFloating {
-                        let draw_w = im.width_pt.clamp(36.0, page_w - 24.0);
-                        let draw_h = im.height_pt.clamp(24.0, page_h - 24.0);
+                        let max_fw = (page_w - 24.0).max(40.0);
+                        let max_fh = (page_h - 24.0).max(40.0);
+                        let fk = (max_fw / base_w).min(max_fh / base_h).min(1.0);
+                        let draw_w = (base_w * fk).max(24.0);
+                        let draw_h = (base_h * fk).max(24.0);
                         let x = im.pos_x_pt.clamp(0.0, (page_w - draw_w).max(0.0));
-                        let img_bottom = (page_h - im.pos_y_pt - draw_h).clamp(12.0, (page_h - draw_h).max(12.0));
+                        let img_bottom = (page_h - im.pos_y_pt - draw_h).clamp(16.0, (page_h - draw_h).max(16.0));
                         draw_decor(&mut cur_stream, x, img_bottom, draw_w, draw_h);
                         cur_stream.push_str(&format!(
                             "q {:.2} 0 0 {:.2} {:.2} {:.2} cm /{} Do Q\n",
                             draw_w, draw_h, x, img_bottom, im_name
                         ));
                         draw_border(&mut cur_stream, x, img_bottom, draw_w, draw_h);
-                    } else {
-                        let max_w = content_w;
-                        let mut draw_w = im.width_pt.clamp(36.0, max_w);
-                        let mut draw_h = im.height_pt.clamp(24.0, page_h - mt - mb - 44.0);
-                        if draw_w > max_w {
-                            let k = max_w / draw_w;
-                            draw_w *= k;
-                            draw_h *= k;
+                        if !im.caption.trim().is_empty() {
+                            let enc = encode_pdf_tr_bytes(im.caption.trim());
+                            let approx_w = (im.caption.trim().chars().count() as f32) * 4.2;
+                            let cx = (x + (draw_w - approx_w) * 0.5).clamp(ml, (page_w - mr - approx_w).max(ml));
+                            cur_stream.push_str(&format!(
+                                "q 0.35 0.40 0.48 rg BT /F3 8.5 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                                cx,
+                                (img_bottom - 11.0).max(10.0),
+                                enc
+                            ));
                         }
+                    } else {
+                        // En-boy oranını %100 koruyarak hem genişliğe hem yüksekliğe sığdır!
+                        let max_w = content_w;
+                        let max_h = (page_h - mt - mb - 44.0).max(60.0);
+                        let k = (max_w / base_w).min(max_h / base_h).min(1.0);
+                        let draw_w = (base_w * k).max(24.0);
+                        let draw_h = (base_h * k).max(24.0);
                         let cap_h = if im.caption.trim().is_empty() { 0.0 } else { 16.0 };
                         if y - (draw_h + cap_h + 10.0) < mb {
                             finish_and_new_page(&mut pages, &mut cur_stream, &mut y);
@@ -467,7 +580,53 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
                 let plot_base_y = bottom_y + 24.0;
                 let plot_h = 104.0;
                 match ch.kind {
-                    ChartKind::Bar | ChartKind::Pie => {
+                    ChartKind::Pie => {
+                        // Gerçek dairesel pasta dilimleri + sağda renkli açıklama listesi
+                        let sum_v: f64 = ch.values.iter().map(|v| v.max(0.0)).sum::<f64>().max(1e-6);
+                        let cx = ml + 92.0;
+                        let cy = bottom_y + 72.0;
+                        let rad = 50.0_f32;
+                        let mut ang = std::f32::consts::FRAC_PI_2;
+                        for (i, (lbl, val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+                            let frac = (val.max(0.0) / sum_v) as f32;
+                            let sweep = frac * std::f32::consts::TAU;
+                            let (cr, cg, cb) = palette[i % palette.len()];
+                            if sweep > 0.01 {
+                                let steps = ((sweep / 0.14).ceil() as usize).clamp(4, 48);
+                                cur_stream.push_str(&format!(
+                                    "q {:.3} {:.3} {:.3} rg {:.2} {:.2} m ",
+                                    cr, cg, cb, cx, cy
+                                ));
+                                for s in 0..=steps {
+                                    let a = ang - sweep * (s as f32 / steps as f32);
+                                    cur_stream.push_str(&format!(
+                                        "{:.2} {:.2} l ",
+                                        cx + rad * a.cos(),
+                                        cy + rad * a.sin()
+                                    ));
+                                }
+                                cur_stream.push_str("h f Q\n");
+                            }
+                            ang -= sweep;
+                            if i < 7 {
+                                let ly = y - 36.0 - i as f32 * 16.0;
+                                let lx = ml + 168.0;
+                                cur_stream.push_str(&format!(
+                                    "q {:.3} {:.3} {:.3} rg {:.2} {:.2} 8 8 re f Q\n",
+                                    cr, cg, cb, lx, ly
+                                ));
+                                let short_lbl: String = lbl.chars().take(16).collect();
+                                let leg = format!("{} ({:.0}%)", short_lbl, frac * 100.0);
+                                cur_stream.push_str(&format!(
+                                    "q 0.20 0.24 0.32 rg BT /F1 8.2 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                                    lx + 12.0,
+                                    ly + 1.0,
+                                    encode_pdf_tr_bytes(&leg)
+                                ));
+                            }
+                        }
+                    }
+                    ChartKind::Bar => {
                         // Eksen çizgisi
                         cur_stream.push_str(&format!(
                             "q 0.6 w 0.60 0.66 0.74 RG {:.2} {:.2} m {:.2} {:.2} l S Q\n",
@@ -645,9 +804,9 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
         }
     }
 
-    // Son sayfaya dipnotları ekle
+    // Dipnotları sözcük kaydırmalı ve çok sayfalı olarak ekle
     if !doc.footnotes.is_empty() {
-        if y - (doc.footnotes.len() as f32 * 14.0 + 18.0) < mb {
+        if y - 36.0 < mb {
             finish_and_new_page(&mut pages, &mut cur_stream, &mut y);
         }
         y -= 10.0;
@@ -659,23 +818,40 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
             y
         ));
         y -= 12.0;
+        let fn_max_chars = (content_w / 4.4).floor().max(24.0) as usize;
         for (i, f) in doc.footnotes.iter().enumerate() {
-            let line = format!("[{}] {}", i + 1, f.text);
-            let enc = encode_pdf_tr_bytes(&line);
-            cur_stream.push_str(&format!(
-                "q 0.38 0.38 0.38 rg BT /F1 8.5 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
-                ml, y, enc
-            ));
-            y -= 12.0;
+            let full_line = format!("[{}] {}", i + 1, f.text);
+            for wln in wrap_text_words(&full_line, fn_max_chars) {
+                if y - 12.0 < mb {
+                    finish_and_new_page(&mut pages, &mut cur_stream, &mut y);
+                    y -= 12.0;
+                }
+                let enc = encode_pdf_tr_bytes(&wln);
+                cur_stream.push_str(&format!(
+                    "q 0.38 0.38 0.38 rg BT /F1 8.5 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                    ml, y, enc
+                ));
+                y -= 12.0;
+            }
         }
     }
 
     pages.push(cur_stream);
 
-    // Tüm sayfalara gerçek "Sayfa X / Y" altbilgisi ekle (İlk Sayfa Farklı ise 1. sayfada gizle)
+    // Tüm sayfalara gerçek "Sayfa X / Y" altbilgisi ekle (İlk Sayfa Farklı ise yalnızca orijinal 1. sayfada gizle!)
     let total_pages = pages.len();
+    let total_display_pages = if meta.total_original_pages > 0 {
+        meta.total_original_pages
+    } else {
+        total_pages
+    };
     for (p_idx, stream) in pages.iter_mut().enumerate() {
-        if p_idx == 0 && doc.page_setup.different_first_page {
+        let orig_page_num = meta
+            .page_numbers
+            .get(p_idx)
+            .copied()
+            .unwrap_or(p_idx + 1);
+        if orig_page_num == 1 && doc.page_setup.different_first_page {
             continue;
         }
         let footer = match (
@@ -685,11 +861,11 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
             (false, true) => format!(
                 "{}  -  Sayfa {} / {}",
                 doc.page_setup.footer_text.trim(),
-                p_idx + 1,
-                total_pages
+                orig_page_num,
+                total_display_pages
             ),
             (false, false) => doc.page_setup.footer_text.trim().to_string(),
-            (true, true) => format!("Sayfa {} / {}", p_idx + 1, total_pages),
+            (true, true) => format!("Sayfa {} / {}", orig_page_num, total_display_pages),
             (true, false) => String::new(),
         };
         if !footer.is_empty() {
@@ -706,9 +882,9 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
     }
 
     // PDF 1.4 nesne tablosu ve `xref` inşası
-    // Obj 1: Catalog, Obj 2: Pages, Obj 3: Turkish Encoding, Obj 4/5/6: F1/F2/F3 Fonts
-    // Obj 7..(7+N): Gerçek gömülü Image XObject'leri
-    // Obj (7+N)..: her sayfa için (Page obj, Content stream obj)
+    // Obj 1: Catalog, Obj 2: Pages, Obj 3: Turkish Encoding, Obj 4/5/6/7: F1/F2/F3/F4 Fonts
+    // Obj 8..(8+N): Gerçek gömülü Image XObject'leri
+    // Obj (8+N)..: her sayfa için (Page obj, Content stream obj)
     let file = File::create(path)?;
     let mut w = BufWriter::with_capacity(128 * 1024, file);
     let mut offsets: Vec<u64> = vec![0]; // 0. serbest nesne
@@ -722,7 +898,7 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
 
     write_raw(&mut w, &mut pos, b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n")?;
 
-    let first_page_obj_id = 7 + pdf_images.len();
+    let first_page_obj_id = 8 + pdf_images.len();
     let mut page_obj_ids = Vec::with_capacity(total_pages);
     for i in 0..total_pages {
         page_obj_ids.push(first_page_obj_id + i * 2);
@@ -756,11 +932,12 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
         &mut offsets,
         &mut pos,
     )?;
-    // Türkçe özel harf eşlemesi: 128..133 -> Ğ ğ Ş ş İ ı
+    // Türkçe özel harf eşlemesi (WinAnsi boş yuvaları kullanılır; 0x80 Euro korunur!):
+    // 129=Ğ, 141=ğ, 143=Ş, 144=ş, 157=İ, 173=ı
     emit_obj(
         &mut w,
         3,
-        "<< /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [128 /Gbreve /gbreve /Scedilla /scedilla /Idotaccent /dotlessi] >>",
+        "<< /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [129 /Gbreve 141 /gbreve 143 /Scedilla /scedilla 157 /Idotaccent 173 /dotlessi] >>",
         &mut offsets,
         &mut pos,
     )?;
@@ -785,11 +962,18 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
         &mut offsets,
         &mut pos,
     )?;
+    emit_obj(
+        &mut w,
+        7,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-BoldOblique /Encoding 3 0 R >>",
+        &mut offsets,
+        &mut pos,
+    )?;
 
     // Gömülü Image XObject akışları (ikili RGB8 bayt verisi)
     let mut xobj_entries = String::new();
     for (idx, img) in pdf_images.iter().enumerate() {
-        let obj_id = 7 + idx;
+        let obj_id = 8 + idx;
         offsets.push(pos);
         let header = format!(
             "{} 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
@@ -816,7 +1000,7 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
             &mut w,
             page_id,
             &format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /Font << /F1 4 0 R /F2 5 0 R /F3 6 0 R >>{} >> /Contents {} 0 R >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /Font << /F1 4 0 R /F2 5 0 R /F3 6 0 R /F4 7 0 R >>{} >> /Contents {} 0 R >>",
                 page_w, page_h, xobj_dict, content_id
             ),
             &mut offsets,
@@ -913,12 +1097,12 @@ fn encode_pdf_tr_bytes(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 16);
     for c in s.chars() {
         let byte = match c {
-            'Ğ' => Some(128u8),
-            'ğ' => Some(129u8),
-            'Ş' => Some(130u8),
-            'ş' => Some(131u8),
-            'İ' => Some(132u8),
-            'ı' => Some(133u8),
+            'Ğ' => Some(129u8),
+            'ğ' => Some(141u8),
+            'Ş' => Some(143u8),
+            'ş' => Some(144u8),
+            'İ' => Some(157u8),
+            'ı' => Some(173u8),
             'Ç' => Some(0xC7),
             'ç' => Some(0xE7),
             'Ö' => Some(0xD6),
@@ -929,6 +1113,18 @@ fn encode_pdf_tr_bytes(s: &str) -> String {
             '—' => Some(0x97),
             '–' => Some(0x96),
             '€' => Some(0x80),
+            '…' => {
+                out.push_str("...");
+                continue;
+            }
+            '‘' | '’' => {
+                out.push('\'');
+                continue;
+            }
+            '“' | '”' => {
+                out.push('"');
+                continue;
+            }
             '₺' => {
                 out.push_str("TL");
                 continue;
@@ -960,6 +1156,7 @@ fn encode_pdf_tr_bytes(s: &str) -> String {
 }
 
 fn wrap_text_words(text: &str, max_chars: usize) -> Vec<String> {
+    let limit = max_chars.max(8);
     if text.is_empty() {
         return vec![String::new()];
     }
@@ -967,8 +1164,23 @@ fn wrap_text_words(text: &str, max_chars: usize) -> Vec<String> {
     for raw_line in text.split('\n') {
         let mut cur = String::new();
         for word in raw_line.split_whitespace() {
-            let w_len = word.chars().count();
-            if !cur.is_empty() && cur.chars().count() + 1 + w_len > max_chars {
+            let w_chars: Vec<char> = word.chars().collect();
+            if w_chars.len() > limit {
+                // Uzun kesintisiz URL / sözcükleri sayfa taşması olmadan parçala!
+                if !cur.is_empty() {
+                    lines.push(std::mem::take(&mut cur));
+                }
+                for chunk in w_chars.chunks(limit) {
+                    let s: String = chunk.iter().collect();
+                    if chunk.len() == limit {
+                        lines.push(s);
+                    } else {
+                        cur = s;
+                    }
+                }
+                continue;
+            }
+            if !cur.is_empty() && cur.chars().count() + 1 + w_chars.len() > limit {
                 lines.push(std::mem::take(&mut cur));
             }
             if !cur.is_empty() {

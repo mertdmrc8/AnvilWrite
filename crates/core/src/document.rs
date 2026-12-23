@@ -335,9 +335,10 @@ impl Paragraph {
         if self.runs.len() <= 1 {
             return;
         }
+        let fallback_style = self.runs.first().map(|r| r.style.clone()).unwrap_or_default();
         let mut merged: Vec<TextRun> = Vec::with_capacity(self.runs.len());
         for run in self.runs.drain(..) {
-            if run.text.is_empty() && !merged.is_empty() {
+            if run.text.is_empty() {
                 continue;
             }
             if let Some(last) = merged.last_mut() {
@@ -349,7 +350,7 @@ impl Paragraph {
             merged.push(run);
         }
         if merged.is_empty() {
-            merged.push(TextRun::plain(""));
+            merged.push(TextRun::new("", fallback_style));
         }
         self.runs = merged;
     }
@@ -419,13 +420,19 @@ impl Paragraph {
             self.runs[0].text = transform_text_tr(&self.runs[0].text, mode);
             return;
         }
-        // Çoklu run'larda cümle/kelime sınırlarının bozulmaması için bütün metni dönüştürüp run uzunluklarına göre böl
+        // Çoklu run'larda cümle/kelime sınırlarının bozulmaması için bütün metni dönüştürüp run uzunluklarına göre böl;
+        // genişleyen harflerde (`ß` -> `SS`) kalan karakterleri son run'a ekle (asla metin kırpma!).
         let full = self.plain_text();
         let transformed: Vec<char> = transform_text_tr(&full, mode).chars().collect();
         let mut idx = 0usize;
-        for run in &mut self.runs {
+        let run_count = self.runs.len();
+        for (ri, run) in self.runs.iter_mut().enumerate() {
             let n = run.text.chars().count();
-            let end = (idx + n).min(transformed.len());
+            let end = if ri + 1 == run_count {
+                transformed.len()
+            } else {
+                (idx + n).min(transformed.len())
+            };
             run.text = transformed[idx..end].iter().collect();
             idx = end;
         }
@@ -562,9 +569,41 @@ impl TableBlock {
         self.rows.push(vec![TableCell::default(); cols]);
     }
 
+    /// Tablo birleştirme değişmezlerini onarır (satır/sütun silme sonrası sahipsiz gizli hücre bırakmaz).
+    pub fn sanitize_merges(&mut self) {
+        let rc = self.rows.len();
+        let cc = self.col_count();
+        let mut covered = vec![vec![false; cc]; rc];
+        for r in 0..rc {
+            for c in 0..self.rows[r].len() {
+                if covered[r][c] {
+                    self.rows[r][c].merged_hidden = true;
+                    self.rows[r][c].col_span = 1;
+                    self.rows[r][c].row_span = 1;
+                    continue;
+                }
+                self.rows[r][c].merged_hidden = false;
+                let max_rs = rc - r;
+                let max_cs = self.rows[r].len() - c;
+                let rs = self.rows[r][c].row_span.clamp(1, max_rs);
+                let cs = self.rows[r][c].col_span.clamp(1, max_cs);
+                self.rows[r][c].row_span = rs;
+                self.rows[r][c].col_span = cs;
+                for dr in 0..rs {
+                    for dc in 0..cs {
+                        if (dr != 0 || dc != 0) && r + dr < rc && c + dc < cc {
+                            covered[r + dr][c + dc] = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub fn remove_last_row(&mut self) {
         if self.rows.len() > 1 {
             self.rows.pop();
+            self.sanitize_merges();
         }
     }
 
@@ -587,6 +626,7 @@ impl TableBlock {
             for row in &mut self.rows {
                 row.pop();
             }
+            self.sanitize_merges();
         }
     }
 
@@ -595,12 +635,14 @@ impl TableBlock {
         let cols = self.col_count().max(1);
         let at = idx.min(self.rows.len());
         self.rows.insert(at, vec![TableCell::default(); cols]);
+        self.sanitize_merges();
     }
 
     /// Belirli satırı siler (en az 1 satır korunur).
     pub fn remove_row_at(&mut self, idx: usize) {
         if self.rows.len() > 1 && idx < self.rows.len() {
             self.rows.remove(idx);
+            self.sanitize_merges();
         }
     }
 
@@ -618,6 +660,7 @@ impl TableBlock {
             }
             row.insert(at, cell);
         }
+        self.sanitize_merges();
     }
 
     /// Belirli sütunu siler (en az 1 sütun korunur).
@@ -628,35 +671,44 @@ impl TableBlock {
                     row.remove(idx);
                 }
             }
+            self.sanitize_merges();
         }
     }
 
     /// `(r, c)` hücresini sağındaki komşu hücreyle birleştirir (`w:gridSpan`).
     pub fn merge_right(&mut self, r: usize, c: usize) -> bool {
-        let Some(row) = self.rows.get_mut(r) else {
-            return false;
-        };
-        if c >= row.len() || row[c].merged_hidden {
+        if r >= self.rows.len() || c >= self.rows[r].len() || self.rows[r][c].merged_hidden {
             return false;
         }
-        let span = row[c].col_span.max(1);
+        let span = self.rows[r][c].col_span.max(1);
+        let rs = self.rows[r][c].row_span.max(1);
         let next_c = c + span;
-        if next_c >= row.len() || row[next_c].merged_hidden {
+        if next_c >= self.rows[r].len() || self.rows[r][next_c].merged_hidden {
             return false;
         }
-        let next_span = row[next_c].col_span.max(1);
-        let next_txt = row[next_c].text.trim().to_string();
-        if !next_txt.is_empty() {
-            if !row[c].text.trim().is_empty() {
-                row[c].text.push(' ');
-            }
-            row[c].text.push_str(&next_txt);
+        // Dikey yayılımı eşleşmeyen hücreleri birleştirmek sahipsiz gizli hücre yaratır; eşitliği doğrula!
+        if self.rows[r][next_c].row_span.max(1) != rs {
+            return false;
         }
-        row[c].col_span = span + next_span;
-        for hidden_c in next_c..(next_c + next_span).min(row.len()) {
-            row[hidden_c].text.clear();
-            row[hidden_c].col_span = 1;
-            row[hidden_c].merged_hidden = true;
+        let next_span = self.rows[r][next_c].col_span.max(1);
+        let next_txt = self.rows[r][next_c].text.trim().to_string();
+        if !next_txt.is_empty() {
+            if !self.rows[r][c].text.trim().is_empty() {
+                self.rows[r][c].text.push(' ');
+            }
+            self.rows[r][c].text.push_str(&next_txt);
+        }
+        self.rows[r][c].col_span = span + next_span;
+        for dr in 0..rs {
+            if r + dr >= self.rows.len() {
+                break;
+            }
+            for hidden_c in next_c..(next_c + next_span).min(self.rows[r + dr].len()) {
+                self.rows[r + dr][hidden_c].text.clear();
+                self.rows[r + dr][hidden_c].col_span = 1;
+                self.rows[r + dr][hidden_c].row_span = 1;
+                self.rows[r + dr][hidden_c].merged_hidden = true;
+            }
         }
         true
     }
@@ -667,8 +719,13 @@ impl TableBlock {
             return false;
         }
         let span = self.rows[r][c].row_span.max(1);
+        let cs = self.rows[r][c].col_span.max(1);
         let next_r = r + span;
         if next_r >= self.rows.len() || c >= self.rows[next_r].len() || self.rows[next_r][c].merged_hidden {
+            return false;
+        }
+        // Yatay yayılımı eşleşmiyorsa (ör. üstte col_span=2, altta 1) alt satırdaki tüm kaplanan sütunları gizle!
+        if self.rows[next_r][c].col_span.max(1) != cs {
             return false;
         }
         let next_span = self.rows[next_r][c].row_span.max(1);
@@ -681,10 +738,11 @@ impl TableBlock {
         }
         self.rows[r][c].row_span = span + next_span;
         for hr in next_r..(next_r + next_span).min(self.rows.len()) {
-            if c < self.rows[hr].len() {
-                self.rows[hr][c].text.clear();
-                self.rows[hr][c].row_span = 1;
-                self.rows[hr][c].merged_hidden = true;
+            for hc in c..(c + cs).min(self.rows[hr].len()) {
+                self.rows[hr][hc].text.clear();
+                self.rows[hr][hc].row_span = 1;
+                self.rows[hr][hc].col_span = 1;
+                self.rows[hr][hc].merged_hidden = true;
             }
         }
         true
@@ -1078,11 +1136,38 @@ impl CalloutBlock {
 }
 
 fn parse_table_number(s: &str) -> Option<f64> {
-    let cleaned: String = s
-        .trim()
-        .replace(['₺', '€', '$', '%', ' '], "")
-        .replace(',', ".");
-    cleaned.parse::<f64>().ok()
+    let raw: String = s.trim().replace(['₺', '€', '$', '%', ' ', '\u{00A0}'], "");
+    if raw.is_empty() {
+        return None;
+    }
+    let normalized = match (raw.rfind(','), raw.rfind('.')) {
+        (Some(ci), Some(di)) => {
+            if ci > di {
+                // Türkçe biçim: "1.250,50" -> "1250.50"
+                raw.replace('.', "").replace(',', ".")
+            } else {
+                // İngilizce biçim: "1,250.50" -> "1250.50"
+                raw.replace(',', "")
+            }
+        }
+        (Some(_), None) => {
+            // Tek virgül: "12,50" -> "12.50"; birden çok virgül ("1,000,000") -> binlik ayırıcı
+            if raw.matches(',').count() == 1 {
+                raw.replace(',', ".")
+            } else {
+                raw.replace(',', "")
+            }
+        }
+        (None, Some(_)) => {
+            if raw.matches('.').count() > 1 {
+                raw.replace('.', "")
+            } else {
+                raw
+            }
+        }
+        (None, None) => raw,
+    };
+    normalized.parse::<f64>().ok()
 }
 
 /// Belge içi grafik türü (`Ekle → Grafik`).
@@ -1511,13 +1596,29 @@ impl Document {
             Block::Paragraph(p) => p,
             _ => unreachable!(),
         };
+        let removed_id = removed.id;
+        let mut prev_id_opt = None;
         if let Some(prev) = self.blocks[idx - 1].as_paragraph_mut() {
+            prev_id_opt = Some(prev.id);
             for run in removed.runs {
                 if !run.text.is_empty() {
                     prev.runs.push(run);
                 }
             }
             prev.merge_adjacent_runs();
+        }
+        // Birleştirilen paragraftaki dipnot ve yorumları sahipsiz bırakma — önceki paragrafa taşı!
+        if let Some(prev_id) = prev_id_opt {
+            for f in &mut self.footnotes {
+                if f.paragraph_id == removed_id {
+                    f.paragraph_id = prev_id;
+                }
+            }
+            for c in &mut self.comments {
+                if c.paragraph_id == removed_id {
+                    c.paragraph_id = prev_id;
+                }
+            }
         }
         Some(idx - 1)
     }
@@ -2005,7 +2106,20 @@ impl Document {
                 if let Some(level) = p.style.heading_level() {
                     let txt = p.plain_text();
                     let trimmed = txt.trim();
-                    if trimmed.eq_ignore_ascii_case("İÇİNDEKİLER") {
+                    let low_tr: String = trimmed
+                        .chars()
+                        .map(|c| match c {
+                            'İ' => 'i',
+                            'I' => 'ı',
+                            'Ç' => 'ç',
+                            'Ğ' => 'ğ',
+                            'Ö' => 'ö',
+                            'Ş' => 'ş',
+                            'Ü' => 'ü',
+                            o => o.to_lowercase().next().unwrap_or(o),
+                        })
+                        .collect();
+                    if low_tr == "içindekiler" || low_tr == "table of contents" {
                         continue;
                     }
                     let prefix = self.heading_number_prefix(idx);
@@ -2236,12 +2350,61 @@ impl Document {
         None
     }
 
+    /// `block_idx` konumundaki paragrafın gerçekten İçindekiler (TOC) tablosuna ait
+    /// tıklanabilir bir satır olup olmadığını belirler. Normal `<metin>\t<sayı>` satırlarını
+    /// (ör. `"Toplam\t1500"`) yanlışlıkla düzenlenemez TOC bağlantısına çevirmez!
+    pub fn is_toc_entry_at(&self, block_idx: usize) -> bool {
+        let Some(p) = self.blocks.get(block_idx).and_then(|b| b.as_paragraph()) else {
+            return false;
+        };
+        if p.parse_toc_entry().is_none() {
+            return false;
+        }
+        let txt = p.plain_text();
+        if txt.contains("····") || txt.contains("......") {
+            return true;
+        }
+        // Yukarı doğru yürüyerek bir TOC başlığı ("İÇİNDEKİLER" / "CONTENTS") altında olup olmadığını kontrol et
+        let mut i = block_idx;
+        while i > 0 {
+            i -= 1;
+            match &self.blocks[i] {
+                Block::PageBreak => return false,
+                Block::Paragraph(prev) => {
+                    let low = prev
+                        .plain_text()
+                        .trim()
+                        .replace('İ', "i")
+                        .replace('I', "ı")
+                        .to_lowercase();
+                    if low == "içindekiler" || low == "table of contents" || low == "contents" {
+                        return true;
+                    }
+                    if prev.style.heading_level().is_some() {
+                        return false;
+                    }
+                    if prev.parse_toc_entry().is_some() || prev.plain_text().trim().is_empty() {
+                        continue;
+                    }
+                    return false;
+                }
+                _ => return false,
+            }
+        }
+        false
+    }
+
     /// Belge sonuna seçilen akademik kurala (APA 7 alfabetik / IEEE numaralı) göre **KAYNAKÇA** oluşturur/günceller.
     pub fn insert_or_update_bibliography(&mut self) -> usize {
         if let Some(bib_start) = self.blocks.iter().position(|b| {
             b.as_paragraph()
                 .map(|p| {
-                    let low = p.plain_text().trim().to_lowercase();
+                    let low = p
+                        .plain_text()
+                        .trim()
+                        .replace('İ', "i")
+                        .replace('I', "ı")
+                        .to_lowercase();
                     low == "kaynakça" || low == "references"
                 })
                 .unwrap_or(false)
@@ -2249,7 +2412,15 @@ impl Document {
             let mut end = bib_start + 1;
             while end < self.blocks.len() {
                 if let Some(p) = self.blocks[end].as_paragraph() {
-                    if p.indent_left_pt >= 17.5 || p.plain_text().starts_with('[') {
+                    if p.style.heading_level().is_some() {
+                        break;
+                    }
+                    let trimmed = p.plain_text();
+                    let trimmed = trimmed.trim_start();
+                    if p.indent_left_pt >= 17.5
+                        || trimmed.starts_with('[')
+                        || trimmed.starts_with("(Henüz kaynak eklenmedi")
+                    {
                         end += 1;
                         continue;
                     }
@@ -2341,9 +2512,21 @@ impl Document {
         if !self.track_changes_enabled || before_text == after_text {
             return;
         }
-        // Aynı blokta art arda yazım değişikliklerini tek izlenen değişiklikte topla
+        let paragraph_id = self
+            .blocks
+            .get(block_index)
+            .and_then(|b| b.as_paragraph())
+            .map(|p| p.id)
+            .unwrap_or(0);
+        // Aynı paragrafta art arda yazım değişikliklerini tek izlenen değişiklikte topla
         if let Some(last) = self.tracked_changes.last_mut() {
-            if last.block_index == block_index && last.kind == kind {
+            let same_target = if paragraph_id != 0 && last.paragraph_id != 0 {
+                last.paragraph_id == paragraph_id
+            } else {
+                last.block_index == block_index
+            };
+            if same_target && last.kind == kind {
+                last.block_index = block_index;
                 last.after_text = after_text;
                 return;
             }
@@ -2352,6 +2535,7 @@ impl Document {
         self.tracked_changes.push(TrackedChange {
             id,
             block_index,
+            paragraph_id,
             author,
             kind,
             before_text,
@@ -2363,9 +2547,18 @@ impl Document {
         self.tracked_changes.retain(|c| c.id != id);
     }
 
-    pub fn reject_tracked_change(&mut self, id: u64) {
-        if let Some(pos) = self.tracked_changes.iter().position(|c| c.id == id) {
-            let ch = self.tracked_changes.remove(pos);
+    fn apply_tracked_rejection(&mut self, ch: TrackedChange) {
+        if ch.paragraph_id != 0 {
+            if let Some(p) = self
+                .blocks
+                .iter_mut()
+                .find_map(|b| b.as_paragraph_mut().filter(|p| p.id == ch.paragraph_id))
+            {
+                p.set_plain_text_preserving_style(ch.before_text);
+                return;
+            }
+        }
+        if ch.paragraph_id == 0 {
             if let Some(p) = self
                 .blocks
                 .get_mut(ch.block_index)
@@ -2376,6 +2569,13 @@ impl Document {
         }
     }
 
+    pub fn reject_tracked_change(&mut self, id: u64) {
+        if let Some(pos) = self.tracked_changes.iter().position(|c| c.id == id) {
+            let ch = self.tracked_changes.remove(pos);
+            self.apply_tracked_rejection(ch);
+        }
+    }
+
     pub fn accept_all_tracked_changes(&mut self) {
         self.tracked_changes.clear();
     }
@@ -2383,13 +2583,7 @@ impl Document {
     pub fn reject_all_tracked_changes(&mut self) {
         let list: Vec<TrackedChange> = self.tracked_changes.drain(..).collect();
         for ch in list.into_iter().rev() {
-            if let Some(p) = self
-                .blocks
-                .get_mut(ch.block_index)
-                .and_then(|b| b.as_paragraph_mut())
-            {
-                p.set_plain_text_preserving_style(ch.before_text);
-            }
+            self.apply_tracked_rejection(ch);
         }
     }
 
@@ -2459,10 +2653,19 @@ impl Document {
             return Vec::new();
         }
         let mut results = Vec::new();
-        let needle_lower = if opts.match_case {
-            String::new()
+        let lower_tr = |c: char| -> char {
+            if c == 'İ' {
+                'i'
+            } else if c == 'I' {
+                'ı'
+            } else {
+                c.to_lowercase().next().unwrap_or(c)
+            }
+        };
+        let q_chars: Vec<char> = if opts.match_case {
+            Vec::new()
         } else {
-            query.to_lowercase()
+            query.chars().map(lower_tr).collect()
         };
 
         for (b_idx, block) in self.blocks.iter().enumerate() {
@@ -2485,27 +2688,15 @@ impl Document {
                             byte_end: end,
                         });
                     }
-                    offset = start + query.chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+                    offset = end.max(start + 1);
                 }
             } else {
-                // Karakter tabanlı güvenli case-insensitive arama (Türkçe `İ`/`ı` bayt uzunluğu farklılıklarında panik yok!)
+                // Karakter tabanlı güvenli Türkçe case-insensitive arama (`İ`->`i`, `I`->`ı`, sıfır panik!)
                 let chars: Vec<(usize, char)> = text.char_indices().collect();
-                let q_chars: Vec<char> = needle_lower.chars().collect();
                 if q_chars.is_empty() || chars.len() < q_chars.len() {
                     continue;
                 }
-                let lower_chars: Vec<char> = chars
-                    .iter()
-                    .map(|(_, c)| {
-                        if *c == 'İ' {
-                            'i'
-                        } else if *c == 'I' {
-                            'ı'
-                        } else {
-                            c.to_lowercase().next().unwrap_or(*c)
-                        }
-                    })
-                    .collect();
+                let lower_chars: Vec<char> = chars.iter().map(|(_, c)| lower_tr(*c)).collect();
 
                 let mut ci = 0usize;
                 while ci + q_chars.len() <= lower_chars.len() {

@@ -66,27 +66,40 @@ fn read_docx_from_reader<R: Read + Seek>(
             }
         }
     }
+    let mut found_footer = false;
     for ftr_name in ["word/footer1.xml", "word/footer2.xml", "word/footer3.xml"] {
         if let Some(ftr_xml) = read_zip_string(&mut archive, ftr_name) {
-            if ftr_xml.contains("PAGE") || ftr_xml.contains("w:fldSimple") {
-                doc.page_setup.show_page_numbers = true;
+            found_footer = true;
+            let has_page = ftr_xml.contains("PAGE") || ftr_xml.contains("w:fldSimple");
+            doc.page_setup.show_page_numbers = has_page;
+            let raw_txt = extract_simple_text_excluding_fields(&ftr_xml);
+            let cleaned = raw_txt
+                .trim()
+                .trim_end_matches("Sayfa")
+                .trim()
+                .trim_end_matches('—')
+                .trim_end_matches('-')
+                .trim()
+                .to_string();
+            if !cleaned.is_empty() {
+                doc.page_setup.footer_text = cleaned;
             }
-            let txt = extract_simple_text(&ftr_xml);
-            if !txt.trim().is_empty() {
-                doc.page_setup.footer_text = txt;
-                break;
-            }
+            break;
         }
     }
+    if !found_footer {
+        doc.page_setup.show_page_numbers = false;
+    }
 
-    // 4b. Gömülü medya dosyalarını (`word/media/*`) önbelleğe al
+    // 4b. Gömülü medya dosyalarını (`word/media/*`) önbelleğe al (LibreOffice `/word/media/...` önekleri dahil!)
     let mut media_files: HashMap<String, Vec<u8>> = HashMap::new();
     for target in rels.values() {
         if target.starts_with("media/") || target.contains("/media/") {
-            let zip_name = if target.starts_with("word/") {
-                target.clone()
+            let trimmed = target.trim_start_matches('/');
+            let zip_name = if trimmed.starts_with("word/") {
+                trimmed.to_string()
             } else {
-                format!("word/{}", target.trim_start_matches('/'))
+                format!("word/{}", trimmed)
             };
             if let Ok(mut entry) = archive.by_name(&zip_name) {
                 let mut bytes = Vec::with_capacity(entry.size().min(16 * 1024 * 1024) as usize);
@@ -318,15 +331,50 @@ fn parse_numbering(xml: &str) -> HashMap<String, ListKind> {
 }
 
 fn extract_simple_text(xml: &str) -> String {
+    extract_simple_text_impl(xml, false)
+}
+
+fn extract_simple_text_excluding_fields(xml: &str) -> String {
+    extract_simple_text_impl(xml, true)
+}
+
+fn extract_simple_text_impl(xml: &str, skip_fields: bool) -> String {
     let mut reader = Reader::from_str(xml);
     let mut buf = Vec::new();
     let mut in_t = false;
+    let mut field_depth = 0usize;
+    let mut in_complex_field = false;
     let mut out = String::new();
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) if local_name_str(e.name().as_ref()) == "t" => in_t = true,
-            Ok(Event::End(e)) if local_name_str(e.name().as_ref()) == "t" => in_t = false,
-            Ok(Event::Text(t)) if in_t => {
+            Ok(Event::Start(e)) => {
+                let ln = local_name_str(e.name().as_ref());
+                if skip_fields && ln == "fldSimple" {
+                    field_depth += 1;
+                } else if ln == "t" && field_depth == 0 && !in_complex_field {
+                    in_t = true;
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                if skip_fields && local_name_str(e.name().as_ref()) == "fldChar" {
+                    if let Some(ft) = get_attr(&e, "fldCharType") {
+                        if ft == "begin" {
+                            in_complex_field = true;
+                        } else if ft == "end" {
+                            in_complex_field = false;
+                        }
+                    }
+                }
+            }
+            Ok(Event::End(e)) => {
+                let ln = local_name_str(e.name().as_ref());
+                if skip_fields && ln == "fldSimple" {
+                    field_depth = field_depth.saturating_sub(1);
+                } else if ln == "t" {
+                    in_t = false;
+                }
+            }
+            Ok(Event::Text(t)) if in_t && field_depth == 0 && !in_complex_field => {
                 if let Ok(s) = t.unescape() {
                     out.push_str(&s);
                 }
@@ -756,6 +804,14 @@ fn parse_document_xml(
                                     cell.bold = true;
                                 }
                             } else if let Some(rid) = cur_drawing_rid.take() {
+                                // KRİTİK [C4]: MS Word `wp:anchor` görselleri metin paragrafının içine gömer!
+                                // Paragrafta metin de varsa ÖNCE paragrafı koru, asla metni silme!
+                                let has_para_text = !p.plain_text().trim().is_empty();
+                                let p_align = p.alignment;
+                                if has_para_text {
+                                    p.merge_adjacent_runs();
+                                    doc.blocks.push(Block::Paragraph(p));
+                                }
                                 if let Some(target) = rels.get(&rid) {
                                     if let Some(bytes) = media_files.get(target) {
                                         let (w_pt, h_pt) =
@@ -780,7 +836,7 @@ fn parse_document_xml(
                                             bytes: bytes.clone(),
                                             width_pt: w_pt.clamp(36.0, 520.0),
                                             height_pt: h_pt.clamp(24.0, 680.0),
-                                            alignment: p.alignment,
+                                            alignment: p_align,
                                             caption: String::new(),
                                             position_mode: if cur_drawing_anchor {
                                                 ImagePositionMode::FreeFloating

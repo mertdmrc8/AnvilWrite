@@ -47,6 +47,16 @@ impl ThemeMode {
         }
     }
 
+    pub fn short_label_tr(self) -> &'static str {
+        match self {
+            Self::Dark => "Koyu",
+            Self::DarkGray => "Koyu Gri",
+            Self::Light => "Renkli",
+            Self::White => "Beyaz",
+            Self::Midnight => "Gece",
+        }
+    }
+
     pub fn next(self) -> Self {
         match self {
             Self::Dark => Self::DarkGray,
@@ -343,7 +353,7 @@ pub fn apply_word_theme(ctx: &egui::Context, mode: ThemeMode) {
     visuals.window_fill = pal.ribbon_card_bg;
     visuals.extreme_bg_color = pal.input_bg;
     visuals.faint_bg_color = pal.ribbon_outer_bg;
-    visuals.override_text_color = Some(pal.text_primary);
+    // override_text_color kullanılmaz: açık temalarda seçili öğelerin (selectable_label/ComboBox) beyaz metnini ezmesin!
     visuals.selection.bg_fill = pal.word_blue;
     visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
 
@@ -357,11 +367,11 @@ pub fn apply_word_theme(ctx: &egui::Context, mode: ThemeMode) {
 
     let (btn_idle, btn_border, btn_hover, btn_hover_border, btn_active) = if pal.dark {
         (
-            Color32::from_rgb(50, 54, 62),
-            Color32::from_rgb(76, 82, 92),
-            Color32::from_rgb(62, 68, 78),
-            Color32::from_rgb(102, 112, 128),
-            Color32::from_rgb(42, 46, 54),
+            pal.ribbon_outer_bg,
+            pal.ribbon_border,
+            pal.btn_hover_bg,
+            pal.input_border,
+            pal.btn_active_bg,
         )
     } else {
         (
@@ -390,6 +400,11 @@ pub fn apply_word_theme(ctx: &egui::Context, mode: ThemeMode) {
     visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, pal.word_blue);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
     visuals.widgets.active.corner_radius = CornerRadius::same(6);
+
+    visuals.widgets.open.bg_fill = btn_hover;
+    visuals.widgets.open.weak_bg_fill = btn_hover;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, pal.word_blue_bright);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
     visuals.widgets.open.corner_radius = CornerRadius::same(6);
 
     visuals.window_stroke = Stroke::new(1.0_f32, pal.ribbon_border);
@@ -443,13 +458,18 @@ fn draw_fluent_button(
     label: &str,
     kind: FluentBtnKind,
 ) -> Response {
+    let enabled = ui.is_enabled();
     let font = match kind {
         FluentBtnKind::Secondary => regular_font(12.5),
         FluentBtnKind::Primary | FluentBtnKind::Danger => bold_font(12.5),
     };
-    let text_color = match kind {
-        FluentBtnKind::Primary | FluentBtnKind::Danger => Color32::WHITE,
-        FluentBtnKind::Secondary => pal.text_primary,
+    let text_color = if !enabled {
+        pal.text_muted.gamma_multiply(0.65)
+    } else {
+        match kind {
+            FluentBtnKind::Primary | FluentBtnKind::Danger => Color32::WHITE,
+            FluentBtnKind::Secondary => pal.text_primary,
+        }
     };
     let galley = ui
         .painter()
@@ -459,89 +479,98 @@ fn draw_fluent_button(
         FluentBtnKind::Primary | FluentBtnKind::Danger => 92.0,
     };
     let size = Vec2::new((galley.size().x + 30.0).max(min_w), 31.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    if resp.hovered() {
+    let (rect, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
+    if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
-    let (fill, border, top_hi, bot_sh) = match kind {
-        FluentBtnKind::Primary => {
-            let idle = Color32::from_rgb(24, 90, 189);
-            let hover = Color32::from_rgb(36, 108, 214);
-            let active = Color32::from_rgb(18, 70, 152);
-            let f = if resp.is_pointer_button_down_on() {
-                active
-            } else if resp.hovered() {
-                hover
-            } else {
-                idle
-            };
-            (
-                f,
-                Color32::from_rgba_unmultiplied(
-                    255,
-                    255,
-                    255,
-                    if resp.hovered() { 44 } else { 22 },
-                ),
-                Color32::from_rgba_unmultiplied(255, 255, 255, 36),
-                Color32::from_rgba_unmultiplied(0, 0, 0, 58),
-            )
-        }
-        FluentBtnKind::Danger => {
-            let idle = Color32::from_rgb(198, 48, 36);
-            let hover = Color32::from_rgb(220, 62, 48);
-            let active = Color32::from_rgb(164, 34, 22);
-            let f = if resp.is_pointer_button_down_on() {
-                active
-            } else if resp.hovered() {
-                hover
-            } else {
-                idle
-            };
-            (
-                f,
-                Color32::from_rgba_unmultiplied(
-                    255,
-                    255,
-                    255,
-                    if resp.hovered() { 40 } else { 20 },
-                ),
-                Color32::from_rgba_unmultiplied(255, 255, 255, 34),
-                Color32::from_rgba_unmultiplied(0, 0, 0, 58),
-            )
-        }
-        FluentBtnKind::Secondary => {
-            let (idle, hover, active, stroke_idle, stroke_hover) = if pal.dark {
+    let (fill, border, top_hi, bot_sh) = if !enabled {
+        (
+            pal.ribbon_outer_bg.gamma_multiply(0.85),
+            pal.ribbon_border.gamma_multiply(0.7),
+            Color32::TRANSPARENT,
+            Color32::TRANSPARENT,
+        )
+    } else {
+        match kind {
+            FluentBtnKind::Primary => {
+                let idle = Color32::from_rgb(24, 90, 189);
+                let hover = Color32::from_rgb(36, 108, 214);
+                let active = Color32::from_rgb(18, 70, 152);
+                let f = if resp.is_pointer_button_down_on() {
+                    active
+                } else if resp.hovered() {
+                    hover
+                } else {
+                    idle
+                };
                 (
-                    Color32::from_rgb(52, 56, 64),
-                    Color32::from_rgb(66, 72, 82),
-                    Color32::from_rgb(42, 46, 54),
-                    Color32::from_rgb(80, 86, 98),
-                    Color32::from_rgb(112, 122, 138),
+                    f,
+                    Color32::from_rgba_unmultiplied(
+                        255,
+                        255,
+                        255,
+                        if resp.hovered() { 44 } else { 22 },
+                    ),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 36),
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 58),
                 )
-            } else {
+            }
+            FluentBtnKind::Danger => {
+                let idle = Color32::from_rgb(198, 48, 36);
+                let hover = Color32::from_rgb(220, 62, 48);
+                let active = Color32::from_rgb(164, 34, 22);
+                let f = if resp.is_pointer_button_down_on() {
+                    active
+                } else if resp.hovered() {
+                    hover
+                } else {
+                    idle
+                };
                 (
-                    Color32::from_rgb(252, 253, 254),
-                    Color32::from_rgb(240, 245, 252),
-                    Color32::from_rgb(226, 236, 248),
-                    Color32::from_rgb(204, 212, 222),
-                    Color32::from_rgb(156, 174, 198),
+                    f,
+                    Color32::from_rgba_unmultiplied(
+                        255,
+                        255,
+                        255,
+                        if resp.hovered() { 40 } else { 20 },
+                    ),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 34),
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 58),
                 )
-            };
-            let (f, b) = if resp.is_pointer_button_down_on() {
-                (active, stroke_hover)
-            } else if resp.hovered() {
-                (hover, stroke_hover)
-            } else {
-                (idle, stroke_idle)
-            };
-            (
-                f,
-                b,
-                Color32::from_rgba_unmultiplied(255, 255, 255, if pal.dark { 18 } else { 180 }),
-                Color32::from_rgba_unmultiplied(0, 0, 0, if pal.dark { 40 } else { 24 }),
-            )
+            }
+            FluentBtnKind::Secondary => {
+                let (idle, hover, active, stroke_idle, stroke_hover) = if pal.dark {
+                    (
+                        pal.ribbon_outer_bg,
+                        pal.btn_hover_bg,
+                        pal.btn_active_bg,
+                        pal.ribbon_border,
+                        pal.input_border,
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(252, 253, 254),
+                        Color32::from_rgb(240, 245, 252),
+                        Color32::from_rgb(226, 236, 248),
+                        Color32::from_rgb(204, 212, 222),
+                        Color32::from_rgb(156, 174, 198),
+                    )
+                };
+                let (f, b) = if resp.is_pointer_button_down_on() {
+                    (active, stroke_hover)
+                } else if resp.hovered() {
+                    (hover, stroke_hover)
+                } else {
+                    (idle, stroke_idle)
+                };
+                (
+                    f,
+                    b,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, if pal.dark { 18 } else { 180 }),
+                    Color32::from_rgba_unmultiplied(0, 0, 0, if pal.dark { 40 } else { 24 }),
+                )
+            }
         }
     };
 

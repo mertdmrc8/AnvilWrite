@@ -73,6 +73,10 @@ pub fn save_document(doc: &Document, path: &Path) -> Result<(), IoError> {
         .unwrap_or("docx")
         .to_ascii_lowercase();
     match ext.as_str() {
+        "awdoc" => Err(IoError::InvalidFormat(
+            "Şifreli .awdoc dosyası düz metin olarak kaydedilemez; Parola ile Kaydet kullanın."
+                .to_string(),
+        )),
         "docx" => docx_writer::write_docx(doc, path),
         "pdf" => pdf_writer::write_pdf(doc, path),
         "rtf" => rtf_io::write_rtf(doc, path),

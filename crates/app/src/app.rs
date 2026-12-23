@@ -292,6 +292,8 @@ pub struct AnvilWriteApp {
     pub print_range_mode: u8,
     pub print_page_range: String,
     pub print_preview_page: usize,
+    pub print_printers_rx: Option<Receiver<Vec<String>>>,
+    pub print_printers_loading: bool,
 
     // Güncelleme durumu
     pub update_tx: Sender<UpdateEvent>,
@@ -439,6 +441,8 @@ impl AnvilWriteApp {
             print_range_mode: 0,
             print_page_range: String::new(),
             print_preview_page: 0,
+            print_printers_rx: None,
+            print_printers_loading: false,
             update_tx,
             update_rx,
             update_checking: false,
@@ -480,6 +484,50 @@ impl AnvilWriteApp {
         app
     }
 
+    /// Herhangi bir modal veya açılır iletişim kutusu açıksa `true` döndürür.
+    pub fn any_modal_open(&self) -> bool {
+        self.show_print_modal
+            || self.show_settings
+            || self.show_templates
+            || self.show_find_replace
+            || self.show_word_count
+            || self.show_header_footer
+            || self.show_citation_modal
+            || self.show_style_editor
+            || self.show_spellcheck_modal
+            || self.show_mail_merge_modal
+            || self.show_doc_info_modal
+            || self.show_cross_ref_modal
+            || self.show_tell_me_palette
+            || self.show_shortcuts_modal
+            || self.show_hyperlink
+            || self.show_watermark_modal
+            || self.show_comment_modal
+            || self.show_footnote_modal
+            || self.show_bookmark_modal
+            || self.show_diff_modal
+            || self.show_password_save_modal
+            || self.pending_encrypted_path.is_some()
+            || self.show_close_confirm
+            || self.update_dialog_open
+    }
+
+    fn reset_doc_transient_state(&mut self) {
+        self.image_textures.clear();
+        self.active_selection = None;
+        self.active_cursor_char = 0;
+        self.active_table_cell = None;
+        self.search_matches.clear();
+        self.active_popup = ActivePopup::None;
+        self.context_menu_pos = None;
+        self.editing_header = false;
+        self.editing_footer = false;
+        self.print_copies = 1;
+        self.print_range_mode = 0;
+        self.print_page_range.clear();
+        self.print_preview_page = 0;
+    }
+
     /// Belge sekmesini değiştirir (sıfır kopyalama `std::mem::swap`).
     pub fn switch_doc_tab(&mut self, target_idx: usize) {
         if target_idx == self.active_doc_tab || target_idx >= self.tabs.len() {
@@ -489,9 +537,7 @@ impl AnvilWriteApp {
         self.park_active_into(cur);
         self.unpack_tab_into_active(target_idx);
         self.active_doc_tab = target_idx;
-        self.search_matches.clear();
-        self.active_popup = ActivePopup::None;
-        self.context_menu_pos = None;
+        self.reset_doc_transient_state();
         self.stats_dirty = true;
         self.focus_block = Some(self.active_block);
     }
@@ -547,6 +593,7 @@ impl AnvilWriteApp {
         self.stats = stats;
         self.stats_dirty = false;
         self.active_block = 0;
+        self.reset_doc_transient_state();
         self.focus_block = Some(0);
         self.status_message = format!("Yeni sekme açıldı (Belge{}).", n);
     }
@@ -569,6 +616,7 @@ impl AnvilWriteApp {
         self.file_path = None;
         self.history.clear();
         self.is_dirty = tpl != DocumentTemplate::Blank;
+        self.reset_doc_transient_state();
         self.active_block = 0;
         self.focus_block = Some(0);
         self.stats_dirty = true;
@@ -589,6 +637,7 @@ impl AnvilWriteApp {
             let next_idx = idx.min(self.tabs.len() - 1);
             self.active_doc_tab = next_idx;
             self.unpack_tab_into_active(next_idx);
+            self.reset_doc_transient_state();
             self.stats_dirty = true;
             self.focus_block = Some(self.active_block);
         } else {
@@ -599,14 +648,26 @@ impl AnvilWriteApp {
         }
     }
 
-    /// Aktif paragrafa özel simge/karakter ekler (ör. `₺`, `©`, `±`, `→`).
+    /// Aktif paragrafa özel simge/karakter ekler — imleç konumuna (`active_cursor_char`) yerleştirir!
     pub fn insert_symbol(&mut self, sym: &str) {
         if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
             self.snapshot_before_edit();
+            let sym_chars = sym.chars().count();
             if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {
-                let mut t = p.plain_text();
-                t.push_str(sym);
-                p.set_plain_text_preserving_style(t);
+                let t = p.plain_text();
+                let char_len = t.chars().count();
+                let pos_c = self.active_cursor_char.min(char_len);
+                let byte_idx = t
+                    .char_indices()
+                    .nth(pos_c)
+                    .map(|(b, _)| b)
+                    .unwrap_or(t.len());
+                let mut next = String::with_capacity(t.len() + sym.len());
+                next.push_str(&t[..byte_idx]);
+                next.push_str(sym);
+                next.push_str(&t[byte_idx..]);
+                p.set_plain_text_preserving_style(next);
+                self.active_cursor_char = pos_c + sym_chars;
             }
             self.status_message = format!("Simge eklendi: {}", sym);
         }
@@ -889,7 +950,25 @@ impl AnvilWriteApp {
             .blocks
             .get(self.active_block)
             .and_then(|b| b.as_paragraph())
-            .map(|p| p.primary_style())
+            .map(|p| {
+                // Kısmi seçim veya imleç konumundaki gerçek run'ın stilini döndür (Ctrl+B/I/U aç/kapa her run'da çalışsın!)
+                let target_char = self
+                    .active_selection
+                    .map(|(a, b)| a.min(b))
+                    .unwrap_or(self.active_cursor_char);
+                let mut acc = 0usize;
+                for run in &p.runs {
+                    let len = run.text.chars().count();
+                    if len > 0 && target_char < acc + len {
+                        return run.style.clone();
+                    }
+                    acc += len;
+                }
+                p.runs
+                    .last()
+                    .map(|r| r.style.clone())
+                    .unwrap_or_else(|| p.primary_style())
+            })
             .unwrap_or_else(|| {
                 TextStyle::with_defaults(
                     self.settings.default_font.clone(),
@@ -1042,10 +1121,10 @@ impl AnvilWriteApp {
         self.file_path = None;
         self.history.clear();
         self.is_dirty = false;
+        self.reset_doc_transient_state();
         self.active_block = 0;
         self.focus_block = Some(0);
         self.stats_dirty = true;
-        self.search_matches.clear();
         self.status_message = "Yeni boş belge oluşturuldu.".to_string();
     }
 
@@ -1087,6 +1166,7 @@ impl AnvilWriteApp {
                 self.file_path = Some(path.clone());
                 self.history.clear();
                 self.is_dirty = false;
+                self.reset_doc_transient_state();
                 self.active_block = 0;
                 self.scroll_to_block = Some(0);
                 self.focus_block = Some(0);
@@ -1117,6 +1197,7 @@ impl AnvilWriteApp {
                 self.file_path = Some(path.clone());
                 self.history.clear();
                 self.is_dirty = false;
+                self.reset_doc_transient_state();
                 self.active_block = 0;
                 self.scroll_to_block = Some(0);
                 self.focus_block = Some(0);
@@ -1144,13 +1225,22 @@ impl AnvilWriteApp {
     }
 
     /// MS Word tarzı Yazdır (Ctrl+P) penceresini açar ve kurulu Windows yazıcılarını listeler.
-    pub fn open_print_modal(&mut self) {
+    pub fn start_async_printer_discovery(&mut self) {
         if self.print_printers.is_empty() {
-            let mut list = vec!["Varsayılan Yazıcı".to_string()];
-            #[cfg(windows)]
-            if !cfg!(test) {
+            self.print_printers = vec![
+                "Varsayılan Yazıcı".to_string(),
+                "Microsoft Print to PDF".to_string(),
+            ];
+        }
+        #[cfg(windows)]
+        if !cfg!(test) && !self.print_printers_loading {
+            let (tx, rx) = mpsc::channel();
+            self.print_printers_rx = Some(rx);
+            self.print_printers_loading = true;
+            std::thread::spawn(move || {
                 use std::os::windows::process::CommandExt;
                 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                let mut list = vec!["Varsayılan Yazıcı".to_string()];
                 if let Ok(out) = std::process::Command::new("powershell.exe")
                     .args([
                         "-NoProfile",
@@ -1169,11 +1259,32 @@ impl AnvilWriteApp {
                         }
                     }
                 }
+                if !list.iter().any(|x| x.contains("PDF")) {
+                    list.push("Microsoft Print to PDF".to_string());
+                }
+                let _ = tx.send(list);
+            });
+        }
+    }
+
+    pub fn poll_async_printers(&mut self) {
+        if let Some(rx) = &self.print_printers_rx {
+            if let Ok(list) = rx.try_recv() {
+                if !list.is_empty() {
+                    if !list.iter().any(|p| p == &self.print_selected_printer) {
+                        self.print_selected_printer = list[0].clone();
+                    }
+                    self.print_printers = list;
+                }
+                self.print_printers_rx = None;
+                self.print_printers_loading = false;
             }
-            if !list.iter().any(|x| x.contains("PDF")) {
-                list.push("Microsoft Print to PDF".to_string());
-            }
-            self.print_printers = list;
+        }
+    }
+
+    pub fn open_print_modal(&mut self) {
+        if self.print_printers.is_empty() {
+            self.start_async_printer_discovery();
         }
         self.print_preview_page = 0;
         self.show_print_modal = true;
@@ -1259,12 +1370,13 @@ impl AnvilWriteApp {
         parts.join(", ")
     }
 
-    /// Belge bloklarını baskı sayfalarına böler (manuel `PageBreak` / `page_break_before` + otomatik taşma).
+    /// Belge bloklarını baskı sayfalarına böler (gerçek kağıt genişliği/yüksekliği, kenar boşlukları,
+    /// girintiler, serbest görseller, çok satırlı paragraflar ve manuel sayfa sonları dahil!).
     pub fn split_doc_into_print_pages(doc: &Document) -> Vec<Vec<usize>> {
-        let (_w_mm, h_mm) = doc.page_setup.dimensions_mm();
-        let usable_pt = ((h_mm - doc.page_setup.margins.top_mm - doc.page_setup.margins.bottom_mm)
-            * 2.8346)
-            .max(240.0);
+        let (w_mm, h_mm) = doc.page_setup.dimensions_mm();
+        let m = doc.page_setup.margins;
+        let content_w_pt = ((w_mm - m.left_mm - m.right_mm) * 2.8346).max(120.0);
+        let usable_pt = ((h_mm - m.top_mm - m.bottom_mm) * 2.8346).max(200.0);
         let mut pages: Vec<Vec<usize>> = vec![Vec::new()];
         let mut used_pt = 0.0_f32;
 
@@ -1280,10 +1392,21 @@ impl AnvilWriteApp {
                         used_pt = 0.0;
                     }
                     let txt = p.plain_text();
-                    let fs = p.primary_style().font_size.max(9.0);
-                    let chars_per_line = (460.0 / (fs * 0.52)).max(24.0);
-                    let lines = ((txt.chars().count().max(1) as f32) / chars_per_line).ceil().max(1.0);
-                    let est_h = lines * fs * p.line_spacing.max(1.0) * 1.18 + p.space_after_pt + p.space_before_pt;
+                    let fs = p.primary_style().font_size.max(8.0);
+                    let indent = p.indent_left_pt
+                        + if p.list_kind != anvilwrite_core::ListKind::None {
+                            16.0 * (p.list_level as f32 + 1.0)
+                        } else {
+                            0.0
+                        };
+                    let eff_w = (content_w_pt - indent).max(60.0);
+                    let chars_per_line = (eff_w / (fs * 0.50)).max(10.0);
+                    let lines: f32 = txt
+                        .split('\n')
+                        .map(|seg| ((seg.chars().count().max(1) as f32) / chars_per_line).ceil().max(1.0))
+                        .sum::<f32>()
+                        .max(1.0);
+                    let est_h = lines * fs * p.line_spacing.clamp(1.0, 2.8) + p.space_after_pt + p.space_before_pt;
                     if used_pt > 0.0 && used_pt + est_h > usable_pt && !pages.last().unwrap().is_empty() {
                         pages.push(Vec::new());
                         used_pt = 0.0;
@@ -1292,7 +1415,8 @@ impl AnvilWriteApp {
                     used_pt += est_h;
                 }
                 Block::Table(t) => {
-                    let est_h = (t.rows.len().max(1) as f32) * 22.0 + 16.0;
+                    let cap_h = if t.caption.trim().is_empty() { 0.0 } else { 18.0 };
+                    let est_h = (t.rows.len().max(1) as f32) * 22.0 + 16.0 + cap_h;
                     if used_pt > 0.0 && used_pt + est_h > usable_pt && !pages.last().unwrap().is_empty() {
                         pages.push(Vec::new());
                         used_pt = 0.0;
@@ -1301,7 +1425,20 @@ impl AnvilWriteApp {
                     used_pt += est_h;
                 }
                 Block::Image(im) => {
-                    let est_h = im.height_pt.clamp(40.0, usable_pt * 0.85) + 14.0;
+                    // Serbest yüzen görseller dikey akış yüksekliği tüketmez!
+                    if im.position_mode == anvilwrite_core::ImagePositionMode::FreeFloating {
+                        pages.last_mut().unwrap().push(idx);
+                        continue;
+                    }
+                    let rotated_90 = (im.rotation_deg % 180) == 90;
+                    let (bw, bh) = if rotated_90 {
+                        (im.height_pt.max(24.0), im.width_pt.max(24.0))
+                    } else {
+                        (im.width_pt.max(24.0), im.height_pt.max(24.0))
+                    };
+                    let k = (content_w_pt / bw).min((usable_pt - 44.0).max(60.0) / bh).min(1.0);
+                    let cap_h = if im.caption.trim().is_empty() { 0.0 } else { 16.0 };
+                    let est_h = (bh * k).max(24.0) + cap_h + 14.0;
                     if used_pt > 0.0 && used_pt + est_h > usable_pt && !pages.last().unwrap().is_empty() {
                         pages.push(Vec::new());
                         used_pt = 0.0;
@@ -1309,8 +1446,9 @@ impl AnvilWriteApp {
                     pages.last_mut().unwrap().push(idx);
                     used_pt += est_h;
                 }
-                Block::Chart(_) => {
-                    let est_h = 180.0;
+                Block::Chart(ch) => {
+                    let cap_h = if ch.caption.trim().is_empty() { 0.0 } else { 14.0 };
+                    let est_h = 176.0 + cap_h;
                     if used_pt > 0.0 && used_pt + est_h > usable_pt && !pages.last().unwrap().is_empty() {
                         pages.push(Vec::new());
                         used_pt = 0.0;
@@ -1318,8 +1456,10 @@ impl AnvilWriteApp {
                     pages.last_mut().unwrap().push(idx);
                     used_pt += est_h;
                 }
-                Block::Callout(_) => {
-                    let est_h = 68.0;
+                Block::Callout(cb) => {
+                    let cpl = ((content_w_pt - 24.0) / 5.2).max(12.0);
+                    let body_lines = ((cb.body.chars().count().max(1) as f32) / cpl).ceil().max(1.0);
+                    let est_h = 34.0 + body_lines * 13.5 + 8.0;
                     if used_pt > 0.0 && used_pt + est_h > usable_pt && !pages.last().unwrap().is_empty() {
                         pages.push(Vec::new());
                         used_pt = 0.0;
@@ -1328,7 +1468,7 @@ impl AnvilWriteApp {
                     used_pt += est_h;
                 }
                 Block::Equation(_) => {
-                    let est_h = 36.0;
+                    let est_h = 38.0;
                     if used_pt > 0.0 && used_pt + est_h > usable_pt && !pages.last().unwrap().is_empty() {
                         pages.push(Vec::new());
                         used_pt = 0.0;
@@ -1337,8 +1477,13 @@ impl AnvilWriteApp {
                     used_pt += est_h;
                 }
                 Block::HorizontalRule => {
+                    let est_h = 18.0;
+                    if used_pt > 0.0 && used_pt + est_h > usable_pt && !pages.last().unwrap().is_empty() {
+                        pages.push(Vec::new());
+                        used_pt = 0.0;
+                    }
                     pages.last_mut().unwrap().push(idx);
-                    used_pt += 16.0;
+                    used_pt += est_h;
                 }
             }
         }
@@ -1355,29 +1500,67 @@ impl AnvilWriteApp {
         }
     }
 
-    /// Yalnızca seçilen baskı sayfalarını (`Tüm Sayfalar` / `Geçerli Sayfa` / `Özel Aralık: 1, 3, 5-8`)
-    /// içeren filtrelenmiş bir `Document` oluşturur — hem HTML Yazdır hem de PDF dışa aktarım bunu kullanır!
-    pub fn build_filtered_print_document(&self) -> Document {
+    /// Seçili baskı sayfaları + kopya sayısı için (filtrelenmiş Belge, gerçek sayfa numaraları, orijinal toplam sayfa) üretir.
+    /// Orijinal başlık numaralarını, dipnot sahipliğini, `different_first_page` kuralını ve sayfa kesmelerini korur!
+    pub fn build_filtered_print_package(&self) -> (Document, Vec<usize>, usize) {
         let pages = Self::split_doc_into_print_pages(&self.doc);
         let total = pages.len().max(1);
         let selected = self.resolved_selected_print_pages(total);
-        if self.print_range_mode == 0 || selected.is_empty() || selected.len() == total {
-            return self.doc.clone();
+        let copies = self.print_copies.clamp(1, 99) as usize;
+        if (self.print_range_mode == 0 || selected.len() == total) && copies == 1 {
+            return (self.doc.clone(), (1..=total).collect(), total);
         }
         let mut filtered = self.doc.clone();
         filtered.blocks.clear();
-        for (i, &pnum) in selected.iter().enumerate() {
-            if i > 0 {
-                filtered.blocks.push(Block::PageBreak);
-            }
-            if let Some(slice) = pages.get(pnum.saturating_sub(1)) {
-                for &b_idx in slice {
-                    if let Some(blk) = self.doc.blocks.get(b_idx) {
-                        filtered.blocks.push(blk.clone());
+        let page_nums: Vec<usize> = if self.print_range_mode == 0 {
+            (1..=total).collect()
+        } else {
+            selected
+        };
+        let is_subset = page_nums.len() != total || page_nums.first().copied() != Some(1);
+        // Alt küme baskıda orijinal başlık numaralarını kaybetmemek için ön ekleri metne göm ve yeniden numaralamayı kapat
+        if is_subset && filtered.auto_number_headings {
+            filtered.auto_number_headings = false;
+        }
+        let mut out_page_numbers: Vec<usize> = Vec::with_capacity(page_nums.len() * copies);
+        let mut included_pids: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        let mut seq = 0usize;
+        for _ in 0..copies {
+            for &pnum in &page_nums {
+                if seq > 0 {
+                    filtered.blocks.push(Block::PageBreak);
+                }
+                seq += 1;
+                out_page_numbers.push(pnum);
+                if let Some(slice) = pages.get(pnum.saturating_sub(1)) {
+                    for (local_i, &b_idx) in slice.iter().enumerate() {
+                        if let Some(blk) = self.doc.blocks.get(b_idx) {
+                            let mut cloned = blk.clone();
+                            if let Block::Paragraph(ref mut p) = cloned {
+                                included_pids.insert(p.id);
+                                // Zaten `Block::PageBreak` eklendiyse çift sayfa kesmesini (boş sayfa) önle!
+                                if local_i == 0 && seq > 1 {
+                                    p.page_break_before = false;
+                                }
+                                if is_subset && self.doc.auto_number_headings {
+                                    let hp = self.doc.heading_number_prefix(b_idx);
+                                    if !hp.is_empty() && !p.plain_text().trim_start().starts_with(hp.trim()) {
+                                        if let Some(r0) = p.runs.first_mut() {
+                                            r0.text.insert_str(0, &hp);
+                                        }
+                                    }
+                                }
+                            }
+                            filtered.blocks.push(cloned);
+                        }
                     }
                 }
             }
         }
+        // Yalnızca seçilen sayfalardaki paragraflara ait dipnotları tut
+        filtered
+            .footnotes
+            .retain(|f| included_pids.contains(&f.paragraph_id));
         if filtered.blocks.is_empty() {
             let st = TextStyle {
                 font_family: self.doc.default_font.clone(),
@@ -1388,11 +1571,25 @@ impl AnvilWriteApp {
                 .blocks
                 .push(Block::Paragraph(anvilwrite_core::Paragraph::with_text(1, "", st)));
         }
-        filtered
+        (filtered, out_page_numbers, total)
+    }
+
+    /// Yalnızca seçilen baskı sayfalarını (`Tüm Sayfalar` / `Geçerli Sayfa` / `Özel Aralık: 1, 3, 5-8`)
+    /// ve kopya sayısını (`print_copies`) içeren filtrelenmiş bir `Document` oluşturur!
+    #[cfg(test)]
+    pub fn build_filtered_print_document(&self) -> Document {
+        self.build_filtered_print_package().0
     }
 
     /// Belgeyi tek tıkla doğrudan Windows Yazdır iletişim kutusuna gönderir (`Ctrl+Shift+P`).
     pub fn print_current_document(&mut self) -> Option<PathBuf> {
+        let pages = Self::split_doc_into_print_pages(&self.doc);
+        let sel = self.resolved_selected_print_pages(pages.len());
+        if self.print_range_mode == 2 && sel.is_empty() {
+            self.status_message =
+                "Geçersiz sayfa aralığı — lütfen geçerli sayfa numaraları girin.".to_string();
+            return None;
+        }
         let dir = std::env::temp_dir().join("AnvilWrite_Print");
         let _ = std::fs::create_dir_all(&dir);
         let safe_name: String = self
@@ -1402,14 +1599,21 @@ impl AnvilWriteApp {
             .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
             .collect();
         let base = if safe_name.is_empty() { "Belge" } else { &safe_name };
-        let html_path = dir.join(format!("{}_print.html", base));
-        let pdf_path = dir.join(format!("{}_print.pdf", base));
-        let print_doc = self.build_filtered_print_document();
-        let _ = anvilwrite_io::pdf_writer::write_pdf(&print_doc, &pdf_path);
-        match anvilwrite_io::text_formats::write_printable_html_with_options(
+        static PRINT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = PRINT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let html_path = dir.join(format!("{}_print_{}_{}.html", base, std::process::id(), seq));
+        let (print_doc, page_nums, total_orig) = self.build_filtered_print_package();
+        let meta = anvilwrite_io::text_formats::HtmlPrintMeta {
+            page_numbers: page_nums,
+            total_original_pages: total_orig,
+            printer_name: self.print_selected_printer.clone(),
+            copies: self.print_copies.clamp(1, 99),
+        };
+        match anvilwrite_io::text_formats::write_printable_html_with_meta(
             &print_doc,
             &html_path,
             true,
+            &meta,
         ) {
             Ok(()) => {
                 #[cfg(windows)]
@@ -1421,16 +1625,15 @@ impl AnvilWriteApp {
                         .creation_flags(CREATE_NO_WINDOW)
                         .spawn();
                 }
-                let pages = Self::split_doc_into_print_pages(&self.doc);
-                let sel = self.resolved_selected_print_pages(pages.len());
                 self.status_message = format!(
-                    "Yazdırma hazırlandı ({} sayfa: {}) — Windows Yazdır penceresi açıldı.",
+                    "Yazdırma hazırlandı ({} sayfa: {} · {}) — Yazdır penceresi açıldı.",
                     sel.len().max(1),
                     if sel.is_empty() {
                         "Tümü".to_string()
                     } else {
                         Self::format_print_page_selection(&sel)
-                    }
+                    },
+                    self.print_selected_printer
                 );
                 Some(html_path)
             }
@@ -1443,6 +1646,21 @@ impl AnvilWriteApp {
 
     pub fn save_current(&mut self) -> bool {
         if let Some(path) = self.file_path.clone() {
+            let is_awdoc = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("awdoc"))
+                .unwrap_or(false);
+            if is_awdoc {
+                self.password_draft.clear();
+                self.password_confirm.clear();
+                self.password_error = None;
+                self.show_password_save_modal = true;
+                self.status_message =
+                    "Şifreli .awdoc belgesini güvenle güncellemek için parolanızı doğrulayın."
+                        .to_string();
+                return false;
+            }
             self.save_to_path(path)
         } else {
             self.save_as_dialog()
@@ -1467,7 +1685,7 @@ impl AnvilWriteApp {
         false
     }
 
-    pub fn export_pdf_dialog(&mut self) {
+    pub fn export_pdf_dialog(&mut self, use_print_selection: bool) {
         let suggested = format!("{}.pdf", self.doc.title.replace(' ', "_"));
         if let Some(path) = rfd::FileDialog::new()
             .set_title("Doğrudan PDF Dışa Aktar")
@@ -1475,8 +1693,19 @@ impl AnvilWriteApp {
             .add_filter("PDF Belgesi (*.pdf)", &["pdf"])
             .save_file()
         {
-            let print_doc = self.build_filtered_print_document();
-            match anvilwrite_io::pdf_writer::write_pdf(&print_doc, &path) {
+            let (target_doc, meta) = if use_print_selection {
+                let (d, pnums, tot) = self.build_filtered_print_package();
+                (
+                    d,
+                    anvilwrite_io::pdf_writer::PdfPrintMeta {
+                        page_numbers: pnums,
+                        total_original_pages: tot,
+                    },
+                )
+            } else {
+                (self.doc.clone(), anvilwrite_io::pdf_writer::PdfPrintMeta::default())
+            };
+            match anvilwrite_io::pdf_writer::write_pdf_with_meta(&target_doc, &path, &meta) {
                 Ok(()) => {
                     self.status_message = format!("PDF başarıyla oluşturuldu: {}", path.display());
                 }
@@ -1489,20 +1718,29 @@ impl AnvilWriteApp {
 
     pub fn save_to_path(&mut self, path: PathBuf) -> bool {
         let t0 = Instant::now();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let is_export_only = matches!(ext.as_str(), "pdf" | "html" | "htm");
         match save_document(&self.doc, &path) {
             Ok(()) => {
-                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    if self.doc.title == "Belge1" {
-                        self.doc.title = stem.to_string();
+                if !is_export_only {
+                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                        if self.doc.title == "Belge1" {
+                            self.doc.title = stem.to_string();
+                        }
                     }
+                    self.file_path = Some(path.clone());
+                    self.is_dirty = false;
+                    clear_autorecover_snapshot();
+                    self.settings.push_recent_file(&path.display().to_string());
+                    self.settings.save();
                 }
-                self.file_path = Some(path.clone());
-                self.is_dirty = false;
-                clear_autorecover_snapshot();
-                self.settings.push_recent_file(&path.display().to_string());
-                self.settings.save();
                 self.status_message = format!(
-                    "Kaydedildi ({} ms): {}",
+                    "{} ({} ms): {}",
+                    if is_export_only { "Dışa aktarıldı" } else { "Kaydedildi" },
                     t0.elapsed().as_millis(),
                     path.file_name()
                         .and_then(|s| s.to_str())
@@ -1654,6 +1892,9 @@ impl AnvilWriteApp {
         self.snapshot_before_edit();
         let norm = text.replace("\r\n", "\n");
         let parts: Vec<&str> = norm.split('\n').collect();
+        let mut trailing_right: Option<String> = None;
+        let mut final_cursor_char = 0usize;
+
         if let Some(first) = parts.first() {
             if let Some(p) = self
                 .doc
@@ -1661,25 +1902,64 @@ impl AnvilWriteApp {
                 .get_mut(self.active_block)
                 .and_then(|b| b.as_paragraph_mut())
             {
-                let mut cur = p.plain_text();
-                cur.push_str(first);
-                p.set_plain_text_preserving_style(cur);
+                let cur_chars: Vec<char> = p.plain_text().chars().collect();
+                let len = cur_chars.len();
+                let (sel_start, sel_end) = match self.active_selection {
+                    Some((a, b)) => {
+                        let lo = a.min(b).min(len);
+                        let hi = a.max(b).min(len);
+                        (lo, hi)
+                    }
+                    None => {
+                        let c = self.active_cursor_char.min(len);
+                        (c, c)
+                    }
+                };
+                let left_str: String = cur_chars[..sel_start].iter().collect();
+                let right_str: String = cur_chars[sel_end..].iter().collect();
+                if parts.len() == 1 {
+                    let mut combined = String::with_capacity(left_str.len() + first.len() + right_str.len());
+                    combined.push_str(&left_str);
+                    combined.push_str(first);
+                    combined.push_str(&right_str);
+                    p.set_plain_text_preserving_style(combined);
+                    final_cursor_char = sel_start + first.chars().count();
+                } else {
+                    let mut combined = String::with_capacity(left_str.len() + first.len());
+                    combined.push_str(&left_str);
+                    combined.push_str(first);
+                    p.set_plain_text_preserving_style(combined);
+                    trailing_right = Some(right_str);
+                }
             } else {
                 let next = self.doc.insert_paragraph_after(self.active_block, false);
                 if let Some(p) = self.doc.blocks[next].as_paragraph_mut() {
                     p.set_plain_text_preserving_style((*first).to_string());
                 }
                 self.active_block = next;
+                final_cursor_char = first.chars().count();
             }
         }
         let mut cursor = self.active_block;
-        for line in parts.iter().skip(1) {
+        let tail_len = parts.len().saturating_sub(1);
+        for (i, line) in parts.iter().skip(1).enumerate() {
             cursor = self.doc.insert_paragraph_after(cursor, false);
             if let Some(p) = self.doc.blocks[cursor].as_paragraph_mut() {
-                p.set_plain_text_preserving_style((*line).to_string());
+                if i + 1 == tail_len {
+                    let mut last_line = (*line).to_string();
+                    final_cursor_char = last_line.chars().count();
+                    if let Some(right) = trailing_right.take() {
+                        last_line.push_str(&right);
+                    }
+                    p.set_plain_text_preserving_style(last_line);
+                } else {
+                    p.set_plain_text_preserving_style((*line).to_string());
+                }
             }
         }
         self.active_block = cursor;
+        self.active_cursor_char = final_cursor_char;
+        self.active_selection = None;
         self.focus_block = Some(cursor);
         self.status_message = "Pano içeriği yapıştırıldı.".to_string();
     }
@@ -1797,19 +2077,43 @@ impl AnvilWriteApp {
             }
         }
 
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        let modal_open = self.any_modal_open();
+
+        // Ctrl + Fare Tekerleği (egui `zoom_delta`) ile akıcı yakınlaştırma/uzaklaştırma (%50 - %250)
+        if !modal_open {
+            let (zd, ctrl_held, raw_y) = ctx.input(|i| {
+                (
+                    i.zoom_delta(),
+                    i.modifiers.ctrl || i.modifiers.command,
+                    i.raw_scroll_delta.y,
+                )
+            });
+            if (zd - 1.0).abs() > 0.001 {
+                let step = if zd > 1.0 { 0.1_f32 } else { -0.1_f32 };
+                self.zoom = (((self.zoom + step) * 10.0).round() / 10.0).clamp(0.5, 2.5);
+            } else if ctrl_held && raw_y.abs() > 0.1 {
+                let step = if raw_y > 0.0 { 0.1_f32 } else { -0.1_f32 };
+                self.zoom = (((self.zoom + step) * 10.0).round() / 10.0).clamp(0.5, 2.5);
+            }
+        }
+
         let win_focused = ctx.input(|i| i.focused);
         let ctrl_v_hw_down = !cfg!(test) && win_focused && is_windows_ctrl_v_down();
         let ctrl_v_edge = ctrl_v_hw_down && !self.prev_ctrl_v_down;
         self.prev_ctrl_v_down = ctrl_v_hw_down;
 
-        if ctrl_v_edge && !saw_paste_event {
-            self.ctrl_v_handled = true;
-            if !self.try_paste_clipboard_image() && !ctx.wants_keyboard_input() {
+        if ctrl_v_edge && !saw_paste_event && !modal_open {
+            // [H1] Paragraf içindeyken bile panoda ekran görüntüsü/görsel varsa doğrudan göm!
+            // Metin yapıştırmayı ise yalnızca odak TextEdit dışındayken yap (çift yapıştırmayı önle).
+            if self.try_paste_clipboard_image() {
+                self.ctrl_v_handled = true;
+            } else if !ctx.wants_keyboard_input() {
+                self.ctrl_v_handled = true;
                 self.paste_from_clipboard();
             }
         } else if ctrl_v_released {
-            // Çok hızlı bas-bırak (veya Windows dışı) durumları için yedek yakalama
-            if !saw_paste_event && !self.ctrl_v_handled {
+            if !saw_paste_event && !self.ctrl_v_handled && !modal_open {
                 if !self.try_paste_clipboard_image() && !ctx.wants_keyboard_input() {
                     self.paste_from_clipboard();
                 }
@@ -1879,17 +2183,54 @@ impl AnvilWriteApp {
                 }
             }
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
-                self.active_popup = ActivePopup::None;
-                self.context_menu_pos = None;
-                self.format_painter = None;
-                self.editing_header = false;
-                self.editing_footer = false;
-                self.show_tell_me_palette = false;
-                self.show_print_modal = false;
-                if self.focus_mode {
+                // Katmanlı Esc: önce popup/menü, sonra açık modal, sonra üst/altbilgi, en son Odak Modu!
+                if self.active_popup != ActivePopup::None {
+                    self.active_popup = ActivePopup::None;
+                } else if self.context_menu_pos.is_some() {
+                    self.context_menu_pos = None;
+                } else if self.any_modal_open() {
+                    self.show_tell_me_palette = false;
+                    self.show_print_modal = false;
+                    self.show_find_replace = false;
+                    self.show_hyperlink = false;
+                    self.show_templates = false;
+                    self.show_settings = false;
+                    self.show_style_editor = false;
+                    self.show_citation_modal = false;
+                    self.show_spellcheck_modal = false;
+                    self.show_mail_merge_modal = false;
+                    self.show_doc_info_modal = false;
+                    self.show_cross_ref_modal = false;
+                    self.show_shortcuts_modal = false;
+                    self.show_watermark_modal = false;
+                    self.show_comment_modal = false;
+                    self.show_footnote_modal = false;
+                    self.show_bookmark_modal = false;
+                    self.show_diff_modal = false;
+                    self.show_word_count = false;
+                    self.show_header_footer = false;
+                    self.show_close_confirm = false;
+                    self.update_dialog_open = false;
+                    self.pending_encrypted_path = None;
+                    if self.show_password_save_modal {
+                        self.show_password_save_modal = false;
+                        self.password_draft.clear();
+                        self.password_confirm.clear();
+                        self.password_error = None;
+                    }
+                } else if self.editing_header || self.editing_footer || self.format_painter.is_some() {
+                    self.editing_header = false;
+                    self.editing_footer = false;
+                    self.format_painter = None;
+                } else if self.focus_mode {
                     self.focus_mode = false;
                 }
             }
+            return;
+        }
+
+        // Modal açıkken arkadaki belgeyi değiştiren kısayolları engelle!
+        if modal_open {
             return;
         }
 
@@ -1925,13 +2266,20 @@ impl AnvilWriteApp {
             let idx = self.active_doc_tab;
             self.close_doc_tab(idx);
         } else if ctx.input(|i| i.key_pressed(Key::Z)) {
-            self.undo();
+            if shift {
+                self.redo();
+            } else {
+                self.undo();
+            }
         } else if ctx.input(|i| i.key_pressed(Key::Y)) {
             self.redo();
         } else if ctx.input(|i| i.key_pressed(Key::V)) {
-            // Panoda ekran görüntüsü / resim varsa doğrudan belgeye göm (TextEdit metin dışındaki görselleri yok sayar!)
-            if !self.try_paste_clipboard_image() && !ctx.wants_keyboard_input() {
-                self.paste_from_clipboard();
+            // Çift yapıştırma önlendi (`!self.ctrl_v_handled`); odak modalda değilse panodaki görseli göm!
+            if !self.ctrl_v_handled {
+                self.ctrl_v_handled = true;
+                if !self.try_paste_clipboard_image() && !ctx.wants_keyboard_input() {
+                    self.paste_from_clipboard();
+                }
             }
         } else if ctx.input(|i| i.key_pressed(Key::B)) {
             let cur = self.active_paragraph_style().bold;
@@ -2028,9 +2376,17 @@ impl AnvilWriteApp {
             self.stats_dirty = false;
         }
 
-        // Periyodik Otomatik Kurtarma (Auto-Recover) yedeği
+        // Periyodik Otomatik Kurtarma (Auto-Recover) yedeği — ŞİFRELİ `.awdoc` belgeleri asla düz metin yazılmaz!
+        let is_encrypted_file = self
+            .file_path
+            .as_ref()
+            .and_then(|p| p.extension())
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("awdoc"))
+            .unwrap_or(false);
         let ar_secs = (self.settings.auto_recover_minutes.max(1) as u64) * 60;
         if !cfg!(test)
+            && !is_encrypted_file
             && self.has_unsaved_changes()
             && self.last_autorecover.elapsed().as_secs() >= ar_secs
         {
@@ -2167,12 +2523,11 @@ impl AnvilWriteApp {
         // 4. Ana Sayfalanmış Belge Tuvali + Cetvel + Sağ Tık Menüsü + Mini Araç Çubuğu
         editor::draw_document_workspace(self, ctx);
 
-        // Odak Modu çıkış kapsülü
+        // Odak Modu çıkış kapsülü (sağ üst köşeye sabitli — asla ekran dışına taşmaz!)
         if self.focus_mode {
-            let screen = ctx.screen_rect();
             egui::Area::new(egui::Id::new("anvilwrite_focus_exit"))
                 .order(egui::Order::Foreground)
-                .fixed_pos(Pos2::new(screen.max.x - 196.0, 12.0))
+                .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-12.0, 12.0))
                 .show(ctx, |ui| {
                     let pal = self.palette();
                     if crate::theme::fluent_secondary_btn(ui, &pal, "Odak Modundan Çık (F11)")
@@ -2272,14 +2627,16 @@ impl AnvilWriteApp {
                                             switch_to = Some(i);
                                         }
                                         if tab_count > 1 {
-                                            let x_resp = ui.add(
-                                                egui::Label::new(
-                                                    egui::RichText::new("×")
-                                                        .font(bold_font(11.5))
-                                                        .color(pal.text_muted),
+                                            let x_resp = ui
+                                                .add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new("×")
+                                                            .font(bold_font(11.5))
+                                                            .color(pal.text_muted),
+                                                    )
+                                                    .sense(egui::Sense::click()),
                                                 )
-                                                .sense(egui::Sense::click()),
-                                            );
+                                                .on_hover_text("Sekmeyi Kapat (Ctrl+W)");
                                             if x_resp.hovered() {
                                                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                                             }
@@ -2297,6 +2654,9 @@ impl AnvilWriteApp {
                                         .min_size(Vec2::new(24.0, 20.0)),
                                 )
                                 .on_hover_text("Yeni Belge Sekmesi (Ctrl+T)");
+                            if plus_resp.hovered() {
+                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
                             if plus_resp.clicked() {
                                 add_new = true;
                             }
@@ -2345,19 +2705,29 @@ impl AnvilWriteApp {
                         .color(pal.text_primary),
                     );
 
-                    let wc_resp = ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(format!("{} sözcük", self.stats.words))
-                                .font(regular_font(11.0))
-                                .color(pal.text_primary),
+                    let wc_resp = ui
+                        .add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("{} sözcük", self.stats.words))
+                                    .font(regular_font(11.0))
+                                    .color(pal.text_primary),
+                            )
+                            .sense(egui::Sense::click()),
                         )
-                        .sense(egui::Sense::click()),
-                    );
+                        .on_hover_text("Sözcük Sayımı ve Belge İstatistiklerini Aç");
                     if wc_resp.hovered() {
                         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                     if wc_resp.clicked() {
                         self.show_word_count = true;
+                    }
+
+                    if self.doc.read_only {
+                        ui.label(
+                            egui::RichText::new("Salt Okunur")
+                                .font(bold_font(10.5))
+                                .color(Color32::from_rgb(217, 119, 6)),
+                        );
                     }
 
                     if full_rect.width() > 980.0 {
@@ -2367,11 +2737,12 @@ impl AnvilWriteApp {
                                 .color(pal.text_muted),
                         );
                     }
-                    if full_rect.width() > 1140.0 && !self.status_message.is_empty() {
-                        let msg = if self.status_message.chars().count() > 54 {
+                    if full_rect.width() > 760.0 && !self.status_message.is_empty() {
+                        let max_chars = if full_rect.width() > 1200.0 { 54 } else { 32 };
+                        let msg = if self.status_message.chars().count() > max_chars {
                             format!(
                                 "{}…",
-                                self.status_message.chars().take(53).collect::<String>()
+                                self.status_message.chars().take(max_chars - 1).collect::<String>()
                             )
                         } else {
                             self.status_message.clone()
@@ -2386,7 +2757,7 @@ impl AnvilWriteApp {
                     let left_end_x = ui.cursor().min.x;
                     self.telemetry.status_left_end_x = left_end_x;
 
-                    // Sağ taraf: yalnızca kalan boşluğa sığan öğeleri çiz (sıfır çakışma!)
+                    // Sağ taraf: yalnızca kalan boşluğa sığan öğeleri çiz (AnvilGrid ile birebir Zoom + RAM uyumu!)
                     let avail_right = (full_rect.max.x - left_end_x - 10.0).max(0.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -2402,36 +2773,74 @@ impl AnvilWriteApp {
                             used += 50.0;
                         }
 
-                        // Yakınlaştırma kontrolü (- 100% +)
+                        // Yakınlaştırma kontrolü (− [slider] 100% +) — AnvilGrid ile birebir uyumlu!
                         if avail_right - used > 110.0 {
-                            if ui
+                            let zp = ui
                                 .add(
                                     egui::Button::new(
-                                        egui::RichText::new("+").font(bold_font(11.0)),
+                                        egui::RichText::new("+").font(bold_font(11.5)).color(pal.text_primary),
                                     )
-                                    .min_size(Vec2::new(20.0, 18.0)),
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::NONE)
+                                    .min_size(Vec2::new(18.0, 18.0)),
                                 )
-                                .clicked()
-                            {
+                                .on_hover_text("Yakınlaştır (+10%)");
+                            if zp.hovered() {
+                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if zp.clicked() {
                                 self.zoom = (self.zoom + 0.1).min(2.5);
                             }
-                            ui.label(
-                                egui::RichText::new(format!("{}%", (self.zoom * 100.0).round() as i32))
-                                    .font(bold_font(11.0))
-                                    .color(pal.text_primary),
-                            );
-                            if ui
+                            let zpct = ui
                                 .add(
                                     egui::Button::new(
-                                        egui::RichText::new("-").font(bold_font(11.0)),
+                                        egui::RichText::new(format!(
+                                            "{}%",
+                                            (self.zoom * 100.0).round() as i32
+                                        ))
+                                        .font(bold_font(11.0))
+                                        .color(pal.text_primary),
                                     )
-                                    .min_size(Vec2::new(20.0, 18.0)),
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::NONE)
+                                    .min_size(Vec2::new(38.0, 18.0)),
                                 )
-                                .clicked()
-                            {
+                                .on_hover_text("Yakınlaştırmayı %100'e sıfırla");
+                            if zpct.hovered() {
+                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if zpct.clicked() {
+                                self.zoom = 1.0;
+                            }
+                            if avail_right - used > 200.0 {
+                                let sl = ui.add_sized(
+                                    Vec2::new(66.0, 16.0),
+                                    egui::Slider::new(&mut self.zoom, 0.5..=2.5)
+                                        .show_value(false)
+                                        .step_by(0.05),
+                                );
+                                if sl.hovered() {
+                                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                used += 72.0;
+                            }
+                            let zm = ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("−").font(bold_font(11.5)).color(pal.text_primary),
+                                    )
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::NONE)
+                                    .min_size(Vec2::new(18.0, 18.0)),
+                                )
+                                .on_hover_text("Uzaklaştır (-10%)");
+                            if zm.hovered() {
+                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if zm.clicked() {
                                 self.zoom = (self.zoom - 0.1).max(0.5);
                             }
-                            used += 100.0;
+                            used += 92.0;
                         }
 
                         // RAM göstergesi
@@ -2517,7 +2926,7 @@ pub fn clear_autorecover_snapshot() {
     let _ = std::fs::remove_file(autorecover_path());
 }
 
-fn current_date_tr() -> String {
+pub(crate) fn current_date_tr() -> String {
     // Basit dış bağımlılıksız UTC+3 (Türkiye) tarih damgası
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

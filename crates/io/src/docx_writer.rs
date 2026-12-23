@@ -1027,9 +1027,13 @@ fn write_run_xml(out: &mut String, run: &TextRun, is_hyperlink: bool) {
     }
     if st.bold {
         out.push_str("<w:b/>");
+    } else {
+        out.push_str(r#"<w:b w:val="0"/>"#);
     }
     if st.italic {
         out.push_str("<w:i/>");
+    } else {
+        out.push_str(r#"<w:i w:val="0"/>"#);
     }
     if st.underline || is_hyperlink {
         out.push_str(r#"<w:u w:val="single"/>"#);

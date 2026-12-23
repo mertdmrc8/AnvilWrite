@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use anvilwrite_core::{
-    Alignment, Block, Document, ListKind, Orientation, Paragraph, ParagraphStyle, TextRun,
+    Alignment, Block, Document, ListKind, Paragraph, ParagraphStyle, TextRun,
     TextStyle,
 };
 use encoding_rs::{UTF_16BE, UTF_16LE, WINDOWS_1254};
@@ -282,6 +282,35 @@ pub fn write_markdown(doc: &Document, path: &Path) -> Result<(), IoError> {
 }
 
 /// Yazdırma ve Tarayıcıdan PDF Kaydetme için tam biçimlendirilmiş A4/Letter HTML üretir.
+/// HTML/CSS font-family enjeksiyonunu önler (`'`, `"`, `<`, `>`, `;`, `{`, `}`, `\` temizlenir).
+fn sanitize_css_font(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .filter(|&c| {
+            c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.')
+        })
+        .take(64)
+        .collect();
+    if cleaned.trim().is_empty() {
+        "Calibri".to_string()
+    } else {
+        cleaned.trim().to_string()
+    }
+}
+
+/// Yazdırılabilir HTML çıktısı için sayfa numarası & yazıcı üstverisi.
+#[derive(Clone, Debug, Default)]
+pub struct HtmlPrintMeta {
+    /// Her çıkış sayfasının orijinal belge sayfa numarası (1-tabanlı; boşsa `1..=N` kullanılır).
+    pub page_numbers: Vec<usize>,
+    /// Orijinal toplam belge sayfa sayısı (0 ise çıkış sayfa sayısı kullanılır).
+    pub total_original_pages: usize,
+    /// Hedef yazıcı adı (araç çubuğu rozeti için).
+    pub printer_name: String,
+    /// Kopya sayısı (rozet için).
+    pub copies: u32,
+}
+
 pub fn write_printable_html(doc: &Document, path: &Path) -> Result<(), IoError> {
     write_printable_html_with_options(doc, path, false)
 }
@@ -292,25 +321,59 @@ pub fn write_printable_html_with_options(
     path: &Path,
     auto_print: bool,
 ) -> Result<(), IoError> {
+    write_printable_html_with_meta(doc, path, auto_print, &HtmlPrintMeta::default())
+}
+
+/// Çok sayfalı, her sayfada ayrı üst/alt bilgi, sayfa numarası, filigran ve serbest görsel
+/// konumlandırmasına sahip CSS Paged Media L3 uyumlu baskı HTML'i üretir.
+pub fn write_printable_html_with_meta(
+    doc: &Document,
+    path: &Path,
+    auto_print: bool,
+    meta: &HtmlPrintMeta,
+) -> Result<(), IoError> {
     let (w_mm, h_mm) = doc.page_setup.dimensions_mm();
     let m = doc.page_setup.margins;
-    let orient = if doc.page_setup.orientation == Orientation::Landscape {
-        "landscape"
+    let safe_default_font = sanitize_css_font(&doc.default_font);
+
+    // Belgeyi gerçek sayfa kesmelerine göre sayfalara böl (Block::PageBreak + p.page_break_before)
+    let mut html_pages: Vec<Vec<usize>> = vec![Vec::new()];
+    for (idx, block) in doc.blocks.iter().enumerate() {
+        match block {
+            Block::PageBreak => {
+                html_pages.push(Vec::new());
+            }
+            Block::Paragraph(p) => {
+                if p.page_break_before && !html_pages.last().map(|v| v.is_empty()).unwrap_or(true) {
+                    html_pages.push(Vec::new());
+                }
+                html_pages.last_mut().unwrap().push(idx);
+            }
+            _ => {
+                html_pages.last_mut().unwrap().push(idx);
+            }
+        }
+    }
+    let page_count = html_pages.len().max(1);
+    let total_display_pages = if meta.total_original_pages > 0 {
+        meta.total_original_pages
     } else {
-        "portrait"
+        page_count
     };
 
     let mut html = String::with_capacity(8192);
     html.push_str("<!DOCTYPE html><html lang=\"tr\"><head><meta charset=\"UTF-8\"><title>");
     push_xml_escaped(&mut html, &doc.title);
     html.push_str("</title><style>");
+    // CSS Paged Media L3: explicit mm boyutlarda landscape/portrait anahtar kelimesi KULLANILMAZ (zaten w_mm/h_mm çevrilmiştir)!
     html.push_str(&format!(
-        "@page {{ size: {}mm {}mm {}; margin: {}mm {}mm {}mm {}mm; }}\n",
-        w_mm, h_mm, orient, m.top_mm, m.right_mm, m.bottom_mm, m.left_mm
+        "@page {{ size: {:.1}mm {:.1}mm; margin: {:.1}mm {:.1}mm {:.1}mm {:.1}mm; }}\n",
+        w_mm, h_mm, m.top_mm, m.right_mm, m.bottom_mm, m.left_mm
     ));
+    html.push_str("* { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; box-sizing: border-box; }\n");
     html.push_str(&format!(
-        "body {{ font-family: '{}', 'Segoe UI', Calibri, sans-serif; font-size: {}pt; color: #1b1f24; background: #e8ecf1; margin: 0; padding: 24px; }}\n",
-        doc.default_font, doc.default_font_size
+        "body {{ font-family: '{}', 'Segoe UI', Calibri, sans-serif; font-size: {}pt; color: #1b1f24; background: #e8ecf1; margin: 0; padding: 20px; }}\n",
+        safe_default_font, doc.default_font_size
     ));
     let page_bg_css = doc
         .page_setup
@@ -334,326 +397,392 @@ pub fn write_printable_html_with_options(
     } else {
         String::new()
     };
+    html.push_str(".print-toolbar { max-width: 820px; margin: 0 auto 14px auto; display: flex; justify-content: space-between; align-items: center; background: #fff; border: 1px solid #d4dde8; border-radius: 8px; padding: 8px 14px; font-family: 'Segoe UI', sans-serif; font-size: 12px; color: #334155; }\n");
+    html.push_str(".print-btn { background: #185ABD; color: #fff; border: none; padding: 6px 14px; border-radius: 6px; font-weight: 600; cursor: pointer; }\n");
     html.push_str(&format!(
-        ".page {{ position:relative; width: {}mm; min-height: {}mm; margin: 0 auto; background: {}; box-shadow: 0 4px 20px rgba(0,0,0,0.12); padding: {}mm {}mm {}mm {}mm; box-sizing: border-box; {} }}\n",
+        ".page {{ position:relative; display:flex; flex-direction:column; width: {:.1}mm; min-height: {:.1}mm; margin: 0 auto 18px auto; background: {}; box-shadow: 0 4px 20px rgba(0,0,0,0.12); padding: {:.1}mm {:.1}mm {:.1}mm {:.1}mm; overflow: hidden; {} }}\n",
         w_mm, h_mm, page_bg_css, m.top_mm, m.right_mm, m.bottom_mm, m.left_mm, border_css
     ));
-    html.push_str(&format!(".content {{ {} }}\n", cols_css));
-    html.push_str(".watermark { position:absolute; top:42%; left:50%; transform:translate(-50%,-50%) rotate(-35deg); font-size:64pt; font-weight:700; pointer-events:none; user-select:none; white-space:nowrap; }\n");
-    html.push_str("@media print { body { background: #fff; padding: 0; } .page { box-shadow: none; width: auto; min-height: auto; padding: 0; } .page-break { page-break-before: always; } }\n");
-    html.push_str(".doc-header { color: #7f7f7f; font-size: 9pt; text-align: right; border-bottom: 1px solid #e6e9ef; padding-bottom: 6px; margin-bottom: 14px; }\n");
-    html.push_str(".doc-footer { color: #7f7f7f; font-size: 9pt; text-align: center; border-top: 1px solid #e6e9ef; padding-top: 6px; margin-top: 24px; }\n");
+    html.push_str(".page-next { page-break-before: always; break-before: page; }\n");
+    html.push_str(&format!(".content {{ flex: 1; {} }}\n", cols_css));
+    html.push_str(".watermark { position:absolute; top:48%; left:50%; font-size:60pt; font-weight:700; pointer-events:none; user-select:none; white-space:nowrap; z-index: 0; }\n");
+    html.push_str("@media print { .print-toolbar { display: none !important; } body { background: #fff; padding: 0; } .page { box-shadow: none; width: auto; min-height: calc(100vh - 2mm); margin: 0; padding: 0; overflow: visible; } }\n");
+    html.push_str(".doc-header { color: #7f7f7f; font-size: 9pt; text-align: right; border-bottom: 1px solid #e6e9ef; padding-bottom: 5px; margin-bottom: 12px; position: relative; z-index: 1; }\n");
+    html.push_str(".doc-footer { color: #7f7f7f; font-size: 9pt; text-align: center; border-top: 1px solid #e6e9ef; padding-top: 5px; margin-top: 16px; position: relative; z-index: 1; }\n");
     html.push_str("hr { border: none; border-top: 1px solid #c4cbd4; margin: 12px 0; }\n");
-    html.push_str("</style></head><body><div class=\"page\">");
-    if let Some(wm) = &doc.page_setup.watermark {
+    html.push_str("</style></head><body>");
+
+    // Yazdırma üst çubuğu (kağıda basılmaz)
+    html.push_str("<div class=\"print-toolbar\"><div><strong>AnvilWrite Yazdır</strong> — ");
+    push_xml_escaped(&mut html, &doc.title);
+    html.push_str(&format!(" · {} sayfa", page_count));
+    if meta.copies > 1 {
+        html.push_str(&format!(" · {} kopya", meta.copies));
+    }
+    if !meta.printer_name.trim().is_empty() {
+        html.push_str(" · Yazıcı: ");
+        push_xml_escaped(&mut html, meta.printer_name.trim());
+    }
+    html.push_str("</div><button class=\"print-btn\" onclick=\"window.print()\">Yazdır / PDF Kaydet</button></div>");
+
+    for (pg_i, block_indices) in html_pages.iter().enumerate() {
+        let orig_page_num = meta
+            .page_numbers
+            .get(pg_i)
+            .copied()
+            .unwrap_or(pg_i + 1);
+        let suppress_hf = doc.page_setup.different_first_page && orig_page_num == 1;
+        let cls = if pg_i > 0 { "page page-next" } else { "page" };
         html.push_str(&format!(
-            "<div class=\"watermark\" style=\"color:#{};opacity:{:.2};\">",
-            wm.color.to_hex(),
-            wm.opacity
+            "<section class=\"{}\" data-page=\"{}\">",
+            cls, orig_page_num
         ));
-        push_xml_escaped(&mut html, &wm.text);
-        html.push_str("</div>");
-    }
 
-    if !doc.page_setup.header_text.trim().is_empty() {
-        html.push_str("<div class=\"doc-header\">");
-        push_xml_escaped(&mut html, &doc.page_setup.header_text);
-        html.push_str("</div>");
-    }
-    html.push_str("<div class=\"content\">");
-
-    for (idx, block) in doc.blocks.iter().enumerate() {
-        match block {
-            Block::PageBreak => html.push_str("<div class=\"page-break\"></div>"),
-            Block::HorizontalRule => html.push_str("<hr/>"),
-            Block::Table(tbl) => {
-                if !tbl.caption.trim().is_empty() {
-                    html.push_str("<div style=\"font-size:9.5pt;color:#334155;font-style:italic;font-weight:600;margin:10pt 0 4pt 0;\">");
-                    push_xml_escaped(&mut html, tbl.caption.trim());
-                    html.push_str("</div>");
-                }
-                let border_css = if tbl.show_borders {
-                    "border:1px solid #c6cdd6;"
-                } else {
-                    ""
-                };
-                html.push_str("<table style=\"width:100%;border-collapse:collapse;margin:10pt 0;\">");
-                for (r_idx, row) in tbl.rows.iter().enumerate() {
-                    html.push_str("<tr>");
-                    let cell_tag = if r_idx == 0 && tbl.header_row { "th" } else { "td" };
-                    for cell in row {
-                        if cell.merged_hidden {
-                            continue;
-                        }
-                        let bg = cell
-                            .shading
-                            .map(|c| format!("background-color:#{};", c.to_hex()))
-                            .unwrap_or_default();
-                        let fw = if cell.bold { "font-weight:700;" } else { "" };
-                        let al = match cell.alignment {
-                            Alignment::Left => "left",
-                            Alignment::Center => "center",
-                            Alignment::Right => "right",
-                            Alignment::Justify => "justify",
-                        };
-                        let mut span_attrs = String::new();
-                        if cell.col_span > 1 {
-                            span_attrs.push_str(&format!(" colspan=\"{}\"", cell.col_span));
-                        }
-                        if cell.row_span > 1 {
-                            span_attrs.push_str(&format!(" rowspan=\"{}\"", cell.row_span));
-                        }
-                        html.push_str(&format!(
-                            "<{}{} style=\"padding:6px 8px;text-align:{};{}{}{}\">",
-                            cell_tag, span_attrs, al, border_css, bg, fw
-                        ));
-                        push_xml_escaped(&mut html, &cell.text);
-                        html.push_str(&format!("</{}>", cell_tag));
-                    }
-                    html.push_str("</tr>");
-                }
-                html.push_str("</table>");
-            }
-            Block::Image(im) => {
-                let mut fx_css = String::new();
-                let mut xf = Vec::new();
-                if im.flip_horizontal {
-                    xf.push("scaleX(-1)".to_string());
-                }
-                if im.flip_vertical {
-                    xf.push("scaleY(-1)".to_string());
-                }
-                if im.rotation_deg % 360 != 0 {
-                    xf.push(format!("rotate({}deg)", im.rotation_deg % 360));
-                }
-                if !xf.is_empty() {
-                    fx_css.push_str(&format!("transform:{};", xf.join(" ")));
-                }
-                let sw = im.border_style.stroke_pt();
-                if sw > 0.1 {
-                    fx_css.push_str(&format!(
-                        "border:{:.1}pt solid #{};",
-                        sw,
-                        im.border_color.to_hex()
-                    ));
-                }
-                if im.corner_radius_pt > 0.5 {
-                    fx_css.push_str(&format!("border-radius:{:.0}pt;", im.corner_radius_pt));
-                }
-                if im.drop_shadow
-                    || matches!(
-                        im.border_style,
-                        anvilwrite_core::ImageBorderStyle::ShadowCard
-                            | anvilwrite_core::ImageBorderStyle::Polaroid
-                    )
-                {
-                    fx_css.push_str("box-shadow:0 4px 14px rgba(0,0,0,0.24);");
-                }
-                if (im.opacity - 1.0).abs() > 0.02 {
-                    fx_css.push_str(&format!("opacity:{:.2};", im.opacity.clamp(0.15, 1.0)));
-                }
-                if im.position_mode == anvilwrite_core::ImagePositionMode::FreeFloating {
-                    html.push_str(&format!(
-                        "<div style=\"position:absolute;left:{:.1}pt;top:{:.1}pt;z-index:10;text-align:center;\"><img src=\"data:{};base64,{}\" style=\"width:{:.1}pt;height:{:.1}pt;display:block;{}\" alt=\"",
-                        im.pos_x_pt,
-                        im.pos_y_pt,
-                        im.mime,
-                        encode_base64(&im.bytes),
-                        im.width_pt,
-                        im.height_pt,
-                        fx_css
-                    ));
-                    push_xml_escaped(&mut html, &im.filename);
-                    html.push_str("\"/>");
-                    if !im.caption.trim().is_empty() {
-                        html.push_str("<div style=\"font-size:9pt;color:#666;font-style:italic;margin-top:2px;\">");
-                        push_xml_escaped(&mut html, im.caption.trim());
-                        html.push_str("</div>");
-                    }
-                    html.push_str("</div>");
-                } else {
-                    let al = match im.alignment {
-                        Alignment::Left | Alignment::Justify => "left",
-                        Alignment::Center => "center",
-                        Alignment::Right => "right",
-                    };
-                    html.push_str(&format!("<div style=\"text-align:{};margin:10pt 0;\">", al));
-                    html.push_str(&format!(
-                        "<img src=\"data:{};base64,{}\" style=\"width:{:.1}pt;height:{:.1}pt;max-width:100%;{}\" alt=\"",
-                        im.mime,
-                        encode_base64(&im.bytes),
-                        im.width_pt,
-                        im.height_pt,
-                        fx_css
-                    ));
-                    push_xml_escaped(&mut html, &im.filename);
-                    html.push_str("\"/>");
-                    if !im.caption.trim().is_empty() {
-                        html.push_str("<div style=\"font-size:9.5pt;color:#666;font-style:italic;margin-top:4px;\">");
-                        push_xml_escaped(&mut html, im.caption.trim());
-                        html.push_str("</div>");
-                    }
-                    html.push_str("</div>");
-                }
-            }
-            Block::Callout(cb) => {
-                let acc = cb.kind.accent_color().to_hex();
-                let bg = cb.kind.bg_color().to_hex();
-                html.push_str(&format!(
-                    "<div style=\"border:1px solid #{a};border-left:4px solid #{a};background:#{b};padding:10px 14px;border-radius:6px;margin:10pt 0;\"><div style=\"font-weight:700;color:#{a};margin-bottom:4px;\">",
-                    a = acc, b = bg
-                ));
-                push_xml_escaped(&mut html, if cb.title.trim().is_empty() { cb.kind.label_tr() } else { cb.title.trim() });
-                html.push_str("</div><div>");
-                push_xml_escaped(&mut html, &cb.body);
-                html.push_str("</div></div>");
-            }
-            Block::Chart(ch) => {
-                html.push_str(&render_chart_svg_html(ch));
-            }
-            Block::Equation(eq) => {
-                let eq_num = if eq.display_centered {
-                    format!("({})", doc.equation_number(idx))
-                } else {
-                    String::new()
-                };
-                html.push_str("<div style=\"display:flex;align-items:center;justify-content:space-between;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:10px 16px;margin:10pt 0;font-family:'Cambria Math','Times New Roman',serif;font-size:13pt;\"><span style=\"width:40px;\"></span><span style=\"text-align:center;flex:1;\">");
-                push_xml_escaped(&mut html, &eq.pretty_unicode());
-                html.push_str("</span><span style=\"width:40px;text-align:right;color:#64748b;font-size:10.5pt;\">");
-                push_xml_escaped(&mut html, &eq_num);
-                html.push_str("</span></div>");
-            }
-            Block::Paragraph(p) => {
-                if let Some((toc_title, toc_page)) = p.parse_toc_entry() {
-                    let st = p.primary_style();
-                    let fw = if st.bold { "700" } else { "400" };
-                    html.push_str(&format!(
-                        "<div style=\"display:flex;align-items:baseline;margin:{}pt 0 {}pt {}pt;font-family:'{}',serif;font-size:{}pt;font-weight:{};\"><span>",
-                        p.space_before_pt, p.space_after_pt, p.indent_left_pt, st.font_family, st.font_size, fw
-                    ));
-                    push_xml_escaped(&mut html, &toc_title);
-                    html.push_str("</span><span style=\"flex:1;border-bottom:1.2px dotted #94a3b8;margin:0 8px;position:relative;top:-3px;\"></span><span>");
-                    push_xml_escaped(&mut html, &toc_page);
-                    html.push_str("</span></div>");
-                    continue;
-                }
-                let tag = match p.style {
-                    ParagraphStyle::Title | ParagraphStyle::Heading1 => "h1",
-                    ParagraphStyle::Heading2 => "h2",
-                    ParagraphStyle::Heading3 => "h3",
-                    ParagraphStyle::Heading4 => "h4",
-                    ParagraphStyle::Heading5 => "h5",
-                    ParagraphStyle::Heading6 => "h6",
-                    ParagraphStyle::Quote | ParagraphStyle::IntenseQuote => "blockquote",
-                    ParagraphStyle::Code => "pre",
-                    _ => "p",
-                };
-                let align = match p.alignment {
-                    Alignment::Left => "left",
-                    Alignment::Center => "center",
-                    Alignment::Right => "right",
-                    Alignment::Justify => "justify",
-                };
-                let indent = p.indent_left_pt
-                    + if p.list_kind != ListKind::None {
-                        22.0 * (p.list_level as f32 + 1.0)
-                    } else {
-                        0.0
-                    };
-                let bg = p
-                    .shading
-                    .map(|c| format!("background-color:#{};padding:6px 10px;border-radius:4px;", c.to_hex()))
-                    .unwrap_or_default();
-                html.push_str(&format!(
-                    "<{} style=\"text-align:{};margin:{}pt 0 {}pt {}pt;line-height:{};text-indent:{}pt;{}\">",
-                    tag, align, p.space_before_pt, p.space_after_pt, indent, p.line_spacing, p.first_line_indent_pt, bg
-                ));
-                match p.list_kind {
-                    ListKind::Bullet => html.push_str("•&nbsp;"),
-                    ListKind::Numbered => {
-                        html.push_str(&format!("{}.&nbsp;", doc.numbered_list_index(idx)));
-                    }
-                    ListKind::None => {}
-                }
-                let hp = doc.heading_number_prefix(idx);
-                if !hp.is_empty() && !p.plain_text().trim_start().starts_with(hp.trim()) {
-                    push_xml_escaped(&mut html, &hp);
-                }
-                if p.is_empty() {
-                    html.push_str("&nbsp;");
-                } else {
-                    for run in &p.runs {
-                        if run.text.is_empty() {
-                            continue;
-                        }
-                        let st = &run.style;
-                        let mut css = format!(
-                            "font-family:'{}',sans-serif;font-size:{}pt;",
-                            st.font_family, st.font_size
-                        );
-                        if st.bold {
-                            css.push_str("font-weight:700;");
-                        }
-                        if st.italic {
-                            css.push_str("font-style:italic;");
-                        }
-                        if st.underline && st.strikethrough {
-                            css.push_str("text-decoration:underline line-through;");
-                        } else if st.underline {
-                            css.push_str("text-decoration:underline;");
-                        } else if st.strikethrough {
-                            css.push_str("text-decoration:line-through;");
-                        }
-                        if st.superscript {
-                            css.push_str("vertical-align:super;font-size:0.72em;");
-                        } else if st.subscript {
-                            css.push_str("vertical-align:sub;font-size:0.72em;");
-                        }
-                        if let Some(c) = st.color {
-                            css.push_str(&format!("color:#{};", c.to_hex()));
-                        }
-                        if let Some(h) = st.highlight {
-                            css.push_str(&format!("background-color:#{};", h.to_hex()));
-                        }
-                        if let Some(url) = &st.hyperlink {
-                            html.push_str("<a href=\"");
-                            push_xml_escaped(&mut html, url);
-                            html.push_str("\" style=\"");
-                            html.push_str(&css);
-                            html.push_str("\">");
-                            push_xml_escaped(&mut html, &run.text);
-                            html.push_str("</a>");
-                        } else {
-                            html.push_str("<span style=\"");
-                            html.push_str(&css);
-                            html.push_str("\">");
-                            push_xml_escaped(&mut html, &run.text);
-                            html.push_str("</span>");
-                        }
-                    }
-                }
-                html.push_str(&format!("</{}>", tag));
-            }
-        }
-    }
-
-    html.push_str("</div>");
-    if !doc.footnotes.is_empty() {
-        html.push_str("<hr/><div style=\"font-size:9pt;color:#555;\">");
-        for (i, f) in doc.footnotes.iter().enumerate() {
-            html.push_str(&format!("<div><sup>{}</sup> ", i + 1));
-            push_xml_escaped(&mut html, &f.text);
+        if let Some(wm) = &doc.page_setup.watermark {
+            let tf = if wm.diagonal {
+                "translate(-50%,-50%) rotate(-35deg)"
+            } else {
+                "translate(-50%,-50%)"
+            };
+            html.push_str(&format!(
+                "<div class=\"watermark\" style=\"color:#{};opacity:{:.2};transform:{};\">",
+                wm.color.to_hex(),
+                wm.opacity.clamp(0.05, 0.6),
+                tf
+            ));
+            push_xml_escaped(&mut html, &wm.text);
             html.push_str("</div>");
         }
+
+        if !suppress_hf && !doc.page_setup.header_text.trim().is_empty() {
+            html.push_str("<div class=\"doc-header\">");
+            push_xml_escaped(&mut html, doc.page_setup.header_text.trim());
+            html.push_str("</div>");
+        }
+        html.push_str("<div class=\"content\">");
+
+        for &idx in block_indices {
+            let block = &doc.blocks[idx];
+            match block {
+                Block::PageBreak => {}
+                Block::HorizontalRule => html.push_str("<hr/>"),
+                Block::Table(tbl) => {
+                    if !tbl.caption.trim().is_empty() {
+                        html.push_str("<div style=\"font-size:9.5pt;color:#334155;font-style:italic;font-weight:600;margin:10pt 0 4pt 0;\">");
+                        push_xml_escaped(&mut html, tbl.caption.trim());
+                        html.push_str("</div>");
+                    }
+                    let border_css = if tbl.show_borders {
+                        "border:1px solid #c6cdd6;"
+                    } else {
+                        ""
+                    };
+                    html.push_str("<table style=\"width:100%;border-collapse:collapse;margin:10pt 0;\">");
+                    for (r_idx, row) in tbl.rows.iter().enumerate() {
+                        html.push_str("<tr>");
+                        let cell_tag = if r_idx == 0 && tbl.header_row { "th" } else { "td" };
+                        for cell in row {
+                            if cell.merged_hidden {
+                                continue;
+                            }
+                            let bg = cell
+                                .shading
+                                .map(|c| format!("background-color:#{};", c.to_hex()))
+                                .unwrap_or_default();
+                            let fw = if cell.bold { "font-weight:700;" } else { "" };
+                            let al = match cell.alignment {
+                                Alignment::Left => "left",
+                                Alignment::Center => "center",
+                                Alignment::Right => "right",
+                                Alignment::Justify => "justify",
+                            };
+                            let mut span_attrs = String::new();
+                            if cell.col_span > 1 {
+                                span_attrs.push_str(&format!(" colspan=\"{}\"", cell.col_span));
+                            }
+                            if cell.row_span > 1 {
+                                span_attrs.push_str(&format!(" rowspan=\"{}\"", cell.row_span));
+                            }
+                            html.push_str(&format!(
+                                "<{}{} style=\"padding:6px 8px;text-align:{};{}{}{}\">",
+                                cell_tag, span_attrs, al, border_css, bg, fw
+                            ));
+                            push_xml_escaped(&mut html, &cell.text);
+                            html.push_str(&format!("</{}>", cell_tag));
+                        }
+                        html.push_str("</tr>");
+                    }
+                    html.push_str("</table>");
+                }
+                Block::Image(im) => {
+                    let mut fx_css = String::new();
+                    let mut xf = Vec::new();
+                    if im.flip_horizontal {
+                        xf.push("scaleX(-1)".to_string());
+                    }
+                    if im.flip_vertical {
+                        xf.push("scaleY(-1)".to_string());
+                    }
+                    if im.rotation_deg % 360 != 0 {
+                        xf.push(format!("rotate({}deg)", im.rotation_deg % 360));
+                    }
+                    if !xf.is_empty() {
+                        fx_css.push_str(&format!("transform:{};", xf.join(" ")));
+                    }
+                    let sw = im.border_style.stroke_pt();
+                    if sw > 0.1 {
+                        fx_css.push_str(&format!(
+                            "border:{:.1}pt solid #{};",
+                            sw,
+                            im.border_color.to_hex()
+                        ));
+                    }
+                    if im.corner_radius_pt > 0.5 {
+                        fx_css.push_str(&format!("border-radius:{:.0}pt;", im.corner_radius_pt));
+                    }
+                    if im.drop_shadow
+                        || matches!(
+                            im.border_style,
+                            anvilwrite_core::ImageBorderStyle::ShadowCard
+                                | anvilwrite_core::ImageBorderStyle::Polaroid
+                        )
+                    {
+                        fx_css.push_str("box-shadow:0 4px 14px rgba(0,0,0,0.24);");
+                    }
+                    if (im.opacity - 1.0).abs() > 0.02 {
+                        fx_css.push_str(&format!("opacity:{:.2};", im.opacity.clamp(0.15, 1.0)));
+                    }
+                    if im.position_mode == anvilwrite_core::ImagePositionMode::FreeFloating {
+                        html.push_str(&format!(
+                            "<div style=\"position:absolute;left:{:.1}pt;top:{:.1}pt;z-index:10;text-align:center;\"><img src=\"data:{};base64,{}\" style=\"width:{:.1}pt;height:{:.1}pt;display:block;{}\" alt=\"",
+                            im.pos_x_pt,
+                            im.pos_y_pt,
+                            im.mime,
+                            encode_base64(&im.bytes),
+                            im.width_pt,
+                            im.height_pt,
+                            fx_css
+                        ));
+                        push_xml_escaped(&mut html, &im.filename);
+                        html.push_str("\"/>");
+                        if !im.caption.trim().is_empty() {
+                            html.push_str("<div style=\"font-size:9pt;color:#666;font-style:italic;margin-top:2px;\">");
+                            push_xml_escaped(&mut html, im.caption.trim());
+                            html.push_str("</div>");
+                        }
+                        html.push_str("</div>");
+                    } else {
+                        let al = match im.alignment {
+                            Alignment::Left | Alignment::Justify => "left",
+                            Alignment::Center => "center",
+                            Alignment::Right => "right",
+                        };
+                        html.push_str(&format!("<div style=\"text-align:{};margin:10pt 0;\">", al));
+                        html.push_str(&format!(
+                            "<img src=\"data:{};base64,{}\" style=\"width:{:.1}pt;height:{:.1}pt;max-width:100%;height:auto;{}\" alt=\"",
+                            im.mime,
+                            encode_base64(&im.bytes),
+                            im.width_pt,
+                            im.height_pt,
+                            fx_css
+                        ));
+                        push_xml_escaped(&mut html, &im.filename);
+                        html.push_str("\"/>");
+                        if !im.caption.trim().is_empty() {
+                            html.push_str("<div style=\"font-size:9.5pt;color:#666;font-style:italic;margin-top:4px;\">");
+                            push_xml_escaped(&mut html, im.caption.trim());
+                            html.push_str("</div>");
+                        }
+                        html.push_str("</div>");
+                    }
+                }
+                Block::Callout(cb) => {
+                    let acc = cb.kind.accent_color().to_hex();
+                    let bg = cb.kind.bg_color().to_hex();
+                    html.push_str(&format!(
+                        "<div style=\"border:1px solid #{a};border-left:4px solid #{a};background:#{b};padding:10px 14px;border-radius:6px;margin:10pt 0;\"><div style=\"font-weight:700;color:#{a};margin-bottom:4px;\">",
+                        a = acc, b = bg
+                    ));
+                    push_xml_escaped(&mut html, if cb.title.trim().is_empty() { cb.kind.label_tr() } else { cb.title.trim() });
+                    html.push_str("</div><div>");
+                    push_xml_escaped(&mut html, &cb.body);
+                    html.push_str("</div></div>");
+                }
+                Block::Chart(ch) => {
+                    html.push_str(&render_chart_svg_html(ch));
+                }
+                Block::Equation(eq) => {
+                    let eq_num = if eq.display_centered {
+                        format!("({})", doc.equation_number(idx))
+                    } else {
+                        String::new()
+                    };
+                    html.push_str("<div style=\"display:flex;align-items:center;justify-content:space-between;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:10px 16px;margin:10pt 0;font-family:'Cambria Math','Times New Roman',serif;font-size:13pt;\"><span style=\"width:40px;\"></span><span style=\"text-align:center;flex:1;\">");
+                    push_xml_escaped(&mut html, &eq.pretty_unicode());
+                    html.push_str("</span><span style=\"width:40px;text-align:right;color:#64748b;font-size:10.5pt;\">");
+                    push_xml_escaped(&mut html, &eq_num);
+                    html.push_str("</span></div>");
+                }
+                Block::Paragraph(p) => {
+                    if let Some((toc_title, toc_page)) = p.parse_toc_entry() {
+                        let st = p.primary_style();
+                        let fw = if st.bold { "700" } else { "400" };
+                        let safe_ff = sanitize_css_font(&st.font_family);
+                        html.push_str(&format!(
+                            "<div style=\"display:flex;align-items:baseline;margin:{}pt 0 {}pt {}pt;font-family:'{}',serif;font-size:{}pt;font-weight:{};\"><span>",
+                            p.space_before_pt, p.space_after_pt, p.indent_left_pt, safe_ff, st.font_size, fw
+                        ));
+                        push_xml_escaped(&mut html, &toc_title);
+                        html.push_str("</span><span style=\"flex:1;border-bottom:1.2px dotted #94a3b8;margin:0 8px;position:relative;top:-3px;\"></span><span>");
+                        push_xml_escaped(&mut html, &toc_page);
+                        html.push_str("</span></div>");
+                        continue;
+                    }
+                    let tag = match p.style {
+                        ParagraphStyle::Title | ParagraphStyle::Heading1 => "h1",
+                        ParagraphStyle::Heading2 => "h2",
+                        ParagraphStyle::Heading3 => "h3",
+                        ParagraphStyle::Heading4 => "h4",
+                        ParagraphStyle::Heading5 => "h5",
+                        ParagraphStyle::Heading6 => "h6",
+                        ParagraphStyle::Quote | ParagraphStyle::IntenseQuote => "blockquote",
+                        ParagraphStyle::Code => "pre",
+                        _ => "p",
+                    };
+                    let align = match p.alignment {
+                        Alignment::Left => "left",
+                        Alignment::Center => "center",
+                        Alignment::Right => "right",
+                        Alignment::Justify => "justify",
+                    };
+                    let indent = p.indent_left_pt
+                        + if p.list_kind != ListKind::None {
+                            22.0 * (p.list_level as f32 + 1.0)
+                        } else {
+                            0.0
+                        };
+                    let bg = p
+                        .shading
+                        .map(|c| format!("background-color:#{};padding:6px 10px;border-radius:4px;", c.to_hex()))
+                        .unwrap_or_default();
+                    html.push_str(&format!(
+                        "<{} style=\"text-align:{};margin:{}pt 0 {}pt {}pt;line-height:{};text-indent:{}pt;{}\">",
+                        tag, align, p.space_before_pt, p.space_after_pt, indent, p.line_spacing, p.first_line_indent_pt, bg
+                    ));
+                    match p.list_kind {
+                        ListKind::Bullet => html.push_str("•&nbsp;"),
+                        ListKind::Numbered => {
+                            html.push_str(&format!("{}.&nbsp;", doc.numbered_list_index(idx)));
+                        }
+                        ListKind::None => {}
+                    }
+                    let hp = doc.heading_number_prefix(idx);
+                    if !hp.is_empty() && !p.plain_text().trim_start().starts_with(hp.trim()) {
+                        push_xml_escaped(&mut html, &hp);
+                    }
+                    if p.is_empty() {
+                        html.push_str("&nbsp;");
+                    } else {
+                        for run in &p.runs {
+                            if run.text.is_empty() {
+                                continue;
+                            }
+                            let st = &run.style;
+                            let safe_ff = sanitize_css_font(&st.font_family);
+                            let mut css = format!(
+                                "font-family:'{}',sans-serif;font-size:{}pt;",
+                                safe_ff, st.font_size
+                            );
+                            if st.bold {
+                                css.push_str("font-weight:700;");
+                            }
+                            if st.italic {
+                                css.push_str("font-style:italic;");
+                            }
+                            if st.underline && st.strikethrough {
+                                css.push_str("text-decoration:underline line-through;");
+                            } else if st.underline {
+                                css.push_str("text-decoration:underline;");
+                            } else if st.strikethrough {
+                                css.push_str("text-decoration:line-through;");
+                            }
+                            if st.superscript {
+                                css.push_str("vertical-align:super;font-size:0.72em;");
+                            } else if st.subscript {
+                                css.push_str("vertical-align:sub;font-size:0.72em;");
+                            }
+                            if let Some(c) = st.color {
+                                css.push_str(&format!("color:#{};", c.to_hex()));
+                            }
+                            if let Some(h) = st.highlight {
+                                css.push_str(&format!("background-color:#{};", h.to_hex()));
+                            }
+                            if let Some(url) = &st.hyperlink {
+                                html.push_str("<a href=\"");
+                                push_xml_escaped(&mut html, url);
+                                html.push_str("\" style=\"");
+                                html.push_str(&css);
+                                html.push_str("\">");
+                                push_xml_escaped(&mut html, &run.text);
+                                html.push_str("</a>");
+                            } else {
+                                html.push_str("<span style=\"");
+                                html.push_str(&css);
+                                html.push_str("\">");
+                                push_xml_escaped(&mut html, &run.text);
+                                html.push_str("</span>");
+                            }
+                        }
+                    }
+                    html.push_str(&format!("</{}>", tag));
+                }
+            }
+        }
+
         html.push_str("</div>");
-    }
-    if !doc.page_setup.footer_text.trim().is_empty() {
-        html.push_str("<div class=\"doc-footer\">");
-        push_xml_escaped(&mut html, &doc.page_setup.footer_text);
-        html.push_str("</div>");
+
+        // Bu sayfadaki paragraflara ait dipnotları (veya son sayfada kalan tüm dipnotları) göster
+        if !doc.footnotes.is_empty() {
+            let page_pids: std::collections::HashSet<u64> = block_indices
+                .iter()
+                .filter_map(|&bi| doc.blocks.get(bi).and_then(|b| b.as_paragraph()).map(|p| p.id))
+                .collect();
+            let is_last_pg = pg_i + 1 == page_count;
+            let page_fns: Vec<(usize, &anvilwrite_core::Footnote)> = doc
+                .footnotes
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| page_pids.contains(&f.paragraph_id) || (is_last_pg && !doc.blocks.iter().any(|b| b.as_paragraph().map(|p| p.id == f.paragraph_id).unwrap_or(false))))
+                .collect();
+            if !page_fns.is_empty() {
+                html.push_str("<hr/><div style=\"font-size:9pt;color:#555;\">");
+                for (i, f) in page_fns {
+                    html.push_str(&format!("<div><sup>{}</sup> ", i + 1));
+                    push_xml_escaped(&mut html, &f.text);
+                    html.push_str("</div>");
+                }
+                html.push_str("</div>");
+            }
+        }
+
+        if !suppress_hf {
+            let ft_trim = doc.page_setup.footer_text.trim();
+            let ftr = match (ft_trim.is_empty(), doc.page_setup.show_page_numbers) {
+                (false, true) => format!("{} — Sayfa {} / {}", ft_trim, orig_page_num, total_display_pages),
+                (false, false) => ft_trim.to_string(),
+                (true, true) => format!("Sayfa {} / {}", orig_page_num, total_display_pages),
+                (true, false) => String::new(),
+            };
+            if !ftr.is_empty() {
+                html.push_str("<div class=\"doc-footer\">");
+                push_xml_escaped(&mut html, &ftr);
+                html.push_str("</div>");
+            }
+        }
+
+        html.push_str("</section>");
     }
 
-    html.push_str("</div>");
     if auto_print {
         html.push_str("<script>window.addEventListener('load', function(){ setTimeout(function(){ window.print(); }, 180); });</script>");
     }
