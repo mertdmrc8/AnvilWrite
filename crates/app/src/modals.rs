@@ -34,6 +34,7 @@ pub fn draw_all_modals(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     draw_shortcuts_modal(app, ctx);
     draw_bookmark_modal(app, ctx);
     draw_diff_modal(app, ctx);
+    draw_password_modals(app, ctx);
     draw_settings_modal(app, ctx);
     draw_update_modal(app, ctx);
     draw_autorecover_modal(app, ctx);
@@ -1495,6 +1496,10 @@ fn draw_tell_me_palette(app: &mut AnvilWriteApp, ctx: &egui::Context) {
         ("cross_ref", "Çapraz Başvuru Ekle (Cross-Reference)", "Başvurular"),
         ("style_edit", "Stili Değiştir... (MS Word Başlık / Stil Düzenleyici)", "Giriş"),
         ("table", "3×3 Etkileşimli Tablo Ekle", "Ekle"),
+        ("chart", "Etkileşimli Grafik (Sütun / Çizgi / Pasta) Ekle", "Ekle"),
+        ("equation", "Akademik Matematiksel Denklem Ekle (LaTeX)", "Ekle"),
+        ("print", "Doğrudan Yazdır (Windows Yazdır Penceresi)", "Ctrl+Shift+P"),
+        ("encrypt", "Parola ile Şifreli Kaydet (AES-256 .awdoc)", "Dosya"),
         ("image", "Görsel (PNG/JPG) Ekle", "Ekle"),
         ("callout", "Bilgi / Metin Kutusu (Callout) Ekle", "Ekle"),
         ("cover", "Kapak Sayfası Ekle", "Ekle"),
@@ -1628,6 +1633,30 @@ fn draw_tell_me_palette(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 let idx = app.doc.insert_table_after(app.active_block, 3, 3);
                 app.active_block = idx;
             }
+            "chart" => {
+                app.snapshot_before_edit();
+                let idx = app
+                    .doc
+                    .insert_chart_after(app.active_block, anvilwrite_core::ChartKind::Bar);
+                app.active_block = idx;
+                app.status_message = "Sütun Grafik eklendi.".to_string();
+            }
+            "equation" => {
+                app.snapshot_before_edit();
+                let (lbl, tex) = anvilwrite_core::EQUATION_PRESETS[0];
+                let idx = app.doc.insert_equation_after(app.active_block, tex, lbl);
+                app.active_block = idx;
+                app.status_message = format!("Denklem eklendi: {}", lbl);
+            }
+            "print" => {
+                app.print_current_document();
+            }
+            "encrypt" => {
+                app.password_draft.clear();
+                app.password_confirm.clear();
+                app.password_error = None;
+                app.show_password_save_modal = true;
+            }
             "image" => app.insert_image_dialog(),
             "callout" => {
                 app.snapshot_before_edit();
@@ -1699,7 +1728,7 @@ fn draw_shortcuts_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     }
     let pal = app.palette();
     let mut open = true;
-    let resp = egui::Window::new("AnvilWrite v3.0 — MS Word 365 Klavye Kısayolları (F1)")
+    let resp = egui::Window::new(format!("AnvilWrite v{} — MS Word 365 Klavye Kısayolları (F1)", CURRENT_VERSION))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
@@ -1719,6 +1748,7 @@ fn draw_shortcuts_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             ("F11", "Odak Modu (Tam Sayfa)"),
                             ("F12 / Ctrl+Shift+S", "Farklı Kaydet"),
                             ("Ctrl+S / Ctrl+O / Ctrl+P", "Kaydet / Aç / PDF Dışa Aktar"),
+                            ("Ctrl+Shift+P", "Doğrudan Yazdır (Windows Yazdır Önizleme)"),
                             ("Ctrl+T / Ctrl+W", "Yeni Belge Sekmesi / Sekmeyi Kapat"),
                             ("Ctrl+Z / Ctrl+Y", "Geri Al / Yinele"),
                             ("Ctrl+B / Ctrl+I / Ctrl+U", "Seçili Metni Kalın / İtalik / Altı Çizili Yap"),
@@ -2490,5 +2520,160 @@ fn draw_autorecover_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
         });
     if let Some(r) = resp {
         app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
+}
+
+/// AES-256-CTR + HMAC-SHA256 parola korumalı `.awdoc` kaydetme ve açma modalları.
+fn draw_password_modals(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    let pal = app.palette();
+
+    // 1. Parolalı Şifreli Kaydet Modalı
+    if app.show_password_save_modal {
+        let mut open = true;
+        let resp = egui::Window::new("Parolalı Şifreli Kaydet (AES-256 .awdoc)")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .auto_sized()
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_width(390.0);
+                ui.label(
+                    egui::RichText::new("Belge AES-256-CTR + PBKDF2-HMAC-SHA256 + HMAC-SHA256 ile korunur.")
+                        .font(regular_font(11.0))
+                        .color(pal.text_muted),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Parola:         ");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.password_draft)
+                            .password(true)
+                            .desired_width(240.0),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Parola Tekrar:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.password_confirm)
+                            .password(true)
+                            .desired_width(240.0),
+                    );
+                });
+                if let Some(err) = &app.password_error {
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(err)
+                            .font(bold_font(11.0))
+                            .color(Color32::from_rgb(220, 38, 38)),
+                    );
+                }
+                ui.add_space(10.0);
+                modal_footer_row(ui, |ui| {
+                    if fluent_primary_btn(ui, &pal, "Şifreli Kaydet").clicked() {
+                        if app.password_draft.len() < 4 {
+                            app.password_error = Some("Parola en az 4 karakter olmalıdır.".to_string());
+                        } else if app.password_draft != app.password_confirm {
+                            app.password_error = Some("Parolalar eşleşmiyor.".to_string());
+                        } else {
+                            let suggested = format!("{}.awdoc", app.doc.title.replace(' ', "_"));
+                            if let Some(path) = rfd::FileDialog::new()
+                                .set_title("Şifreli Belge Kaydet (.awdoc)")
+                                .set_file_name(&suggested)
+                                .add_filter("Şifreli AnvilWrite (*.awdoc)", &["awdoc"])
+                                .save_file()
+                            {
+                                match anvilwrite_io::save_encrypted_docx(
+                                    &app.doc,
+                                    &path,
+                                    &app.password_draft,
+                                ) {
+                                    Ok(()) => {
+                                        app.file_path = Some(path.clone());
+                                        app.is_dirty = false;
+                                        app.show_password_save_modal = false;
+                                        app.password_draft.clear();
+                                        app.password_confirm.clear();
+                                        app.password_error = None;
+                                        app.status_message = format!(
+                                            "AES-256 şifreli belge kaydedildi: {}",
+                                            path.display()
+                                        );
+                                    }
+                                    Err(e) => {
+                                        app.password_error = Some(format!("Kaydetme hatası: {}", e));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if fluent_secondary_btn(ui, &pal, "İptal").clicked() {
+                        app.show_password_save_modal = false;
+                        app.password_draft.clear();
+                        app.password_confirm.clear();
+                        app.password_error = None;
+                    }
+                });
+            });
+        if let Some(r) = resp {
+            app.telemetry.last_modal_rect = Some(r.response.rect);
+        }
+        if !open {
+            app.show_password_save_modal = false;
+        }
+    }
+
+    // 2. Şifreli `.awdoc` Dosyasını Açma Parola Modalı
+    if let Some(enc_path) = app.pending_encrypted_path.clone() {
+        let mut open = true;
+        let fname = enc_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Belge.awdoc");
+        let resp = egui::Window::new(format!("Şifreli Belgeyi Aç — {}", fname))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .auto_sized()
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_width(370.0);
+                ui.label("Bu belge AES-256 ile korunmaktadır. Açmak için parolayı girin:");
+                ui.add_space(6.0);
+                let te = ui.add(
+                    egui::TextEdit::singleline(&mut app.password_draft)
+                        .password(true)
+                        .desired_width(346.0),
+                );
+                let enter_submit = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if let Some(err) = &app.password_error {
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(err)
+                            .font(bold_font(11.0))
+                            .color(Color32::from_rgb(220, 38, 38)),
+                    );
+                }
+                ui.add_space(10.0);
+                modal_footer_row(ui, |ui| {
+                    if fluent_primary_btn(ui, &pal, "Kilidi Aç").clicked() || enter_submit {
+                        let pw = app.password_draft.clone();
+                        app.unlock_encrypted_path(enc_path.clone(), &pw);
+                    }
+                    if fluent_secondary_btn(ui, &pal, "İptal").clicked() {
+                        app.pending_encrypted_path = None;
+                        app.password_draft.clear();
+                        app.password_error = None;
+                    }
+                });
+            });
+        if let Some(r) = resp {
+            app.telemetry.last_modal_rect = Some(r.response.rect);
+        }
+        if !open {
+            app.pending_encrypted_path = None;
+            app.password_draft.clear();
+            app.password_error = None;
+        }
     }
 }

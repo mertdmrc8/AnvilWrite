@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::equation::EquationBlock;
 use crate::page::PageSetup;
 use crate::review::{
     Bookmark, ChangeKind, CitationSource, CitationStyle, DocumentComment, Footnote, TrackedChange,
@@ -451,13 +452,23 @@ impl Paragraph {
     }
 }
 
-/// Belge içi tablo hücresi (`w:tc`).
+fn default_span_one() -> usize {
+    1
+}
+
+/// Belge içi tablo hücresi (`w:tc` — yatay `gridSpan` ve dikey `vMerge` birleştirme destekli).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TableCell {
     pub text: String,
     pub bold: bool,
     pub alignment: Alignment,
     pub shading: Option<ColorRgb>,
+    #[serde(default = "default_span_one")]
+    pub col_span: usize,
+    #[serde(default = "default_span_one")]
+    pub row_span: usize,
+    #[serde(default)]
+    pub merged_hidden: bool,
 }
 
 impl Default for TableCell {
@@ -467,6 +478,9 @@ impl Default for TableCell {
             bold: false,
             alignment: Alignment::Left,
             shading: None,
+            col_span: 1,
+            row_span: 1,
+            merged_hidden: false,
         }
     }
 }
@@ -584,6 +598,85 @@ impl TableBlock {
                 }
             }
         }
+    }
+
+    /// `(r, c)` hücresini sağındaki komşu hücreyle birleştirir (`w:gridSpan`).
+    pub fn merge_right(&mut self, r: usize, c: usize) -> bool {
+        let Some(row) = self.rows.get_mut(r) else {
+            return false;
+        };
+        if c >= row.len() || row[c].merged_hidden {
+            return false;
+        }
+        let span = row[c].col_span.max(1);
+        let next_c = c + span;
+        if next_c >= row.len() || row[next_c].merged_hidden {
+            return false;
+        }
+        let next_span = row[next_c].col_span.max(1);
+        let next_txt = row[next_c].text.trim().to_string();
+        if !next_txt.is_empty() {
+            if !row[c].text.trim().is_empty() {
+                row[c].text.push(' ');
+            }
+            row[c].text.push_str(&next_txt);
+        }
+        row[c].col_span = span + next_span;
+        for hidden_c in next_c..(next_c + next_span).min(row.len()) {
+            row[hidden_c].text.clear();
+            row[hidden_c].col_span = 1;
+            row[hidden_c].merged_hidden = true;
+        }
+        true
+    }
+
+    /// `(r, c)` hücresini altındaki komşu hücreyle birleştirir (`w:vMerge`).
+    pub fn merge_down(&mut self, r: usize, c: usize) -> bool {
+        if r >= self.rows.len() || c >= self.col_count() || self.rows[r][c].merged_hidden {
+            return false;
+        }
+        let span = self.rows[r][c].row_span.max(1);
+        let next_r = r + span;
+        if next_r >= self.rows.len() || c >= self.rows[next_r].len() || self.rows[next_r][c].merged_hidden {
+            return false;
+        }
+        let next_span = self.rows[next_r][c].row_span.max(1);
+        let next_txt = self.rows[next_r][c].text.trim().to_string();
+        if !next_txt.is_empty() {
+            if !self.rows[r][c].text.trim().is_empty() {
+                self.rows[r][c].text.push('\n');
+            }
+            self.rows[r][c].text.push_str(&next_txt);
+        }
+        self.rows[r][c].row_span = span + next_span;
+        for hr in next_r..(next_r + next_span).min(self.rows.len()) {
+            if c < self.rows[hr].len() {
+                self.rows[hr][c].text.clear();
+                self.rows[hr][c].row_span = 1;
+                self.rows[hr][c].merged_hidden = true;
+            }
+        }
+        true
+    }
+
+    /// Birleştirilmiş `(r, c)` hücresini tekrar bağımsız hücrelere böler.
+    pub fn split_cell(&mut self, r: usize, c: usize) -> bool {
+        if r >= self.rows.len() || c >= self.col_count() {
+            return false;
+        }
+        let cs = self.rows[r][c].col_span.max(1);
+        let rs = self.rows[r][c].row_span.max(1);
+        if cs == 1 && rs == 1 {
+            return false;
+        }
+        for rr in r..(r + rs).min(self.rows.len()) {
+            for cc in c..(c + cs).min(self.rows[rr].len()) {
+                self.rows[rr][cc].col_span = 1;
+                self.rows[rr][cc].row_span = 1;
+                self.rows[rr][cc].merged_hidden = false;
+            }
+        }
+        true
     }
 
     /// MS Word Tablo Tasarımı hazır stil şablonunu uygular.
@@ -861,6 +954,53 @@ fn parse_table_number(s: &str) -> Option<f64> {
     cleaned.parse::<f64>().ok()
 }
 
+/// Belge içi grafik türü (`Ekle → Grafik`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ChartKind {
+    #[default]
+    Bar,
+    HorizontalBar,
+    Line,
+    Pie,
+}
+
+impl ChartKind {
+    pub const ALL: &'static [ChartKind] = &[Self::Bar, Self::HorizontalBar, Self::Line, Self::Pie];
+
+    pub fn label_tr(self) -> &'static str {
+        match self {
+            Self::Bar => "Dikey Sütun",
+            Self::HorizontalBar => "Yatay Çubuk",
+            Self::Line => "Çizgi Grafik",
+            Self::Pie => "Pasta Grafik",
+        }
+    }
+}
+
+/// Belge içi etkileşimli grafik bloğu (DOCX'e yüksek DPI PNG, PDF'e vektör, HTML'e SVG olarak işlenir).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChartBlock {
+    pub id: u64,
+    pub kind: ChartKind,
+    pub title: String,
+    pub categories: Vec<String>,
+    pub values: Vec<f64>,
+    pub caption: String,
+}
+
+impl ChartBlock {
+    pub fn sample(id: u64, kind: ChartKind) -> Self {
+        Self {
+            id,
+            kind,
+            title: "Çeyreklik Performans Özeti".to_string(),
+            categories: vec!["Q1".into(), "Q2".into(), "Q3".into(), "Q4".into()],
+            values: vec![42.0, 68.0, 54.0, 91.0],
+            caption: "Şekil 1: Çeyreklik Performans Karşılaştırması".to_string(),
+        }
+    }
+}
+
 /// Belge gövdesindeki üst düzey blok öğeleri.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Block {
@@ -870,6 +1010,8 @@ pub enum Block {
     Table(TableBlock),
     Image(ImageBlock),
     Callout(CalloutBlock),
+    Chart(ChartBlock),
+    Equation(EquationBlock),
 }
 
 impl Block {
@@ -925,6 +1067,34 @@ impl Block {
     pub fn as_callout_mut(&mut self) -> Option<&mut CalloutBlock> {
         match self {
             Block::Callout(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    pub fn as_chart(&self) -> Option<&ChartBlock> {
+        match self {
+            Block::Chart(ch) => Some(ch),
+            _ => None,
+        }
+    }
+
+    pub fn as_chart_mut(&mut self) -> Option<&mut ChartBlock> {
+        match self {
+            Block::Chart(ch) => Some(ch),
+            _ => None,
+        }
+    }
+
+    pub fn as_equation(&self) -> Option<&EquationBlock> {
+        match self {
+            Block::Equation(eq) => Some(eq),
+            _ => None,
+        }
+    }
+
+    pub fn as_equation_mut(&mut self) -> Option<&mut EquationBlock> {
+        match self {
+            Block::Equation(eq) => Some(eq),
             _ => None,
         }
     }
@@ -1294,6 +1464,55 @@ impl Document {
         insert_at
     }
 
+    /// Belirli indeksin sonrasına etkileşimli Grafik bloğu ekler (`Ekle → Grafik`).
+    pub fn insert_chart_after(&mut self, after_idx: usize, kind: ChartKind) -> usize {
+        let id = self.alloc_id();
+        let insert_at = (after_idx + 1).min(self.blocks.len());
+        self.blocks.insert(insert_at, Block::Chart(ChartBlock::sample(id, kind)));
+        if insert_at + 1 == self.blocks.len() {
+            self.insert_paragraph_after(insert_at, false);
+        }
+        insert_at
+    }
+
+    /// Belirli indeksin sonrasına akademik Matematik Denklemi ekler (`Ekle → Denklem`).
+    pub fn insert_equation_after(
+        &mut self,
+        after_idx: usize,
+        latex: impl Into<String>,
+        label: impl Into<String>,
+    ) -> usize {
+        let id = self.alloc_id();
+        let insert_at = (after_idx + 1).min(self.blocks.len());
+        self.blocks.insert(
+            insert_at,
+            Block::Equation(EquationBlock {
+                id,
+                latex: latex.into(),
+                label: label.into(),
+                display_centered: true,
+            }),
+        );
+        if insert_at + 1 == self.blocks.len() {
+            self.insert_paragraph_after(insert_at, false);
+        }
+        insert_at
+    }
+
+    /// Belgedeki `block_idx` denkleminin 1-tabanlı otomatik sıra numarasını (`(1)`, `(2)`) döndürür.
+    pub fn equation_number(&self, block_idx: usize) -> usize {
+        let mut n = 0usize;
+        for (i, b) in self.blocks.iter().enumerate() {
+            if matches!(b, Block::Equation(_)) {
+                n += 1;
+                if i == block_idx {
+                    return n;
+                }
+            }
+        }
+        n.max(1)
+    }
+
     /// Belgedeki tüm başlıklı tablolardan gerçek sayfa numaralı **TABLOLAR LİSTESİ** üretir.
     pub fn insert_or_update_list_of_tables(&mut self) -> usize {
         self.remove_generated_list_section("TABLOLAR LİSTESİ");
@@ -1318,13 +1537,24 @@ impl Document {
         let (page_map, _) = self.compute_block_page_map();
         let mut entries: Vec<(String, usize)> = Vec::new();
         for (idx, b) in self.blocks.iter().enumerate() {
-            if let Block::Image(im) = b {
-                let lbl = if im.caption.trim().is_empty() {
-                    format!("Şekil {}: {}", entries.len() + 1, im.filename)
-                } else {
-                    im.caption.trim().to_string()
-                };
-                entries.push((lbl, page_map.get(idx).copied().unwrap_or(1)));
+            match b {
+                Block::Image(im) => {
+                    let lbl = if im.caption.trim().is_empty() {
+                        format!("Şekil {}: {}", entries.len() + 1, im.filename)
+                    } else {
+                        im.caption.trim().to_string()
+                    };
+                    entries.push((lbl, page_map.get(idx).copied().unwrap_or(1)));
+                }
+                Block::Chart(ch) => {
+                    let lbl = if ch.caption.trim().is_empty() {
+                        format!("Şekil {}: {}", entries.len() + 1, ch.title)
+                    } else {
+                        ch.caption.trim().to_string()
+                    };
+                    entries.push((lbl, page_map.get(idx).copied().unwrap_or(1)));
+                }
+                _ => {}
             }
         }
         self.insert_generated_list_section("ŞEKİLLER LİSTESİ", &entries)
@@ -1357,6 +1587,24 @@ impl Document {
                         format!("Şekil {}", f_num)
                     } else {
                         im.caption.trim().to_string()
+                    };
+                    out.push((name, pg));
+                }
+                Block::Chart(ch) => {
+                    f_num += 1;
+                    let name = if ch.caption.trim().is_empty() {
+                        format!("Şekil {}: {}", f_num, ch.title)
+                    } else {
+                        ch.caption.trim().to_string()
+                    };
+                    out.push((name, pg));
+                }
+                Block::Equation(eq) => {
+                    let num = self.equation_number(idx);
+                    let name = if eq.label.trim().is_empty() {
+                        format!("Denklem ({})", num)
+                    } else {
+                        format!("Denklem ({}): {}", num, eq.label.trim())
                     };
                     out.push((name, pg));
                 }
@@ -1513,6 +1761,24 @@ impl Document {
                 Block::Callout(cb) => {
                     let lines = (cb.body.chars().count().max(1) as f32 / 72.0).ceil().max(1.0);
                     let block_h = 44.0 + lines * 18.0;
+                    if y_acc > 1.0 && y_acc + block_h > usable_h {
+                        page += 1;
+                        y_acc = 0.0;
+                    }
+                    page_map.push(page);
+                    y_acc += block_h;
+                }
+                Block::Chart(_) => {
+                    let block_h = 220.0;
+                    if y_acc > 1.0 && y_acc + block_h > usable_h {
+                        page += 1;
+                        y_acc = 0.0;
+                    }
+                    page_map.push(page);
+                    y_acc += block_h;
+                }
+                Block::Equation(_) => {
+                    let block_h = 46.0;
                     if y_acc > 1.0 && y_acc + block_h > usable_h {
                         page += 1;
                         y_acc = 0.0;
@@ -1990,6 +2256,13 @@ impl Document {
                         .filter(|c| !c.is_whitespace())
                         .count();
                 }
+                Block::Chart(ch) => {
+                    stats.words += ch.title.split_whitespace().count()
+                        + ch.caption.split_whitespace().count();
+                }
+                Block::Equation(eq) => {
+                    stats.words += eq.latex.split_whitespace().count().max(1);
+                }
                 Block::Paragraph(p) => {
                     stats.paragraphs += 1;
                     let chars = p.char_count();
@@ -2161,6 +2434,12 @@ impl Document {
                 }
                 Block::Callout(cb) => {
                     out.push_str(&format!("[{}] {}: {}", cb.kind.label_tr(), cb.title, cb.body));
+                }
+                Block::Chart(ch) => {
+                    out.push_str(&format!("[Grafik: {} ({})]", ch.title, ch.kind.label_tr()));
+                }
+                Block::Equation(eq) => {
+                    out.push_str(&format!("{} ({})", eq.pretty_unicode(), self.equation_number(i)));
                 }
             }
         }

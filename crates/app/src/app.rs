@@ -110,6 +110,8 @@ pub enum ActivePopup {
     ZoomPicker,
     StylesGalleryPicker,
     CalloutPicker,
+    ChartPicker,
+    EquationPicker,
 }
 
 /// MS Word 365 Görünüm Modları.
@@ -254,6 +256,11 @@ pub struct AnvilWriteApp {
     pub show_diff_modal: bool,
     pub diff_other_name: String,
     pub diff_lines: Vec<DiffLine>,
+    pub show_password_save_modal: bool,
+    pub pending_encrypted_path: Option<PathBuf>,
+    pub password_draft: String,
+    pub password_confirm: String,
+    pub password_error: Option<String>,
     pub hyperlink_url: String,
     pub hyperlink_label: String,
 
@@ -387,6 +394,11 @@ impl AnvilWriteApp {
             show_diff_modal: false,
             diff_other_name: String::new(),
             diff_lines: Vec::new(),
+            show_password_save_modal: false,
+            pending_encrypted_path: None,
+            password_draft: String::new(),
+            password_confirm: String::new(),
+            password_error: None,
             hyperlink_url: String::new(),
             hyperlink_label: String::new(),
             tabs: Vec::new(),
@@ -888,9 +900,10 @@ impl AnvilWriteApp {
             .set_title("Belge Aç")
             .add_filter(
                 "Desteklenen Belgeler",
-                &["docx", "rtf", "md", "markdown", "txt"],
+                &["docx", "awdoc", "rtf", "md", "markdown", "txt"],
             )
             .add_filter("Word Belgesi (*.docx)", &["docx"])
+            .add_filter("Şifreli AnvilWrite (*.awdoc)", &["awdoc"])
             .add_filter("Zengin Metin (*.rtf)", &["rtf"])
             .add_filter("Markdown (*.md)", &["md", "markdown"])
             .add_filter("Düz Metin (*.txt)", &["txt"])
@@ -901,6 +914,18 @@ impl AnvilWriteApp {
     }
 
     pub fn open_path(&mut self, path: PathBuf) {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ext == "awdoc" {
+            self.pending_encrypted_path = Some(path);
+            self.password_draft.clear();
+            self.password_error = None;
+            self.status_message = "Şifreli belge için parola bekleniyor...".to_string();
+            return;
+        }
         let t0 = Instant::now();
         match open_document(&path) {
             Ok(doc) => {
@@ -925,6 +950,81 @@ impl AnvilWriteApp {
             }
             Err(e) => {
                 self.status_message = format!("Dosya açılamadı: {}", e);
+            }
+        }
+    }
+
+    /// Parola ile AES-256 şifreli `.awdoc` dosyasını açar.
+    pub fn unlock_encrypted_path(&mut self, path: PathBuf, password: &str) -> bool {
+        let t0 = Instant::now();
+        match anvilwrite_io::open_encrypted_docx(&path, password) {
+            Ok(doc) => {
+                self.doc = doc;
+                self.file_path = Some(path.clone());
+                self.history.clear();
+                self.is_dirty = false;
+                self.active_block = 0;
+                self.scroll_to_block = Some(0);
+                self.focus_block = Some(0);
+                self.stats_dirty = true;
+                self.search_matches.clear();
+                self.pending_encrypted_path = None;
+                self.password_draft.clear();
+                self.password_error = None;
+                self.settings.push_recent_file(&path.display().to_string());
+                self.settings.save();
+                self.status_message = format!(
+                    "Şifreli belge çözüldü ve açıldı ({} ms): {}",
+                    t0.elapsed().as_millis(),
+                    path.file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Belge")
+                );
+                true
+            }
+            Err(e) => {
+                self.password_error = Some(format!("{}", e));
+                false
+            }
+        }
+    }
+
+    /// Belgeyi tek tıkla doğrudan Windows Yazdır iletişim kutusuna gönderir (`Ctrl+Shift+P`).
+    pub fn print_current_document(&mut self) -> Option<PathBuf> {
+        let dir = std::env::temp_dir().join("AnvilWrite_Print");
+        let _ = std::fs::create_dir_all(&dir);
+        let safe_name: String = self
+            .doc
+            .title
+            .chars()
+            .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+            .collect();
+        let base = if safe_name.is_empty() { "Belge" } else { &safe_name };
+        let html_path = dir.join(format!("{}_print.html", base));
+        let pdf_path = dir.join(format!("{}_print.pdf", base));
+        let _ = anvilwrite_io::pdf_writer::write_pdf(&self.doc, &pdf_path);
+        match anvilwrite_io::text_formats::write_printable_html_with_options(
+            &self.doc,
+            &html_path,
+            true,
+        ) {
+            Ok(()) => {
+                #[cfg(windows)]
+                if !cfg!(test) {
+                    use std::os::windows::process::CommandExt;
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    let _ = std::process::Command::new("cmd")
+                        .args(["/C", "start", "", &html_path.display().to_string()])
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .spawn();
+                }
+                self.status_message =
+                    "Yazdırma önizlemesi ve Windows Yazdır penceresi hazırlandı.".to_string();
+                Some(html_path)
+            }
+            Err(e) => {
+                self.status_message = format!("Yazdırma hazırlanamadı: {}", e);
+                None
             }
         }
     }
@@ -1312,7 +1412,11 @@ impl AnvilWriteApp {
                 self.new_document();
             }
         } else if ctx.input(|i| i.key_pressed(Key::P)) {
-            self.export_pdf_dialog();
+            if shift {
+                self.print_current_document();
+            } else {
+                self.export_pdf_dialog();
+            }
         } else if ctx.input(|i| i.key_pressed(Key::Enter)) {
             self.snapshot_before_edit();
             let next = self.doc.insert_page_break_after(self.active_block);

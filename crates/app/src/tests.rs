@@ -647,3 +647,60 @@ fn test_v3_ui_ux_full_suite_views_modals_partial_selection_and_heavy_canvas() {
         elapsed_ms
     );
 }
+
+/// 20. v3.1.0 UI + İşlev Testi: Grafik (Bar/Pie), Akademik Denklem, Birleştirilmiş Tablo,
+/// Parolalı Kaydet/Aç Modalları, Chart/Equation Popup'ları ve Doğrudan Yazdır akışı.
+#[test]
+fn test_v31_chart_equation_merged_table_password_modals_and_print_ui() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    // Birleştirilmiş tablo + Grafik + Denklem ekle ve aktif ederek tüm araç çubuklarını çiz
+    let t_idx = app.doc.insert_table_after(0, 3, 3);
+    app.doc.blocks[t_idx].as_table_mut().unwrap().merge_right(0, 0);
+    let c_idx = app.doc.insert_chart_after(t_idx, anvilwrite_core::ChartKind::Pie);
+    let e_idx = app.doc.insert_equation_after(
+        c_idx,
+        anvilwrite_core::EQUATION_PRESETS[0].1,
+        "Kuadratik",
+    );
+
+    for active in [t_idx, c_idx, e_idx] {
+        app.active_block = active;
+        run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    }
+
+    // Grafik ve Denklem açılır seçicileri + Parolalı Kaydet/Aç modalları kompakt ve sorunsuz çizilmeli
+    app.active_popup = crate::app::ActivePopup::ChartPicker;
+    app.popup_anchor = Pos2::new(260.0, 130.0);
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+
+    app.active_popup = crate::app::ActivePopup::EquationPicker;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    app.active_popup = crate::app::ActivePopup::None;
+
+    app.show_password_save_modal = true;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    let pw_rect = app.telemetry.last_modal_rect.expect("Parola kaydet modalı çizilmeli");
+    assert!(pw_rect.height() < 340.0, "Parola modalı aşırı uzadı: {:.0}px", pw_rect.height());
+    app.show_password_save_modal = false;
+
+    // Doğrudan Yazdır (test modunda tarayıcı açmadan yazdırmaya hazır HTML + PDF üretir)
+    let printed = app.print_current_document().expect("Doğrudan Yazdır HTML üretmeli");
+    assert!(printed.exists());
+    let printed_html = std::fs::read_to_string(&printed).unwrap();
+    assert!(printed_html.contains("window.print()"));
+    assert!(printed_html.contains("<svg viewBox="));
+
+    // Şifreli `.awdoc` dosyasını `open_path` ile açmak parola istemeli ve `unlock_encrypted_path` ile açılmalı
+    let dir = tempfile::tempdir().unwrap();
+    let enc_file = dir.path().join("ui_test.awdoc");
+    anvilwrite_io::save_encrypted_docx(&app.doc, &enc_file, "Test1234").unwrap();
+    app.open_path(enc_file.clone());
+    assert_eq!(app.pending_encrypted_path.as_deref(), Some(enc_file.as_path()));
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    assert!(!app.unlock_encrypted_path(enc_file.clone(), "Hatali"));
+    assert!(app.password_error.is_some());
+    assert!(app.unlock_encrypted_path(enc_file, "Test1234"));
+    assert!(app.pending_encrypted_path.is_none());
+}

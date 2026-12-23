@@ -2,6 +2,7 @@
 
 pub mod autoformat;
 pub mod document;
+pub mod equation;
 pub mod mail_merge;
 pub mod page;
 pub mod review;
@@ -11,10 +12,11 @@ pub mod templates;
 
 pub use autoformat::{apply_smart_typography, evaluate_autoformat, is_horizontal_rule_trigger, AutoFormatAction};
 pub use document::{
-    Block, CalloutBlock, CalloutKind, Document, DocumentStats, FindReplaceOptions,
-    HeadingOutlineItem, ImageBlock, Paragraph, SearchMatch, TableBlock, TableCell,
-    TableStylePreset, TextRun, UndoHistory,
+    Block, CalloutBlock, CalloutKind, ChartBlock, ChartKind, Document, DocumentStats,
+    FindReplaceOptions, HeadingOutlineItem, ImageBlock, Paragraph, SearchMatch, TableBlock,
+    TableCell, TableStylePreset, TextRun, UndoHistory,
 };
+pub use equation::{format_latex_to_unicode, EquationBlock, EQUATION_PRESETS};
 pub use mail_merge::{merge_all_rows_into_document, merge_document_for_row, MailMergeData};
 pub use spellcheck::{SpellChecker, SpellIssue};
 pub use templates::DocumentTemplate;
@@ -438,5 +440,53 @@ mod tests {
         assert!(mtxt.contains("Sayın Ayşe, Anvil A.Ş. adına davetlisiniz."));
         assert!(mtxt.contains("Sayın Mehmet, Bilişim Ltd. adına davetlisiniz."));
         assert!(merged.blocks.iter().any(|b| matches!(b, Block::PageBreak)));
+    }
+
+    #[test]
+    fn test_v31_cell_merge_split_charts_equations_and_tdk_dictionary() {
+        // 1. Tablo hücre birleştirme (sağa + aşağı) ve tekrar bölme
+        let mut tbl = TableBlock::new(10, 3, 3);
+        tbl.rows[0][0].text = "Başlık A".into();
+        tbl.rows[0][1].text = "Başlık B".into();
+        tbl.rows[1][0].text = "Satır 1".into();
+        tbl.rows[2][0].text = "Satır 2".into();
+        assert!(tbl.merge_right(0, 0));
+        assert_eq!(tbl.rows[0][0].col_span, 2);
+        assert!(tbl.rows[0][1].merged_hidden);
+        assert!(tbl.rows[0][0].text.contains("Başlık A") && tbl.rows[0][0].text.contains("Başlık B"));
+
+        assert!(tbl.merge_down(1, 0));
+        assert_eq!(tbl.rows[1][0].row_span, 2);
+        assert!(tbl.rows[2][0].merged_hidden);
+
+        assert!(tbl.split_cell(0, 0));
+        assert_eq!(tbl.rows[0][0].col_span, 1);
+        assert!(!tbl.rows[0][1].merged_hidden);
+
+        // 2. LaTeX -> Unicode Akademik Denklem Motoru + Otomatik Denklem Numaralandırma
+        let quad = format_latex_to_unicode(EQUATION_PRESETS[0].1);
+        assert!(quad.contains("±") && quad.contains("√(") && quad.contains("²"));
+        let euler = format_latex_to_unicode(r"e^{i\pi} + 1 = 0");
+        assert!(euler.contains("π"));
+
+        let mut doc = Document::new_blank("v3.1 Test", "Calibri", 11.0);
+        let c_idx = doc.insert_chart_after(0, ChartKind::Pie);
+        assert!(doc.blocks[c_idx].as_chart().is_some());
+        let eq1 = doc.insert_equation_after(c_idx, EQUATION_PRESETS[0].1, "Kuadratik");
+        let eq2 = doc.insert_equation_after(eq1, EQUATION_PRESETS[2].1, "Euler");
+        assert_eq!(doc.equation_number(eq1), 1);
+        assert_eq!(doc.equation_number(eq2), 2);
+        assert_eq!(doc.insert_or_update_list_of_figures(), 1);
+        assert!(doc.to_plain_text().contains("ŞEKİLLER LİSTESİ"));
+
+        // 3. Genişletilmiş TDK Türkçe Sözlük + 2 Aşamalı Ek Kök Bulucu + Yeni Yazım Düzeltmeleri
+        let sc = SpellChecker::new();
+        assert!(sc.is_word_valid("mühendisliklerinden"));
+        assert!(sc.is_word_valid("üniversitelerimizde"));
+        assert!(sc.is_word_valid("bilgisayarlarımızın"));
+        let issues = sc.check_text("Yeni mühendsilik ve akedemik progam hazırlandı.");
+        assert!(issues.iter().any(|(w, _, _, s)| w == "mühendsilik" && s.iter().any(|x| x == "mühendislik")));
+        assert!(issues.iter().any(|(w, _, _, s)| w == "akedemik" && s.iter().any(|x| x == "akademik")));
+        assert!(issues.iter().any(|(w, _, _, s)| w == "progam" && s.iter().any(|x| x == "program")));
     }
 }

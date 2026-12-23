@@ -167,6 +167,13 @@ pub fn merge_document_for_row(
             Block::Image(im) => {
                 im.caption = replace_fields_in_str(&im.caption, &data.headers, row);
             }
+            Block::Chart(ch) => {
+                ch.title = replace_fields_in_str(&ch.title, &data.headers, row);
+                ch.caption = replace_fields_in_str(&ch.caption, &data.headers, row);
+            }
+            Block::Equation(eq) => {
+                eq.label = replace_fields_in_str(&eq.label, &data.headers, row);
+            }
             Block::PageBreak | Block::HorizontalRule => {}
         }
     }
@@ -191,6 +198,8 @@ pub fn merge_all_rows_into_document(template: &Document, data: &MailMergeData) -
                 Block::Table(t) => t.id = combined.alloc_id(),
                 Block::Image(im) => im.id = combined.alloc_id(),
                 Block::Callout(cb) => cb.id = combined.alloc_id(),
+                Block::Chart(ch) => ch.id = combined.alloc_id(),
+                Block::Equation(eq) => eq.id = combined.alloc_id(),
                 Block::PageBreak | Block::HorizontalRule => {}
             }
             combined.blocks.push(b);

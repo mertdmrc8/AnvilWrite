@@ -105,6 +105,25 @@ pub fn write_rtf(doc: &Document, path: &Path) -> Result<(), IoError> {
                 push_rtf_escaped(&mut out, &cb.body);
                 out.push_str("\\par\n");
             }
+            Block::Chart(ch) => {
+                out.push_str("\\pard\\qc{\\b ");
+                push_rtf_escaped(&mut out, &ch.title);
+                out.push_str("}\\par\n");
+                for (lbl, val) in ch.categories.iter().zip(ch.values.iter()) {
+                    out.push_str("\\pard\\li360 ");
+                    push_rtf_escaped(&mut out, &format!("{}: {:.1}", lbl, val));
+                    out.push_str("\\par\n");
+                }
+            }
+            Block::Equation(eq) => {
+                out.push_str("\\pard\\qc{\\i ");
+                push_rtf_escaped(&mut out, &eq.pretty_unicode());
+                if eq.display_centered {
+                    let num = doc.equation_number(b_idx);
+                    out.push_str(&format!("   ({})", num));
+                }
+                out.push_str("}\\par\n");
+            }
         }
     }
 

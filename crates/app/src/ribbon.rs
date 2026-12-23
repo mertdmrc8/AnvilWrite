@@ -2,8 +2,8 @@
 //! yükseltilmiş 92px şerit (Ribbon) kartı, piksel-hizalı kompakt gruplar ve açılır seçiciler.
 
 use anvilwrite_core::{
-    Alignment, Block, CalloutKind, CaseTransform, CitationStyle, ListKind, Orientation,
-    PageBorderStyle, PageMargins, PageSize, ParagraphStyle, StyleDefinition,
+    Alignment, Block, CalloutKind, CaseTransform, ChartKind, CitationStyle, EQUATION_PRESETS,
+    ListKind, Orientation, PageBorderStyle, PageMargins, PageSize, ParagraphStyle, StyleDefinition,
 };
 use egui::{
     Align2, Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, Response, Sense, Stroke, Ui,
@@ -378,13 +378,66 @@ fn draw_file_ribbon(
             app.save_as_dialog();
         }
     });
-    ribbon_group(ui, pal, "Dışa Aktar", &mut rec, |ui| {
-        if big_btn(ui, pal, IconKind::Print, "Doğrudan", "PDF Kaydet", false, "Doğrudan çok sayfalı PDF 1.4 üret").clicked() {
+    ribbon_group(ui, pal, "Yazdır ve Şifrele", &mut rec, |ui| {
+        if big_btn(
+            ui,
+            pal,
+            IconKind::Print,
+            "Doğrudan",
+            "Yazdır",
+            false,
+            "Tek tıkla Windows Yazdır önizleme penceresini aç (Ctrl+Shift+P)",
+        )
+        .clicked()
+        {
+            app.print_current_document();
+        }
+        if big_btn(
+            ui,
+            pal,
+            IconKind::SaveAs,
+            "PDF",
+            "Kaydet",
+            false,
+            "Gömülü görseller ve grafiklerle doğrudan PDF 1.4 üret (Ctrl+P)",
+        )
+        .clicked()
+        {
             app.export_pdf_dialog();
         }
-        if big_btn(ui, pal, IconKind::SaveAs, "HTML", "Yazdır", false, "Tarayıcıda yazdırmaya hazır HTML oluştur").clicked() {
-            app.export_printable_html();
-        }
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(2.0, 4.0);
+            ui.add_space(6.0);
+            if small_row_btn(
+                ui,
+                pal,
+                IconKind::Save,
+                "Şifreli (.awdoc)",
+                app.show_password_save_modal,
+                114.0,
+                "AES-256-CTR + HMAC-SHA256 parola korumalı şifreli belge kaydet",
+            )
+            .clicked()
+            {
+                app.password_draft.clear();
+                app.password_confirm.clear();
+                app.password_error = None;
+                app.show_password_save_modal = true;
+            }
+            if small_row_btn(
+                ui,
+                pal,
+                IconKind::SaveAs,
+                "HTML Dışa Aktar",
+                false,
+                114.0,
+                "Tarayıcıda yazdırmaya hazır bağımsız HTML oluştur",
+            )
+            .clicked()
+            {
+                app.export_printable_html();
+            }
+        });
     });
     ribbon_group(ui, pal, "Uygulama ve Koruma", &mut rec, |ui| {
         if big_btn(ui, pal, IconKind::WordCount, "Belge", "Bilgisi", app.show_doc_info_modal, "Başlık, yazar, konu, anahtar kelimeler ve Salt Okunur koruma").clicked() {
@@ -814,6 +867,30 @@ fn draw_insert_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
         );
         if cb_resp.clicked() {
             toggle_popup(app, ActivePopup::CalloutPicker, cb_resp.rect);
+        }
+        let ch_resp = big_btn(
+            ui,
+            pal,
+            IconKind::Table,
+            "Grafik",
+            "Ekle",
+            app.active_popup == ActivePopup::ChartPicker,
+            "Etkileşimli Sütun / Yatay Çubuk / Çizgi / Pasta Grafik ekle (.docx + .pdf)",
+        );
+        if ch_resp.clicked() {
+            toggle_popup(app, ActivePopup::ChartPicker, ch_resp.rect);
+        }
+        let eq_resp = big_btn(
+            ui,
+            pal,
+            IconKind::Symbol,
+            "Denklem",
+            "(LaTeX)",
+            app.active_popup == ActivePopup::EquationPicker,
+            "Akademik Matematiksel Denklem Düzenleyici (LaTeX + OOXML Office Math)",
+        );
+        if eq_resp.clicked() {
+            toggle_popup(app, ActivePopup::EquationPicker, eq_resp.rect);
         }
     });
     ribbon_group(ui, pal, "Sayfalar", &mut rec, |ui| {
@@ -2121,6 +2198,57 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                 close_now = true;
                             }
                         }
+                    }
+                    ActivePopup::ChartPicker => {
+                        ui.set_width(236.0);
+                        ui.label(egui::RichText::new("Etkileşimli Grafik Ekle").font(bold_font(11.5)));
+                        ui.add_space(4.0);
+                        for &kind in ChartKind::ALL {
+                            if ui
+                                .add_sized(
+                                    Vec2::new(222.0, 26.0),
+                                    egui::Button::new(format!("{} Ekle", kind.label_tr())),
+                                )
+                                .clicked()
+                            {
+                                app.snapshot_before_edit();
+                                let next = app.doc.insert_chart_after(app.active_block, kind);
+                                app.active_block = next;
+                                app.status_message = format!("{} eklendi.", kind.label_tr());
+                                close_now = true;
+                            }
+                        }
+                    }
+                    ActivePopup::EquationPicker => {
+                        ui.set_width(310.0);
+                        ui.label(
+                            egui::RichText::new("Akademik Denklem Ekle (OOXML Math)")
+                                .font(bold_font(11.5)),
+                        );
+                        ui.add_space(4.0);
+                        egui::ScrollArea::vertical().max_height(250.0).show(ui, |ui| {
+                            for (title, latex) in EQUATION_PRESETS {
+                                let preview = anvilwrite_core::format_latex_to_unicode(latex);
+                                let resp = ui.add_sized(
+                                    Vec2::new(290.0, 34.0),
+                                    egui::Button::new(
+                                        egui::RichText::new(format!("{}  —  {}", title, preview))
+                                            .font(regular_font(10.8)),
+                                    ),
+                                );
+                                if resp.clicked() {
+                                    app.snapshot_before_edit();
+                                    let next = app.doc.insert_equation_after(
+                                        app.active_block,
+                                        *latex,
+                                        *title,
+                                    );
+                                    app.active_block = next;
+                                    app.status_message = format!("Denklem eklendi: {}", title);
+                                    close_now = true;
+                                }
+                            }
+                        });
                     }
                     ActivePopup::None => {}
                 });

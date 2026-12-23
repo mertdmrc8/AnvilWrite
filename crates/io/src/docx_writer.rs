@@ -1,12 +1,12 @@
 //! Yüksek hızlı ve gerçek MS Word 365 ile %100 uyumlu OOXML `.docx` yazıcı.
 
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Cursor, Seek, Write};
 use std::path::Path;
 
 use anvilwrite_core::{
-    Alignment, Block, ColorRgb, Document, ImageBlock, ListKind, Orientation, PageBorderStyle,
-    Paragraph, ParagraphStyle, TableBlock, TextRun,
+    Alignment, Block, ChartBlock, ChartKind, ColorRgb, Document, EquationBlock, ImageBlock,
+    ListKind, Orientation, PageBorderStyle, Paragraph, ParagraphStyle, TableBlock, TextRun,
 };
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -17,6 +17,17 @@ use crate::IoError;
 pub fn write_docx(doc: &Document, path: &Path) -> Result<(), IoError> {
     let file = File::create(path)?;
     let writer = BufWriter::with_capacity(256 * 1024, file);
+    write_docx_to_writer(doc, writer)
+}
+
+/// Belgeyi bellek içi `.docx` bayt dizisi olarak üretir (şifreli `.awdoc` kaydı için).
+pub fn write_docx_to_bytes(doc: &Document) -> Result<Vec<u8>, IoError> {
+    let mut cursor = Cursor::new(Vec::with_capacity(32 * 1024));
+    write_docx_to_writer(doc, &mut cursor)?;
+    Ok(cursor.into_inner())
+}
+
+fn write_docx_to_writer<W: Write + Seek>(doc: &Document, writer: W) -> Result<(), IoError> {
     let mut zip = ZipWriter::new(writer);
     let opts = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
@@ -28,9 +39,10 @@ pub fn write_docx(doc: &Document, path: &Path) -> Result<(), IoError> {
         !doc.page_setup.footer_text.trim().is_empty() || doc.page_setup.show_page_numbers;
     let has_comments = !doc.comments.is_empty();
 
-    // Köprü (hyperlink) ve gömülü görsel ilişkilerini önceden topla
+    // Köprü (hyperlink), gömülü görsel ve rasterize grafik ilişkilerini önceden topla
     let mut hyperlinks: Vec<(String, String)> = Vec::new();
-    let mut images: Vec<(String, String, usize)> = Vec::new(); // (rId, media_target, block_idx)
+    // (rId, media_target, block_idx, optional_generated_png)
+    let mut images: Vec<(String, String, usize, Option<Vec<u8>>)> = Vec::new();
     let mut next_rel = 10usize;
     let mut img_counter = 1usize;
     for (b_idx, block) in doc.blocks.iter().enumerate() {
@@ -49,7 +61,14 @@ pub fn write_docx(doc: &Document, path: &Path) -> Result<(), IoError> {
             }
             Block::Image(im) => {
                 let target = format!("media/image{}.{}", img_counter, im.extension());
-                images.push((format!("rId{}", next_rel), target, b_idx));
+                images.push((format!("rId{}", next_rel), target, b_idx, None));
+                next_rel += 1;
+                img_counter += 1;
+            }
+            Block::Chart(ch) => {
+                let target = format!("media/image{}.png", img_counter);
+                let png_bytes = rasterize_chart_png(ch);
+                images.push((format!("rId{}", next_rel), target, b_idx, Some(png_bytes)));
                 next_rel += 1;
                 img_counter += 1;
             }
@@ -79,10 +98,13 @@ pub fn write_docx(doc: &Document, path: &Path) -> Result<(), IoError> {
         build_document_rels(has_header, has_footer, has_comments, &hyperlinks, &images).as_bytes(),
     )?;
 
-    // 4b. Gömülü görseller (`word/media/*`)
+    // 4b. Gömülü görseller ve rasterize edilmiş grafik PNG'leri (`word/media/*`)
     let store_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-    for (_, target, b_idx) in &images {
-        if let Some(Block::Image(im)) = doc.blocks.get(*b_idx) {
+    for (_, target, b_idx, gen_png) in &images {
+        if let Some(png) = gen_png {
+            zip.start_file(format!("word/{}", target), store_opts)?;
+            zip.write_all(png)?;
+        } else if let Some(Block::Image(im)) = doc.blocks.get(*b_idx) {
             zip.start_file(format!("word/{}", target), store_opts)?;
             zip.write_all(&im.bytes)?;
         }
@@ -201,7 +223,7 @@ fn build_document_rels(
     has_footer: bool,
     has_comments: bool,
     hyperlinks: &[(String, String)],
-    images: &[(String, String, usize)],
+    images: &[(String, String, usize, Option<Vec<u8>>)],
 ) -> String {
     let mut s = String::with_capacity(1400);
     s.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
@@ -224,7 +246,7 @@ fn build_document_rels(
         push_xml_escaped(&mut s, url);
         s.push_str(r#"" TargetMode="External"/>"#);
     }
-    for (rid, target, _) in images {
+    for (rid, target, _, _) in images {
         s.push_str(r#"<Relationship Id=""#);
         s.push_str(rid);
         s.push_str(r#"" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target=""#);
@@ -389,10 +411,10 @@ fn write_document_xml<W: Write>(
     has_header: bool,
     has_footer: bool,
     hyperlinks: &[(String, String)],
-    images: &[(String, String, usize)],
+    images: &[(String, String, usize, Option<Vec<u8>>)],
 ) -> Result<(), IoError> {
     w.write_all(br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#)?;
-    w.write_all(br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">"#)?;
+    w.write_all(br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">"#)?;
     if let Some(bg) = doc.page_setup.page_color {
         w.write_all(format!(r#"<w:background w:color="{}"/>"#, bg.to_hex()).as_bytes())?;
     }
@@ -420,11 +442,24 @@ fn write_document_xml<W: Write>(
             }
             Block::Table(tbl) => write_table_xml(&mut chunk, tbl),
             Block::Image(im) => {
-                if let Some((rid, _, _)) = images.iter().find(|(_, _, i)| *i == b_idx) {
+                if let Some((rid, _, _, _)) = images.iter().find(|(_, _, i, _)| *i == b_idx) {
                     write_image_xml(&mut chunk, im, rid, (b_idx + 1) as u32);
                 }
             }
             Block::Callout(cb) => write_callout_xml(&mut chunk, cb),
+            Block::Chart(ch) => {
+                if let Some((rid, _, _, _)) = images.iter().find(|(_, _, i, _)| *i == b_idx) {
+                    write_chart_xml(&mut chunk, ch, rid, (b_idx + 1) as u32);
+                }
+            }
+            Block::Equation(eq) => {
+                let eq_num = if eq.display_centered {
+                    Some(doc.equation_number(b_idx))
+                } else {
+                    None
+                };
+                write_equation_xml(&mut chunk, eq, eq_num);
+            }
         }
         if chunk.len() >= 48 * 1024 {
             w.write_all(chunk.as_bytes())?;
@@ -626,9 +661,48 @@ fn write_table_xml(out: &mut String, tbl: &TableBlock) {
         if r_idx == 0 && tbl.header_row {
             out.push_str("<w:trPr><w:tblHeader/></w:trPr>");
         }
-        for cell in row {
+        let mut skip_until_col = 0usize;
+        for (c_idx, cell) in row.iter().enumerate() {
+            if c_idx < skip_until_col {
+                continue;
+            }
+            if cell.merged_hidden {
+                // Dikey birleştirme (vMerge devam hücresi): yukarıdaki ana hücrenin col_span'ini bul
+                let mut v_span = 1usize;
+                for pr in (0..r_idx).rev() {
+                    if let Some(above) = tbl.rows[pr].get(c_idx) {
+                        if !above.merged_hidden {
+                            v_span = above.col_span.max(1);
+                            break;
+                        }
+                    }
+                }
+                skip_until_col = c_idx + v_span;
+                out.push_str("<w:tc><w:tcPr>");
+                out.push_str(&format!(
+                    r#"<w:tcW w:w="{}" w:type="dxa"/>"#,
+                    col_w_twips * v_span
+                ));
+                if v_span > 1 {
+                    out.push_str(&format!(r#"<w:gridSpan w:val="{}"/>"#, v_span));
+                }
+                out.push_str("<w:vMerge/></w:tcPr><w:p/></w:tc>");
+                continue;
+            }
+            let c_span = cell.col_span.max(1);
+            let r_span = cell.row_span.max(1);
+            skip_until_col = c_idx + c_span;
             out.push_str("<w:tc><w:tcPr>");
-            out.push_str(&format!(r#"<w:tcW w:w="{}" w:type="dxa"/>"#, col_w_twips));
+            out.push_str(&format!(
+                r#"<w:tcW w:w="{}" w:type="dxa"/>"#,
+                col_w_twips * c_span
+            ));
+            if c_span > 1 {
+                out.push_str(&format!(r#"<w:gridSpan w:val="{}"/>"#, c_span));
+            }
+            if r_span > 1 {
+                out.push_str(r#"<w:vMerge w:val="restart"/>"#);
+            }
             if let Some(shd) = cell.shading {
                 out.push_str(&format!(
                     r#"<w:shd w:val="clear" w:color="auto" w:fill="{}"/>"#,
@@ -691,6 +765,186 @@ fn write_callout_xml(out: &mut String, cb: &anvilwrite_core::CalloutBlock) {
     out.push_str(r#"</w:t></w:r></w:p><w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr><w:r><w:rPr><w:sz w:val="21"/></w:rPr><w:t xml:space="preserve">"#);
     push_xml_escaped(out, &cb.body);
     out.push_str("</w:t></w:r></w:p></w:tc></w:tr></w:tbl>");
+}
+
+fn write_chart_xml(out: &mut String, ch: &ChartBlock, rid: &str, doc_pr_id: u32) {
+    // Başlık paragrafı
+    if !ch.title.trim().is_empty() {
+        out.push_str(r#"<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="120" w:after="40"/></w:pPr><w:r><w:rPr><w:b/><w:color w:val="1E293B"/><w:sz w:val="22"/></w:rPr><w:t xml:space="preserve">"#);
+        push_xml_escaped(out, ch.title.trim());
+        out.push_str("</w:t></w:r></w:p>");
+    }
+    // Rasterize edilmiş yüksek kaliteli grafik PNG'sini DrawingML olarak göm
+    let fake_img = ImageBlock {
+        id: ch.id,
+        filename: format!("chart_{}.png", ch.id),
+        mime: "image/png".to_string(),
+        bytes: Vec::new(),
+        width_pt: 380.0,
+        height_pt: 218.0,
+        alignment: Alignment::Center,
+        caption: ch.caption.clone(),
+    };
+    write_image_xml(out, &fake_img, rid, doc_pr_id);
+}
+
+fn write_equation_xml(out: &mut String, eq: &EquationBlock, eq_num: Option<usize>) {
+    out.push_str(r#"<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="120" w:after="120"/></w:pPr><m:oMathPara><m:oMath><m:r><m:t xml:space="preserve">"#);
+    push_xml_escaped(out, &eq.pretty_unicode());
+    out.push_str("</m:t></m:r>");
+    if let Some(n) = eq_num {
+        out.push_str(&format!(
+            r#"<m:r><m:t xml:space="preserve">    ({})</m:t></m:r>"#,
+            n
+        ));
+    }
+    out.push_str("</m:oMath></m:oMathPara></w:p>");
+}
+
+/// Grafik bloğunu MS Word `.docx` içine gömülmek üzere temiz 560x320 RGB PNG'ye rasterize eder.
+fn rasterize_chart_png(ch: &ChartBlock) -> Vec<u8> {
+    let w = 560u32;
+    let h = 320u32;
+    let mut img = image::RgbImage::from_pixel(w, h, image::Rgb([255, 255, 255]));
+    let border = image::Rgb([214, 222, 232]);
+    let grid = image::Rgb([236, 241, 247]);
+    let axis = image::Rgb([148, 163, 184]);
+    let palette: [[u8; 3]; 6] = [
+        [37, 99, 235],
+        [14, 165, 233],
+        [16, 185, 129],
+        [245, 158, 11],
+        [139, 92, 246],
+        [236, 72, 153],
+    ];
+
+    let fill_rect = |im: &mut image::RgbImage, x0: i32, y0: i32, rw: i32, rh: i32, col: [u8; 3]| {
+        let rgb = image::Rgb(col);
+        for yy in y0.max(0)..(y0 + rh).min(h as i32) {
+            for xx in x0.max(0)..(x0 + rw).min(w as i32) {
+                im.put_pixel(xx as u32, yy as u32, rgb);
+            }
+        }
+    };
+
+    // Dış çerçeve
+    for x in 0..w {
+        img.put_pixel(x, 0, border);
+        img.put_pixel(x, h - 1, border);
+    }
+    for y in 0..h {
+        img.put_pixel(0, y, border);
+        img.put_pixel(w - 1, y, border);
+    }
+
+    let max_v = ch
+        .values
+        .iter()
+        .map(|v| v.abs())
+        .fold(1.0_f64, f64::max);
+    let n = ch.values.len().max(1);
+
+    match ch.kind {
+        ChartKind::Bar => {
+            for step in 0..=4 {
+                let gy = 36 + step * 58;
+                fill_rect(&mut img, 48, gy, 480, 1, grid.0);
+            }
+            fill_rect(&mut img, 48, 268, 480, 2, axis.0);
+            fill_rect(&mut img, 48, 36, 2, 234, axis.0);
+            let slot = 460.0 / n as f64;
+            let bar_w = (slot * 0.62).clamp(14.0, 68.0) as i32;
+            for (i, val) in ch.values.iter().enumerate() {
+                let bh = ((val.max(0.0) / max_v) * 222.0).round() as i32;
+                let bx = (58.0 + i as f64 * slot + (slot - bar_w as f64) * 0.5).round() as i32;
+                fill_rect(&mut img, bx, 268 - bh, bar_w, bh, palette[i % palette.len()]);
+            }
+        }
+        ChartKind::HorizontalBar => {
+            fill_rect(&mut img, 84, 28, 2, 264, axis.0);
+            let slot = (252.0 / n as f64).min(54.0);
+            let bar_h = (slot * 0.62).clamp(12.0, 34.0) as i32;
+            for (i, val) in ch.values.iter().enumerate() {
+                let bw = ((val.max(0.0) / max_v) * 420.0).round() as i32;
+                let by = (36.0 + i as f64 * slot).round() as i32;
+                fill_rect(&mut img, 86, by, bw, bar_h, palette[i % palette.len()]);
+            }
+        }
+        ChartKind::Line => {
+            for step in 0..=4 {
+                let gy = 36 + step * 58;
+                fill_rect(&mut img, 48, gy, 480, 1, grid.0);
+            }
+            fill_rect(&mut img, 48, 268, 480, 2, axis.0);
+            let step_x = if n > 1 { 440.0 / (n - 1) as f64 } else { 0.0 };
+            let pts: Vec<(i32, i32)> = ch
+                .values
+                .iter()
+                .enumerate()
+                .map(|(i, val)| {
+                    let x = (68.0 + i as f64 * step_x).round() as i32;
+                    let y = (268.0 - (val.max(0.0) / max_v) * 220.0).round() as i32;
+                    (x, y)
+                })
+                .collect();
+            for win in pts.windows(2) {
+                let (x0, y0) = win[0];
+                let (x1, y1) = win[1];
+                let steps = (x1 - x0).abs().max((y1 - y0).abs()).max(1);
+                for s in 0..=steps {
+                    let t = s as f32 / steps as f32;
+                    let px = (x0 as f32 + (x1 - x0) as f32 * t).round() as i32;
+                    let py = (y0 as f32 + (y1 - y0) as f32 * t).round() as i32;
+                    fill_rect(&mut img, px - 1, py - 1, 3, 3, palette[0]);
+                }
+            }
+            for &(px, py) in &pts {
+                fill_rect(&mut img, px - 4, py - 4, 9, 9, palette[0]);
+            }
+        }
+        ChartKind::Pie => {
+            let total: f64 = ch.values.iter().map(|v| v.max(0.0)).sum::<f64>().max(1.0);
+            let cx = 200.0_f64;
+            let cy = 160.0_f64;
+            let r = 112.0_f64;
+            let mut cuts = Vec::with_capacity(ch.values.len() + 1);
+            let mut acc = 0.0_f64;
+            cuts.push(0.0_f64);
+            for v in &ch.values {
+                acc += v.max(0.0) / total;
+                cuts.push(acc);
+            }
+            for py in 44..276 {
+                for px in 84..316 {
+                    let dx = px as f64 - cx;
+                    let dy = py as f64 - cy;
+                    if dx * dx + dy * dy <= r * r {
+                        let mut ang = dy.atan2(dx) + std::f64::consts::FRAC_PI_2;
+                        if ang < 0.0 {
+                            ang += std::f64::consts::TAU;
+                        }
+                        let frac = ang / std::f64::consts::TAU;
+                        let slice_idx = cuts
+                            .windows(2)
+                            .position(|w| frac >= w[0] && frac <= w[1])
+                            .unwrap_or(0);
+                        img.put_pixel(px, py, image::Rgb(palette[slice_idx % palette.len()]));
+                    }
+                }
+            }
+            // Sağda renk anahtarı kutuları
+            for i in 0..ch.values.len().min(8) {
+                let ly = 56 + (i as i32) * 28;
+                fill_rect(&mut img, 356, ly, 18, 18, palette[i % palette.len()]);
+                fill_rect(&mut img, 382, ly + 6, 120, 6, [203, 213, 225]);
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(8192);
+    let _ = image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png);
+    out
 }
 
 fn write_run_xml(out: &mut String, run: &TextRun, is_hyperlink: bool) {

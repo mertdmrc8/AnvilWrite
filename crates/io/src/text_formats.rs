@@ -211,6 +211,17 @@ pub fn write_markdown(doc: &Document, path: &Path) -> Result<(), IoError> {
             Block::Callout(cb) => {
                 out.push_str(&format!("> **{}**: {}\n\n", cb.title, cb.body));
             }
+            Block::Chart(ch) => {
+                out.push_str(&format!("**{}** ({})\n\n", ch.title, ch.kind.label_tr()));
+                out.push_str("| Kategori | Değer |\n| --- | --- |\n");
+                for (lbl, val) in ch.categories.iter().zip(ch.values.iter()) {
+                    out.push_str(&format!("| {} | {:.2} |\n", lbl, val));
+                }
+                out.push('\n');
+            }
+            Block::Equation(eq) => {
+                out.push_str(&format!("$$\n{}\n$$\n\n", eq.latex));
+            }
             Block::Paragraph(p) => {
                 let prefix = match p.style {
                     ParagraphStyle::Title | ParagraphStyle::Heading1 => "# ".to_string(),
@@ -272,6 +283,15 @@ pub fn write_markdown(doc: &Document, path: &Path) -> Result<(), IoError> {
 
 /// Yazdırma ve Tarayıcıdan PDF Kaydetme için tam biçimlendirilmiş A4/Letter HTML üretir.
 pub fn write_printable_html(doc: &Document, path: &Path) -> Result<(), IoError> {
+    write_printable_html_with_options(doc, path, false)
+}
+
+/// İsteğe bağlı otomatik `window.print()` tetikleyici ile yazdırmaya hazır HTML üretir.
+pub fn write_printable_html_with_options(
+    doc: &Document,
+    path: &Path,
+    auto_print: bool,
+) -> Result<(), IoError> {
     let (w_mm, h_mm) = doc.page_setup.dimensions_mm();
     let m = doc.page_setup.margins;
     let orient = if doc.page_setup.orientation == Orientation::Landscape {
@@ -362,6 +382,9 @@ pub fn write_printable_html(doc: &Document, path: &Path) -> Result<(), IoError> 
                     html.push_str("<tr>");
                     let cell_tag = if r_idx == 0 && tbl.header_row { "th" } else { "td" };
                     for cell in row {
+                        if cell.merged_hidden {
+                            continue;
+                        }
                         let bg = cell
                             .shading
                             .map(|c| format!("background-color:#{};", c.to_hex()))
@@ -373,9 +396,16 @@ pub fn write_printable_html(doc: &Document, path: &Path) -> Result<(), IoError> 
                             Alignment::Right => "right",
                             Alignment::Justify => "justify",
                         };
+                        let mut span_attrs = String::new();
+                        if cell.col_span > 1 {
+                            span_attrs.push_str(&format!(" colspan=\"{}\"", cell.col_span));
+                        }
+                        if cell.row_span > 1 {
+                            span_attrs.push_str(&format!(" rowspan=\"{}\"", cell.row_span));
+                        }
                         html.push_str(&format!(
-                            "<{} style=\"padding:6px 8px;text-align:{};{}{}{}\">",
-                            cell_tag, al, border_css, bg, fw
+                            "<{}{} style=\"padding:6px 8px;text-align:{};{}{}{}\">",
+                            cell_tag, span_attrs, al, border_css, bg, fw
                         ));
                         push_xml_escaped(&mut html, &cell.text);
                         html.push_str(&format!("</{}>", cell_tag));
@@ -417,6 +447,21 @@ pub fn write_printable_html(doc: &Document, path: &Path) -> Result<(), IoError> 
                 html.push_str("</div><div>");
                 push_xml_escaped(&mut html, &cb.body);
                 html.push_str("</div></div>");
+            }
+            Block::Chart(ch) => {
+                html.push_str(&render_chart_svg_html(ch));
+            }
+            Block::Equation(eq) => {
+                let eq_num = if eq.display_centered {
+                    format!("({})", doc.equation_number(idx))
+                } else {
+                    String::new()
+                };
+                html.push_str("<div style=\"display:flex;align-items:center;justify-content:space-between;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:10px 16px;margin:10pt 0;font-family:'Cambria Math','Times New Roman',serif;font-size:13pt;\"><span style=\"width:40px;\"></span><span style=\"text-align:center;flex:1;\">");
+                push_xml_escaped(&mut html, &eq.pretty_unicode());
+                html.push_str("</span><span style=\"width:40px;text-align:right;color:#64748b;font-size:10.5pt;\">");
+                push_xml_escaped(&mut html, &eq_num);
+                html.push_str("</span></div>");
             }
             Block::Paragraph(p) => {
                 let tag = match p.style {
@@ -535,9 +580,146 @@ pub fn write_printable_html(doc: &Document, path: &Path) -> Result<(), IoError> 
         html.push_str("</div>");
     }
 
-    html.push_str("</div></body></html>");
+    html.push_str("</div>");
+    if auto_print {
+        html.push_str("<script>window.addEventListener('load', function(){ setTimeout(function(){ window.print(); }, 180); });</script>");
+    }
+    html.push_str("</body></html>");
     fs::write(path, html)?;
     Ok(())
+}
+
+fn render_chart_svg_html(ch: &anvilwrite_core::ChartBlock) -> String {
+    let palette = ["#2563EB", "#0EA5E9", "#10B981", "#F59E0B", "#8B5CF6", "#EC4899"];
+    let mut s = String::with_capacity(2048);
+    s.push_str("<div style=\"border:1px solid #dce3ec;border-radius:8px;padding:12px;margin:12pt 0;background:#fff;text-align:center;\">");
+    s.push_str("<div style=\"font-weight:700;font-size:11pt;margin-bottom:8px;color:#1e293b;\">");
+    push_xml_escaped(&mut s, &ch.title);
+    s.push_str("</div><svg viewBox=\"0 0 520 200\" style=\"width:100%;max-width:520px;height:auto;\">");
+    let max_v = ch
+        .values
+        .iter()
+        .map(|v| v.abs())
+        .fold(1.0_f64, f64::max);
+    let n = ch.values.len().max(1);
+    match ch.kind {
+        anvilwrite_core::ChartKind::Bar => {
+            s.push_str("<line x1=\"44\" y1=\"165\" x2=\"500\" y2=\"165\" stroke=\"#94a3b8\" stroke-width=\"1\"/>");
+            let slot: f64 = 440.0 / n as f64;
+            let bar_w: f64 = (slot * 0.62).min(64.0);
+            for (i, (lbl, val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+                let h: f64 = (val.max(0.0) / max_v) * 135.0;
+                let x: f64 = 52.0 + i as f64 * slot + (slot - bar_w) * 0.5;
+                let y: f64 = 165.0 - h;
+                let col = palette[i % palette.len()];
+                s.push_str(&format!(
+                    "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"3\" fill=\"{}\"/>",
+                    x, y, bar_w, h, col
+                ));
+                s.push_str(&format!(
+                    "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"10\" fill=\"#334155\">{:.0}</text>",
+                    x + bar_w * 0.5,
+                    (y - 4.0).max(12.0),
+                    val
+                ));
+                s.push_str(&format!(
+                    "<text x=\"{:.1}\" y=\"182\" text-anchor=\"middle\" font-size=\"10\" fill=\"#475569\">",
+                    x + bar_w * 0.5
+                ));
+                push_xml_escaped(&mut s, lbl);
+                s.push_str("</text>");
+            }
+        }
+        anvilwrite_core::ChartKind::HorizontalBar => {
+            let row_h: f64 = (160.0 / n as f64).min(36.0);
+            for (i, (lbl, val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+                let y: f64 = 16.0 + i as f64 * row_h;
+                let bw: f64 = (val.max(0.0) / max_v) * 340.0;
+                let col = palette[i % palette.len()];
+                s.push_str(&format!(
+                    "<text x=\"96\" y=\"{:.1}\" text-anchor=\"end\" font-size=\"10\" fill=\"#334155\">",
+                    y + row_h * 0.55
+                ));
+                push_xml_escaped(&mut s, lbl);
+                s.push_str("</text>");
+                s.push_str(&format!(
+                    "<rect x=\"104\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"3\" fill=\"{}\"/>",
+                    y + 4.0,
+                    bw,
+                    (row_h - 10.0).max(10.0),
+                    col
+                ));
+                s.push_str(&format!(
+                    "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"10\" fill=\"#334155\">{:.0}</text>",
+                    110.0 + bw,
+                    y + row_h * 0.55,
+                    val
+                ));
+            }
+        }
+        anvilwrite_core::ChartKind::Line => {
+            s.push_str("<line x1=\"44\" y1=\"165\" x2=\"500\" y2=\"165\" stroke=\"#94a3b8\" stroke-width=\"1\"/>");
+            let step: f64 = if n > 1 { 420.0 / (n - 1) as f64 } else { 0.0 };
+            let mut pts = String::new();
+            for (i, val) in ch.values.iter().enumerate() {
+                let x = 60.0 + i as f64 * step;
+                let y = 165.0 - (val.max(0.0) / max_v) * 135.0;
+                pts.push_str(&format!("{:.1},{:.1} ", x, y));
+            }
+            s.push_str(&format!(
+                "<polyline fill=\"none\" stroke=\"#2563EB\" stroke-width=\"2.5\" points=\"{}\"/>",
+                pts.trim()
+            ));
+            for (i, (lbl, val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+                let x = 60.0 + i as f64 * step;
+                let y = 165.0 - (val.max(0.0) / max_v) * 135.0;
+                s.push_str(&format!(
+                    "<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"4\" fill=\"#2563EB\"/><text x=\"{:.1}\" y=\"182\" text-anchor=\"middle\" font-size=\"10\" fill=\"#475569\">",
+                    x, y, x
+                ));
+                push_xml_escaped(&mut s, lbl);
+                s.push_str("</text>");
+            }
+        }
+        anvilwrite_core::ChartKind::Pie => {
+            let total: f64 = ch.values.iter().map(|v| v.max(0.0)).sum::<f64>().max(1.0);
+            let cx = 145.0_f64;
+            let cy = 100.0_f64;
+            let r = 74.0_f64;
+            let mut angle = -std::f64::consts::FRAC_PI_2;
+            for (i, (lbl, val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+                let frac = val.max(0.0) / total;
+                let sweep = frac * std::f64::consts::TAU;
+                let x1 = cx + r * angle.cos();
+                let y1 = cy + r * angle.sin();
+                let end = angle + sweep;
+                let x2 = cx + r * end.cos();
+                let y2 = cy + r * end.sin();
+                let large = if sweep > std::f64::consts::PI { 1 } else { 0 };
+                let col = palette[i % palette.len()];
+                s.push_str(&format!(
+                    "<path d=\"M {:.1} {:.1} L {:.1} {:.1} A {:.1} {:.1} 0 {} 1 {:.1} {:.1} Z\" fill=\"{}\"/>",
+                    cx, cy, x1, y1, r, r, large, x2, y2, col
+                ));
+                let ly = 34.0 + i as f64 * 22.0;
+                s.push_str(&format!(
+                    "<rect x=\"260\" y=\"{:.1}\" width=\"12\" height=\"12\" rx=\"2\" fill=\"{}\"/><text x=\"278\" y=\"{:.1}\" font-size=\"11\" fill=\"#334155\">",
+                    ly, col, ly + 10.0
+                ));
+                push_xml_escaped(&mut s, &format!("{} ({:.0}%)", lbl, frac * 100.0));
+                s.push_str("</text>");
+                angle = end;
+            }
+        }
+    }
+    s.push_str("</svg>");
+    if !ch.caption.trim().is_empty() {
+        s.push_str("<div style=\"font-size:9.5pt;color:#64748b;font-style:italic;margin-top:4px;\">");
+        push_xml_escaped(&mut s, ch.caption.trim());
+        s.push_str("</div>");
+    }
+    s.push_str("</div>");
+    s
 }
 
 fn encode_base64(input: &[u8]) -> String {

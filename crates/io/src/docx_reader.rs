@@ -2,13 +2,13 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Cursor, Read, Seek};
 use std::path::Path;
 
 use anvilwrite_core::{
-    Alignment, Block, ColorRgb, Document, DocumentComment, ImageBlock, ListKind, Orientation,
-    PageBorderStyle, PageMargins, PageSetup, PageSize, Paragraph, ParagraphStyle, TableBlock,
-    TableCell, TextRun, TextStyle, PT_PER_MM, TWIPS_PER_PT,
+    Alignment, Block, ColorRgb, Document, DocumentComment, EquationBlock, ImageBlock, ListKind,
+    Orientation, PageBorderStyle, PageMargins, PageSetup, PageSize, Paragraph, ParagraphStyle,
+    TableBlock, TableCell, TextRun, TextStyle, PT_PER_MM, TWIPS_PER_PT,
 };
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -19,15 +19,25 @@ use crate::IoError;
 /// `.docx` arşivini okuyarak `anvilwrite_core::Document` yapısına dönüştürür.
 pub fn read_docx(path: &Path) -> Result<Document, IoError> {
     let file = File::open(path)?;
-    let mut archive = ZipArchive::new(file)?;
-
     let title_fallback = path
         .file_stem()
         .and_then(|s| s.to_str())
-        .unwrap_or("Belge")
-        .to_string();
+        .unwrap_or("Belge");
+    read_docx_from_reader(file, title_fallback)
+}
 
-    let mut doc = Document::new_blank(&title_fallback, "Calibri", 11.0);
+/// Bellek içi `.docx` baytlarından `Document` okur (şifreli `.awdoc` açılışı için).
+pub fn read_docx_from_bytes(bytes: &[u8], title_fallback: &str) -> Result<Document, IoError> {
+    read_docx_from_reader(Cursor::new(bytes), title_fallback)
+}
+
+fn read_docx_from_reader<R: Read + Seek>(
+    reader: R,
+    title_fallback: &str,
+) -> Result<Document, IoError> {
+    let mut archive = ZipArchive::new(reader)?;
+
+    let mut doc = Document::new_blank(title_fallback, "Calibri", 11.0);
     doc.blocks.clear();
 
     // 1. Metadata (`docProps/core.xml`)
@@ -145,7 +155,7 @@ fn parse_comments_xml(xml: &str, doc: &mut Document) {
     }
 }
 
-fn read_zip_string(archive: &mut ZipArchive<File>, name: &str) -> Option<String> {
+fn read_zip_string<R: Read + Seek>(archive: &mut ZipArchive<R>, name: &str) -> Option<String> {
     let mut entry = archive.by_name(name).ok()?;
     let mut buf = String::with_capacity(entry.size().min(4 * 1024 * 1024) as usize);
     entry.read_to_string(&mut buf).ok()?;
@@ -337,7 +347,12 @@ fn parse_document_xml(
     let mut cur_table: Option<TableBlock> = None;
     let mut cur_row: Option<Vec<TableCell>> = None;
     let mut cur_cell: Option<TableCell> = None;
+    let mut cur_cell_vmerge_cont = false;
     let mut in_tcpr = false;
+
+    // Office Math (`m:oMath` / `m:oMathPara`) durum makinesi
+    let mut in_math = false;
+    let mut cur_math_text = String::new();
 
     // Görsel durum makinesi (`w:drawing`)
     let mut cur_drawing_rid: Option<String> = None;
@@ -369,8 +384,13 @@ fn parse_document_xml(
                     }
                     "tc" if cur_row.is_some() => {
                         cur_cell = Some(TableCell::default());
+                        cur_cell_vmerge_cont = false;
                     }
                     "tcPr" if cur_cell.is_some() => in_tcpr = true,
+                    "oMath" | "oMathPara" => {
+                        in_math = true;
+                        cur_math_text.clear();
+                    }
                     "p" => {
                         in_p = true;
                         let id = doc.alloc_id();
@@ -381,6 +401,7 @@ fn parse_document_xml(
                         para_has_only_page_break = false;
                         cur_drawing_rid = None;
                         cur_drawing_ext = None;
+                        cur_math_text.clear();
                     }
                     "pPr" if in_p => in_ppr = true,
                     "r" if in_p => {
@@ -401,7 +422,7 @@ fn parse_document_xml(
                         cur_run_style.hyperlink = active_hyperlink.clone();
                     }
                     "rPr" if in_r => in_rpr = true,
-                    "t" if in_r => in_t = true,
+                    "t" if in_r || in_math => in_t = true,
                     "hyperlink" if in_p => {
                         if let Some(rid) = get_attr(&e, "id") {
                             active_hyperlink = rels.get(&rid).cloned();
@@ -434,6 +455,17 @@ fn parse_document_xml(
                                         c.shading = ColorRgb::from_hex(&fill);
                                     }
                                 }
+                            } else if tag == "gridSpan" {
+                                if let (Some(c), Some(n)) = (
+                                    cur_cell.as_mut(),
+                                    get_attr(&e, "val").and_then(|v| v.parse::<usize>().ok()),
+                                ) {
+                                    c.col_span = n.max(1);
+                                }
+                            } else if tag == "vMerge" {
+                                if get_attr(&e, "val").as_deref() != Some("restart") {
+                                    cur_cell_vmerge_cont = true;
+                                }
                             }
                         } else if in_ppr {
                             if let Some(p) = cur_para.as_mut() {
@@ -458,6 +490,17 @@ fn parse_document_xml(
                         if !fill.eq_ignore_ascii_case("auto") && !fill.eq_ignore_ascii_case("none") {
                             c.shading = ColorRgb::from_hex(&fill);
                         }
+                    }
+                } else if in_tcpr && tag == "gridSpan" {
+                    if let (Some(c), Some(n)) = (
+                        cur_cell.as_mut(),
+                        get_attr(&e, "val").and_then(|v| v.parse::<usize>().ok()),
+                    ) {
+                        c.col_span = n.max(1);
+                    }
+                } else if in_tcpr && tag == "vMerge" {
+                    if get_attr(&e, "val").as_deref() != Some("restart") {
+                        cur_cell_vmerge_cont = true;
                     }
                 } else if in_ppr {
                     if let Some(p) = cur_para.as_mut() {
@@ -496,7 +539,11 @@ fn parse_document_xml(
             }
             Ok(Event::Text(t)) if in_t => {
                 if let Ok(s) = t.unescape() {
-                    cur_run_text.push_str(&s);
+                    if in_math {
+                        cur_math_text.push_str(&s);
+                    } else {
+                        cur_run_text.push_str(&s);
+                    }
                 }
             }
             Ok(Event::End(e)) => {
@@ -517,12 +564,36 @@ fn parse_document_xml(
                     }
                     "pPr" => in_ppr = false,
                     "tcPr" => in_tcpr = false,
+                    "oMath" | "oMathPara" => in_math = false,
                     "hyperlink" => active_hyperlink = None,
                     "sectPr" => in_sectpr = false,
                     "tc" => {
-                        if let (Some(row), Some(cell)) = (cur_row.as_mut(), cur_cell.take()) {
+                        if let (Some(row), Some(mut cell)) = (cur_row.as_mut(), cur_cell.take()) {
+                            let c_span = cell.col_span.max(1);
+                            let col_idx = row.len();
+                            if cur_cell_vmerge_cont {
+                                cell.merged_hidden = true;
+                                cell.col_span = 1;
+                                if let Some(tbl) = cur_table.as_mut() {
+                                    for pr in (0..tbl.rows.len()).rev() {
+                                        if let Some(above) = tbl.rows[pr].get_mut(col_idx) {
+                                            if !above.merged_hidden {
+                                                above.row_span = above.row_span.max(1) + 1;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             row.push(cell);
+                            for _ in 1..c_span {
+                                row.push(TableCell {
+                                    merged_hidden: true,
+                                    ..Default::default()
+                                });
+                            }
                         }
+                        cur_cell_vmerge_cont = false;
                     }
                     "tr" => {
                         if let (Some(tbl), Some(row)) = (cur_table.as_mut(), cur_row.take()) {
@@ -580,6 +651,26 @@ fn parse_document_xml(
                                         }));
                                     }
                                 }
+                            } else if !cur_math_text.trim().is_empty() && p.runs.is_empty() {
+                                let raw_math = std::mem::take(&mut cur_math_text);
+                                let cleaned = raw_math.trim();
+                                // Sondaki otomatik denklem numarası `(1)` varsa ayıkla
+                                let (expr, numbered) = if let Some(idx) = cleaned.rfind("   (") {
+                                    if cleaned.ends_with(')') {
+                                        (cleaned[..idx].trim().to_string(), true)
+                                    } else {
+                                        (cleaned.to_string(), false)
+                                    }
+                                } else {
+                                    (cleaned.to_string(), true)
+                                };
+                                let id = doc.alloc_id();
+                                doc.blocks.push(Block::Equation(EquationBlock {
+                                    id,
+                                    latex: expr,
+                                    label: "Denklem".to_string(),
+                                    display_centered: numbered,
+                                }));
                             } else {
                                 if para_saw_page_break && p.runs.is_empty() {
                                     para_has_only_page_break = true;

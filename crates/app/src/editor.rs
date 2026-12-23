@@ -399,6 +399,20 @@ pub fn draw_split_preview_pane(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                         .color(pal.word_blue_bright),
                                 );
                             }
+                            Block::Chart(ch) => {
+                                ui.label(
+                                    egui::RichText::new(format!("[Grafik: {}]", ch.title))
+                                        .font(bold_font(11.0))
+                                        .color(pal.word_blue_bright),
+                                );
+                            }
+                            Block::Equation(eq) => {
+                                ui.label(
+                                    egui::RichText::new(format!("[Denklem: {}]", eq.pretty_unicode()))
+                                        .font(regular_font(11.0))
+                                        .color(pal.text_muted),
+                                );
+                            }
                         }
                     }
                 });
@@ -1237,6 +1251,18 @@ fn draw_document_blocks(
                 }
                 continue;
             }
+            Block::Chart(_) => {
+                if let Some(rm) = draw_chart_block(app, ui, pal, idx, content_w, paper_text, is_active) {
+                    action = rm;
+                }
+                continue;
+            }
+            Block::Equation(_) => {
+                if let Some(rm) = draw_equation_block(app, ui, pal, idx, content_w, paper_text, is_active) {
+                    action = rm;
+                }
+                continue;
+            }
             Block::Paragraph(_) => {}
         }
 
@@ -1763,6 +1789,21 @@ fn draw_table_block(
                     }
                 }
             }
+            if ui.small_button("Birleştir →").on_hover_text("Aktif hücreyi sağdaki hücreyle birleştir (w:gridSpan)").clicked() {
+                if tbl.merge_right(cur_rc.0, cur_rc.1) {
+                    dirty = true;
+                }
+            }
+            if ui.small_button("Birleştir ↓").on_hover_text("Aktif hücreyi alttaki hücreyle birleştir (w:vMerge)").clicked() {
+                if tbl.merge_down(cur_rc.0, cur_rc.1) {
+                    dirty = true;
+                }
+            }
+            if ui.small_button("Hücreyi Böl").on_hover_text("Birleştirilmiş hücreyi tekrar ayır").clicked() {
+                if tbl.split_cell(cur_rc.0, cur_rc.1) {
+                    dirty = true;
+                }
+            }
             if ui.small_button(if tbl.show_borders { "Kenarlık: Açık" } else { "Kenarlık: Gizli" }).clicked() {
                 tbl.show_borders = !tbl.show_borders;
                 dirty = true;
@@ -1794,7 +1835,12 @@ fn draw_table_block(
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
                     for c in 0..tbl.rows[r].len() {
+                        if tbl.rows[r][c].merged_hidden {
+                            continue;
+                        }
                         let cell = &mut tbl.rows[r][c];
+                        let span_c = cell.col_span.max(1) as f32;
+                        let eff_w = cell_w * span_c + (span_c - 1.0) * 12.0;
                         let fill = cell
                             .shading
                             .map(rgb_to_c32)
@@ -1804,7 +1850,7 @@ fn draw_table_block(
                             .stroke(Stroke::new(0.6_f32, border_col))
                             .inner_margin(egui::Margin::symmetric(6, 4))
                             .show(ui, |ui| {
-                                ui.set_width(cell_w);
+                                ui.set_width(eff_w);
                                 let font = if cell.bold || (r == 0 && tbl.header_row) {
                                     bold_font(11.0 * app.zoom)
                                 } else {
@@ -1814,8 +1860,8 @@ fn draw_table_block(
                                     egui::TextEdit::multiline(&mut cell.text)
                                         .id(egui::Id::new(("anvilwrite_tbl", tbl.id, r, c)))
                                         .frame(false)
-                                        .desired_width(cell_w - 8.0)
-                                        .desired_rows(1)
+                                        .desired_width((eff_w - 8.0).max(40.0))
+                                        .desired_rows(cell.row_span.max(1))
                                         .font(font)
                                         .text_color(paper_text),
                                 );
@@ -2067,6 +2113,434 @@ fn draw_callout_block(
     if dirty {
         app.snapshot_before_edit();
         app.doc.blocks[idx] = Block::Callout(cb);
+    }
+    act
+}
+
+/// Etkileşimli Vektör Grafik (Bar / Yatay Çubuk / Çizgi / Pasta) bloğu + canlı veri tablosu.
+fn draw_chart_block(
+    app: &mut AnvilWriteApp,
+    ui: &mut Ui,
+    pal: &WordPalette,
+    idx: usize,
+    content_w: f32,
+    paper_text: Color32,
+    is_active: bool,
+) -> Option<BlockAction> {
+    let mut act = None;
+    let Some(mut ch) = app.doc.blocks[idx].as_chart().cloned() else {
+        return None;
+    };
+    let mut dirty = false;
+
+    ui.add_space(6.0);
+    if is_active {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+            ui.label(
+                egui::RichText::new("Grafik:")
+                    .font(bold_font(10.5))
+                    .color(pal.word_blue_bright),
+            );
+            for &k in anvilwrite_core::ChartKind::ALL {
+                if ui.selectable_label(ch.kind == k, k.label_tr()).clicked() {
+                    ch.kind = k;
+                    dirty = true;
+                }
+            }
+            if ui.small_button("+ Veri Ekle").clicked() {
+                let n = ch.values.len() + 1;
+                ch.categories.push(format!("Seri {}", n));
+                ch.values.push(50.0);
+                dirty = true;
+            }
+            if ui.small_button("Sil").clicked() {
+                act = Some(BlockAction::RemoveBlock(idx));
+            }
+        });
+        ui.add_space(3.0);
+    }
+
+    let palette: [Color32; 6] = [
+        Color32::from_rgb(37, 99, 235),
+        Color32::from_rgb(14, 165, 233),
+        Color32::from_rgb(16, 185, 129),
+        Color32::from_rgb(245, 158, 11),
+        Color32::from_rgb(139, 92, 246),
+        Color32::from_rgb(236, 72, 153),
+    ];
+
+    let card_w = content_w.max(220.0);
+    let frame_resp = egui::Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(248, 250, 252, 240))
+        .stroke(Stroke::new(
+            if is_active { 1.6_f32 } else { 1.0_f32 },
+            if is_active {
+                pal.word_blue_bright
+            } else {
+                Color32::from_rgb(210, 218, 228)
+            },
+        ))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width((card_w - 22.0).max(200.0));
+            let title_resp = ui.add(
+                egui::TextEdit::singleline(&mut ch.title)
+                    .id(egui::Id::new(("anvilwrite_chart_title", ch.id)))
+                    .frame(false)
+                    .desired_width((card_w - 28.0).max(180.0))
+                    .horizontal_align(egui::Align::Center)
+                    .font(bold_font(12.0 * app.zoom))
+                    .text_color(paper_text)
+                    .hint_text("Grafik başlığı..."),
+            );
+            if title_resp.clicked() || title_resp.gained_focus() {
+                app.active_block = idx;
+            }
+            if title_resp.changed() {
+                dirty = true;
+            }
+
+            let plot_h = (170.0 * app.zoom).clamp(130.0, 240.0);
+            let (rect, resp) = ui.allocate_exact_size(
+                Vec2::new((card_w - 28.0).max(180.0), plot_h),
+                Sense::click(),
+            );
+            if resp.clicked() {
+                app.active_block = idx;
+                app.editing_header = false;
+                app.editing_footer = false;
+            }
+            let p = ui.painter();
+            let max_v = ch
+                .values
+                .iter()
+                .map(|v| v.abs())
+                .fold(1.0_f64, f64::max) as f32;
+            let n = ch.values.len().max(1);
+
+            match ch.kind {
+                anvilwrite_core::ChartKind::Bar => {
+                    let base_y = rect.max.y - 24.0;
+                    let top_y = rect.min.y + 16.0;
+                    let usable_h = (base_y - top_y).max(40.0);
+                    p.line_segment(
+                        [Pos2::new(rect.min.x + 12.0, base_y), Pos2::new(rect.max.x - 12.0, base_y)],
+                        Stroke::new(1.0_f32, Color32::from_rgb(148, 163, 184)),
+                    );
+                    let slot = (rect.width() - 32.0).max(40.0) / n as f32;
+                    let bw = (slot * 0.56).clamp(16.0, 56.0);
+                    for (i, (lbl, val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+                        let bh = ((val.max(0.0) as f32 / max_v) * usable_h).max(3.0);
+                        let x0 = rect.min.x + 16.0 + i as f32 * slot + (slot - bw) * 0.5;
+                        let r = Rect::from_min_max(
+                            Pos2::new(x0, base_y - bh),
+                            Pos2::new(x0 + bw, base_y),
+                        );
+                        p.rect_filled(r, CornerRadius::same(3), palette[i % palette.len()]);
+                        p.text(
+                            Pos2::new(r.center().x, r.min.y - 8.0),
+                            egui::Align2::CENTER_CENTER,
+                            format!("{:.0}", val),
+                            regular_font(9.5),
+                            paper_text,
+                        );
+                        p.text(
+                            Pos2::new(r.center().x, base_y + 11.0),
+                            egui::Align2::CENTER_CENTER,
+                            lbl,
+                            regular_font(9.5),
+                            Color32::from_rgb(71, 85, 105),
+                        );
+                    }
+                }
+                anvilwrite_core::ChartKind::HorizontalBar => {
+                    let row_h = ((rect.height() - 12.0) / n as f32).clamp(18.0, 34.0);
+                    let bar_start = rect.min.x + 86.0;
+                    let max_bw = (rect.max.x - bar_start - 42.0).max(40.0);
+                    for (i, (lbl, val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+                        let y0 = rect.min.y + 6.0 + i as f32 * row_h;
+                        let bw = ((val.max(0.0) as f32 / max_v) * max_bw).max(4.0);
+                        let bh = (row_h * 0.62).max(10.0);
+                        p.text(
+                            Pos2::new(bar_start - 6.0, y0 + bh * 0.5),
+                            egui::Align2::RIGHT_CENTER,
+                            lbl,
+                            regular_font(9.5),
+                            Color32::from_rgb(71, 85, 105),
+                        );
+                        let r = Rect::from_min_size(Pos2::new(bar_start, y0), Vec2::new(bw, bh));
+                        p.rect_filled(r, CornerRadius::same(3), palette[i % palette.len()]);
+                        p.text(
+                            Pos2::new(r.max.x + 6.0, r.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            format!("{:.0}", val),
+                            regular_font(9.5),
+                            paper_text,
+                        );
+                    }
+                }
+                anvilwrite_core::ChartKind::Line => {
+                    let base_y = rect.max.y - 24.0;
+                    let top_y = rect.min.y + 18.0;
+                    let usable_h = (base_y - top_y).max(40.0);
+                    p.line_segment(
+                        [Pos2::new(rect.min.x + 12.0, base_y), Pos2::new(rect.max.x - 12.0, base_y)],
+                        Stroke::new(1.0_f32, Color32::from_rgb(148, 163, 184)),
+                    );
+                    let step = if n > 1 {
+                        (rect.width() - 56.0).max(20.0) / (n - 1) as f32
+                    } else {
+                        0.0
+                    };
+                    let pts: Vec<Pos2> = ch
+                        .values
+                        .iter()
+                        .enumerate()
+                        .map(|(i, val)| {
+                            let x = rect.min.x + 28.0 + i as f32 * step;
+                            let y = base_y - (val.max(0.0) as f32 / max_v) * usable_h;
+                            Pos2::new(x, y)
+                        })
+                        .collect();
+                    for win in pts.windows(2) {
+                        p.line_segment([win[0], win[1]], Stroke::new(2.2_f32, palette[0]));
+                    }
+                    for (i, (pt, (lbl, val))) in pts
+                        .iter()
+                        .zip(ch.categories.iter().zip(ch.values.iter()))
+                        .enumerate()
+                    {
+                        p.circle_filled(*pt, 4.2, palette[i % palette.len()]);
+                        p.text(
+                            Pos2::new(pt.x, pt.y - 10.0),
+                            egui::Align2::CENTER_CENTER,
+                            format!("{:.0}", val),
+                            regular_font(9.2),
+                            paper_text,
+                        );
+                        p.text(
+                            Pos2::new(pt.x, base_y + 11.0),
+                            egui::Align2::CENTER_CENTER,
+                            lbl,
+                            regular_font(9.2),
+                            Color32::from_rgb(71, 85, 105),
+                        );
+                    }
+                }
+                anvilwrite_core::ChartKind::Pie => {
+                    let total: f64 = ch.values.iter().map(|v| v.max(0.0)).sum::<f64>().max(1.0);
+                    let center = Pos2::new(rect.min.x + rect.width() * 0.32, rect.center().y);
+                    let radius = (rect.height() * 0.40).min(rect.width() * 0.22).max(28.0);
+                    let mut start_ang = -std::f32::consts::FRAC_PI_2;
+                    for (i, (lbl, val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+                        let frac = (val.max(0.0) / total) as f32;
+                        let sweep = frac * std::f32::consts::TAU;
+                        let segs = ((sweep / 0.14).ceil() as usize).max(3);
+                        let mut poly = Vec::with_capacity(segs + 2);
+                        poly.push(center);
+                        for s in 0..=segs {
+                            let a = start_ang + sweep * (s as f32 / segs as f32);
+                            poly.push(Pos2::new(center.x + radius * a.cos(), center.y + radius * a.sin()));
+                        }
+                        p.add(egui::Shape::convex_polygon(
+                            poly,
+                            palette[i % palette.len()],
+                            Stroke::new(0.8_f32, Color32::WHITE),
+                        ));
+                        let lx = rect.min.x + rect.width() * 0.58;
+                        let ly = rect.min.y + 18.0 + i as f32 * 20.0;
+                        p.rect_filled(
+                            Rect::from_min_size(Pos2::new(lx, ly), Vec2::splat(11.0)),
+                            CornerRadius::same(2),
+                            palette[i % palette.len()],
+                        );
+                        p.text(
+                            Pos2::new(lx + 16.0, ly + 5.5),
+                            egui::Align2::LEFT_CENTER,
+                            format!("{} ({:.0}%)", lbl, frac * 100.0),
+                            regular_font(9.8),
+                            paper_text,
+                        );
+                        start_ang += sweep;
+                    }
+                }
+            }
+
+            if is_active {
+                ui.add_space(4.0);
+                ui.separator();
+                let mut remove_idx: Option<usize> = None;
+                let pair_len = ch.categories.len().min(ch.values.len());
+                for di in 0..pair_len {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(format!("#{}", di + 1)).font(regular_font(10.0)));
+                        if ui
+                            .add(egui::TextEdit::singleline(&mut ch.categories[di]).desired_width(130.0))
+                            .changed()
+                        {
+                            dirty = true;
+                        }
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut ch.values[di])
+                                    .speed(1.0)
+                                    .range(0.0..=1_000_000.0),
+                            )
+                            .changed()
+                        {
+                            dirty = true;
+                        }
+                        if pair_len > 2 && ui.small_button("×").clicked() {
+                            remove_idx = Some(di);
+                        }
+                    });
+                }
+                if let Some(ri) = remove_idx {
+                    ch.categories.remove(ri);
+                    ch.values.remove(ri);
+                    dirty = true;
+                }
+            }
+
+            if is_active || !ch.caption.trim().is_empty() {
+                let cap_resp = ui.add(
+                    egui::TextEdit::singleline(&mut ch.caption)
+                        .id(egui::Id::new(("anvilwrite_chart_cap", ch.id)))
+                        .frame(false)
+                        .desired_width((card_w - 28.0).max(180.0))
+                        .horizontal_align(egui::Align::Center)
+                        .font(regular_font(9.8 * app.zoom))
+                        .text_color(Color32::from_rgb(100, 116, 139))
+                        .hint_text("Grafik altyazısı (Ör: Şekil 1: Çeyreklik Satışlar)..."),
+                );
+                if cap_resp.changed() {
+                    dirty = true;
+                }
+            }
+        });
+    let _ = frame_resp;
+    ui.add_space(6.0);
+
+    if dirty {
+        app.snapshot_before_edit();
+        app.doc.blocks[idx] = Block::Chart(ch);
+    }
+    act
+}
+
+/// Akademik Denklem Düzenleyici (`Block::Equation` — LaTeX -> Canlı Unicode + OOXML Office Math).
+fn draw_equation_block(
+    app: &mut AnvilWriteApp,
+    ui: &mut Ui,
+    pal: &WordPalette,
+    idx: usize,
+    content_w: f32,
+    paper_text: Color32,
+    is_active: bool,
+) -> Option<BlockAction> {
+    let mut act = None;
+    let Some(mut eq) = app.doc.blocks[idx].as_equation().cloned() else {
+        return None;
+    };
+    let eq_num = app.doc.equation_number(idx);
+    let mut dirty = false;
+
+    ui.add_space(6.0);
+    if is_active {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+            ui.label(
+                egui::RichText::new("Denklem (LaTeX):")
+                    .font(bold_font(10.5))
+                    .color(pal.word_blue_bright),
+            );
+            for (lbl, tok) in [
+                ("a/b", "\\frac{a}{b}"),
+                ("√x", "\\sqrt{x}"),
+                ("∑", "\\sum_{i=1}^{n}"),
+                ("∫", "\\int_{a}^{b}"),
+                ("±", "\\pm "),
+                ("α", "\\alpha"),
+                ("π", "\\pi"),
+                ("x²", "^2"),
+                ("xᵢ", "_i"),
+            ] {
+                if ui.small_button(lbl).clicked() {
+                    eq.latex.push_str(tok);
+                    dirty = true;
+                }
+            }
+            if ui.checkbox(&mut eq.display_centered, "No").changed() {
+                dirty = true;
+            }
+            if ui.small_button("Sil").clicked() {
+                act = Some(BlockAction::RemoveBlock(idx));
+            }
+        });
+        ui.add_space(3.0);
+    }
+
+    let box_resp = egui::Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(244, 247, 252, 235))
+        .stroke(Stroke::new(
+            if is_active { 1.6_f32 } else { 1.0_f32 },
+            if is_active {
+                pal.word_blue_bright
+            } else {
+                Color32::from_rgb(212, 220, 232)
+            },
+        ))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.set_width((content_w - 30.0).max(180.0));
+            ui.horizontal(|ui| {
+                let pretty = eq.pretty_unicode();
+                let (math_r, math_resp) = ui.allocate_exact_size(
+                    Vec2::new((content_w - 86.0).max(140.0), 26.0 * app.zoom),
+                    Sense::click(),
+                );
+                ui.painter().text(
+                    math_r.center(),
+                    egui::Align2::CENTER_CENTER,
+                    pretty,
+                    bold_font((14.5 * app.zoom).clamp(12.0, 26.0)),
+                    paper_text,
+                );
+                if math_resp.clicked() {
+                    app.active_block = idx;
+                    app.editing_header = false;
+                    app.editing_footer = false;
+                }
+                if eq.display_centered {
+                    ui.label(
+                        egui::RichText::new(format!("({})", eq_num))
+                            .font(regular_font(11.0 * app.zoom))
+                            .color(Color32::from_rgb(100, 116, 139)),
+                    );
+                }
+            });
+            if is_active {
+                ui.add_space(6.0);
+                let te = ui.add(
+                    egui::TextEdit::singleline(&mut eq.latex)
+                        .id(egui::Id::new(("anvilwrite_eq_latex", eq.id)))
+                        .desired_width((content_w - 36.0).max(160.0))
+                        .hint_text("LaTeX yazın: ör. x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}"),
+                );
+                if te.changed() {
+                    dirty = true;
+                }
+            }
+        });
+    let _ = box_resp;
+    ui.add_space(6.0);
+
+    if dirty {
+        app.snapshot_before_edit();
+        app.doc.blocks[idx] = Block::Equation(eq);
     }
     act
 }

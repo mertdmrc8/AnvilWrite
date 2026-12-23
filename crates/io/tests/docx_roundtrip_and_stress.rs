@@ -578,3 +578,131 @@ fn test_v3_callout_metadata_mail_merge_and_heavy_load_vs_ms_word_benchmark() {
     assert!(anvil_open_ms < 2_500, "AnvilWrite açılış yavaş: {}ms", anvil_open_ms);
     assert!(anvil_ram_mb < 160.0, "AnvilWrite RAM beklenenden yüksek: {:.1} MB", anvil_ram_mb);
 }
+
+#[test]
+fn test_v31_pdf_real_xobject_image_merged_cells_chart_equation_aes256_and_ms_word_com() {
+    let dir = tempfile::tempdir().unwrap();
+    let docx_path = dir.path().join("anvilwrite_v31_pro.docx");
+    let pdf_path = dir.path().join("anvilwrite_v31_pro.pdf");
+    let html_path = dir.path().join("anvilwrite_v31_pro.html");
+    let awdoc_path = dir.path().join("anvilwrite_v31_gizli.awdoc");
+
+    let mut doc = Document::new_blank("AnvilWrite v3.1 Pro Doğrulama", "Times New Roman", 12.0);
+    doc.blocks.clear();
+    doc.push_paragraph("1. Giriş ve Gömülü Görseller", ParagraphStyle::Heading1);
+
+    // 1. Gerçek 8x8 RGB PNG oluştur ve belgeye göm (PDF Image XObject testi için!)
+    let mut png_bytes = Vec::new();
+    let img = image::RgbImage::from_fn(8, 8, |x, y| {
+        image::Rgb([(x * 30) as u8, (y * 30) as u8, 200])
+    });
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+        .unwrap();
+    doc.insert_image_after(0, "test_rgb.png".to_string(), "image/png".to_string(), png_bytes, 160.0, 160.0);
+    if let Some(im) = doc.blocks[1].as_image_mut() {
+        im.caption = "Şekil 1: Gerçek PDF XObject Test Görseli".to_string();
+    }
+
+    // 2. Hücre Birleştirmeli Tablo (`w:gridSpan` + `w:vMerge`)
+    let t_idx = doc.insert_table_after(1, 3, 3);
+    if let Some(tbl) = doc.blocks[t_idx].as_table_mut() {
+        tbl.caption = "Tablo 1: Birleştirilmiş Hücreli Tablo".to_string();
+        tbl.rows[0][0].text = "Birleşik Üst Başlık".into();
+        tbl.rows[0][1].text = "".into();
+        tbl.rows[0][2].text = "Sonuç".into();
+        tbl.merge_right(0, 0);
+        tbl.rows[1][0].text = "Dikey Grup".into();
+        tbl.rows[2][0].text = "".into();
+        tbl.merge_down(1, 0);
+        tbl.rows[1][1].text = "A".into();
+        tbl.rows[1][2].text = "100".into();
+        tbl.rows[2][1].text = "B".into();
+        tbl.rows[2][2].text = "200".into();
+    }
+
+    // 3. Etkileşimli Grafik (`Block::Chart`) + Akademik Denklem (`Block::Equation`)
+    let c_idx = doc.insert_chart_after(t_idx, anvilwrite_core::ChartKind::Bar);
+    let e_idx = doc.insert_equation_after(
+        c_idx,
+        anvilwrite_core::EQUATION_PRESETS[0].1,
+        "Kuadratik Formül",
+    );
+    assert_eq!(doc.equation_number(e_idx), 1);
+
+    // 4. PDF + HTML + DOCX + AES-256 Şifreli `.awdoc` çıktıları
+    save_document(&doc, &docx_path).unwrap();
+    save_document(&doc, &pdf_path).unwrap();
+    anvilwrite_io::text_formats::write_printable_html_with_options(&doc, &html_path, true).unwrap();
+    anvilwrite_io::save_encrypted_docx(&doc, &awdoc_path, "AnvilGizli2026!").unwrap();
+
+    // PDF gerçekten ISO-32000-1 `/Subtype /Image /ColorSpace /DeviceRGB` ve `/Im1 Do` içermeli!
+    let pdf_raw = std::fs::read(&pdf_path).unwrap();
+    let pdf_lossy = String::from_utf8_lossy(&pdf_raw);
+    assert!(pdf_lossy.starts_with("%PDF-1.4"));
+    assert!(pdf_lossy.contains("/Subtype /Image"), "PDF gerçek Image XObject içermiyor!");
+    assert!(pdf_lossy.contains("/ColorSpace /DeviceRGB"));
+    assert!(pdf_lossy.contains("/Im1 Do"), "PDF görsel çizim operatörü (/Im1 Do) eksik!");
+
+    // HTML inline `<svg>`, `colspan="2"`, `rowspan="2"` ve `window.print()` içermeli!
+    let html_str = std::fs::read_to_string(&html_path).unwrap();
+    assert!(html_str.contains("<svg viewBox="), "HTML inline SVG grafik eksik!");
+    assert!(html_str.contains("colspan=\"2\"") && html_str.contains("rowspan=\"2\""));
+    assert!(html_str.contains("window.print()"));
+
+    // AES-256-CTR + HMAC-SHA256 doğrulaması: yanlış parola RED, doğru parola TAM GERİ DÖNÜŞ!
+    assert!(
+        anvilwrite_io::open_encrypted_docx(&awdoc_path, "YanlisParola").is_err(),
+        "Yanlış parola şifreli .awdoc dosyasını açmamalı!"
+    );
+    let decrypted = anvilwrite_io::open_encrypted_docx(&awdoc_path, "AnvilGizli2026!")
+        .expect("Doğru parola şifreli .awdoc dosyasını çözmeli!");
+    let dec_txt = decrypted.to_plain_text();
+    assert!(dec_txt.contains("Birleşik Üst Başlık"));
+    assert!(decrypted.blocks.iter().any(|b| matches!(b, anvilwrite_core::Block::Equation(_))));
+    let reloaded_tbl = decrypted
+        .blocks
+        .iter()
+        .find_map(|b| b.as_table())
+        .expect("Birleştirilmiş tablo geri okunmalı");
+    assert_eq!(reloaded_tbl.rows[0][0].col_span, 2, "w:gridSpan geri okunamadı!");
+    assert_eq!(reloaded_tbl.rows[1][0].row_span, 2, "w:vMerge geri okunamadı!");
+
+    // 5. Gerçek Microsoft Word 365 COM Doğrulaması (birleştirilmiş tablo + rasterize grafik + Office Math!)
+    if cfg!(not(windows)) {
+        return;
+    }
+    let escaped = docx_path.display().to_string().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference='Stop'; \
+         if (-not [Type]::GetTypeFromProgID('Word.Application')) {{ Write-Output 'SKIP_NO_WORD'; exit 0 }}; \
+         $w = New-Object -ComObject Word.Application; \
+         $w.Visible = $false; \
+         $w.DisplayAlerts = 0; \
+         try {{ \
+             $d = $w.Documents.Open('{p}', $false, $true); \
+             $tbls = $d.Tables.Count; \
+             $imgs = $d.InlineShapes.Count; \
+             $omaths = $d.OMaths.Count; \
+             $noSave = 0; $d.Close([ref]$noSave); \
+             Write-Output \"V31_WORD_OK|TABLES=$tbls|IMAGES=$imgs|OMATHS=$omaths\"; \
+         }} finally {{ $noSave = 0; $w.Quit([ref]$noSave); [System.Runtime.Interopservices.Marshal]::ReleaseComObject($w) | Out-Null }}",
+        p = escaped
+    );
+    let out = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+        .output()
+        .expect("PowerShell çalıştırılamadı");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    println!("MS WORD v3.1 PRO VERIFY: stdout={} stderr={}", stdout.trim(), stderr.trim());
+    if stdout.contains("SKIP_NO_WORD") {
+        return;
+    }
+    assert!(out.status.success(), "MS Word v3.1 COM hatası: {}", stderr);
+    assert!(
+        stdout.contains("V31_WORD_OK|TABLES=1|IMAGES=2|OMATHS=1"),
+        "MS Word v3.1 doğrulaması beklenen değerleri vermedi: {}",
+        stdout
+    );
+}

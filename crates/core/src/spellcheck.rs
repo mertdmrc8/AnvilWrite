@@ -206,6 +206,29 @@ impl SpellChecker {
     }
 
     fn matches_turkish_stem(&self, low: &str) -> bool {
+        // İki kademeli Türkçe sondan eklemeli gövde soyma (ör. "değerlendirmelerimizden" -> "değerlendirme" -> "değer")
+        if self.strip_one_suffix_match(low) {
+            return true;
+        }
+        const OUTER: &[&str] = &[
+            "larımızdan", "lerimizden", "larımızda", "lerimizde", "larımızı", "lerimizi",
+            "larımız", "lerimiz", "larınız", "leriniz", "larından", "lerinden", "larında",
+            "lerinde", "larını", "lerini", "ların", "lerin", "lardan", "lerden", "larda",
+            "lerde", "ları", "leri", "lar", "ler", "mızdan", "mizden", "muzdan", "müzden",
+            "mızda", "mizde", "muzda", "müzde", "mız", "miz", "muz", "müz", "ndan", "nden",
+            "nda", "nde", "nın", "nin", "nun", "nün", "dan", "den", "tan", "ten", "yla", "yle",
+        ];
+        for suf in OUTER {
+            if let Some(mid) = low.strip_suffix(suf) {
+                if mid.chars().count() >= 3 && (self.known_roots.contains(mid) || self.strip_one_suffix_match(mid)) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn strip_one_suffix_match(&self, low: &str) -> bool {
         const SUFFIXES: &[&str] = &[
             "lerinin", "larının", "lerden", "lardan", "lerde", "larda", "leri", "ları", "ler", "lar",
             "inden", "ından", "undan", "ünden", "inde", "ında", "unde", "ünde", "inin", "ının",
@@ -222,7 +245,6 @@ impl SpellChecker {
                 if stem.chars().count() >= 3 && self.known_roots.contains(stem) {
                     return true;
                 }
-                // Ünsüz yumuşaması geri dönüşü (ör. "kitabı" -> "kitap", "sonucu" -> "sonuç")
                 if stem.chars().count() >= 3 {
                     if let Some(rest) = stem.strip_suffix('b') {
                         if self.known_roots.contains(&format!("{}p", rest)) {
@@ -373,6 +395,44 @@ const COMMON_TYPOS_TR_EN: &[(&str, &str)] = &[
     ("docuemnt", "document"),
     ("documnet", "document"),
     ("performace", "performance"),
+    ("mühendsilik", "mühendislik"),
+    ("üni", "üniversite"),
+    ("üniverste", "üniversite"),
+    ("kütüpane", "kütüphane"),
+    ("makina", "makine"),
+    ("şöför", "şoför"),
+    ("süpriz", "sürpriz"),
+    ("kiprik", "kirpik"),
+    ("kirbit", "kibrit"),
+    ("eşortman", "eşofman"),
+    ("traş", "tıraş"),
+    ("klavuz", "kılavuz"),
+    ("entellektüel", "entelektüel"),
+    ("stajer", "stajyer"),
+    ("insiyatif", "inisiyatif"),
+    ("komidin", "komodin"),
+    ("labaratuvar", "laboratuvar"),
+    ("laboratuar", "laboratuvar"),
+    ("mütahhit", "müteahhit"),
+    ("piskoloji", "psikoloji"),
+    ("psikolog", "psikolog"),
+    ("şefkat", "şefkat"),
+    ("şevkat", "şefkat"),
+    ("tespit", "tespit"),
+    ("tesbit", "tespit"),
+    ("taahüt", "taahhüt"),
+    ("mahçup", "mahcup"),
+    ("mevzuat", "mevzuat"),
+    ("mevzuaat", "mevzuat"),
+    ("kordinatör", "koordinatör"),
+    ("matamatik", "matematik"),
+    ("istatislik", "istatistik"),
+    ("algortima", "algoritma"),
+    ("degerlendirme", "değerlendirme"),
+    ("yönetmelik", "yönetmelik"),
+    ("yonetmelik", "yönetmelik"),
+    ("sözlesme", "sözleşme"),
+    ("sozlesme", "sözleşme"),
 ];
 
 /// Yerleşik temel Türkçe ofis, akademik ve günlük sözcük kökleri + temel İngilizce kökler.
@@ -407,4 +467,76 @@ const BASE_WORDS_TR_EN: &[&str] = &[
     "the", "and", "for", "with", "that", "this", "from", "document", "page", "table", "heading",
     "style", "font", "paragraph", "text", "word", "excel", "office", "rust", "performance",
     "memory", "system", "software", "design", "layout", "review", "references", "insert", "file",
+    // Genişletilmiş TDK Türkçe Akademik, Hukuk, Ekonomi, Mühendislik, Tıp ve Günlük Kökler
+    "adalet", "akademi", "akım", "akış", "aktarım", "alan", "algoritma", "alışveriş", "amaç", "anayasa",
+    "anlam", "anlaşma", "araç", "araştırma", "arşiv", "aşama", "atama", "avantaj", "ayrıntı", "bağlam",
+    "bağlantı", "bakanlık", "bakım", "banka", "barış", "basınç", "basit", "başarı", "başkan", "başvuru",
+    "belirti", "benzer", "beyan", "biçim", "bildiri", "bildirim", "bilim", "bina", "birim", "birikim",
+    "birleşim", "borç", "boşluk", "bölge", "bulgu", "bütçe", "büyüme", "cevap", "ceza", "cihaz",
+    "çaba", "çağ", "çalışma", "çap", "çerçeve", "çeşit", "çevre", "çizelge", "çizgi", "çözüm",
+    "dağılım", "daire", "dalga", "danışma", "dava", "davranış", "değer", "değerlendirme", "değişken", "değişim",
+    "deklarasyon", "delil", "denge", "denklem", "depo", "derece", "dergi", "ders", "destek", "detay",
+    "devlet", "devre", "dış", "diğer", "dikkat", "dil", "dinamik", "dizin", "doğa", "doğru",
+    "doğrulama", "doktor", "doktora", "dolgu", "donanım", "dönem", "dönüşüm", "durum", "duyuru", "düzey",
+    "ebat", "edebiyat", "eğilim", "eğitim", "ekonomi", "ekran", "eksik", "elektrik", "eleman", "emek",
+    "emniyet", "enerji", "enflasyon", "engel", "enstitü", "entegrasyon", "envanter", "erişim", "eser", "esnek",
+    "eşit", "etki", "etkinlik", "evrak", "evrensel", "eylem", "faaliyet", "faiz", "faktör", "fark",
+    "fatura", "fayda", "felsefe", "fen", "firma", "fiyat", "fizik", "fonksiyon", "form", "format",
+    "formül", "fırsat", "garanti", "gaye", "gazete", "geçerlilik", "gelir", "gelişim", "genel", "gerekçe",
+    "gerçeklik", "gider", "girdi", "girişim", "görev", "gösterge", "gözlem", "grup", "güç", "gündem",
+    "günlük", "güven", "haber", "hacim", "hak", "hakem", "hal", "halk", "hareket", "harf",
+    "harita", "hasta", "hastane", "hata", "hava", "hayat", "hazırlık", "hekim", "hesap", "hizmet",
+    "hukuk", "hücre", "hüküm", "ıslah", "ısı", "ışık", "içerik", "idare", "ihtiyaç", "ihtimal",
+    "iklim", "ilaç", "ilan", "ileri", "iletişim", "ilgi", "ilke", "imza", "inceleme", "indeks",
+    "inisiyatif", "insan", "inşaat", "internet", "ipucu", "irade", "isim", "istatistik", "istek", "iş",
+    "işaret", "işlem", "işletme", "işveren", "itiraz", "izin", "izleme", "kablo", "kadro", "kağıt",
+    "kalem", "kalıp", "kampanya", "kanal", "kanıt", "kanun", "kapasite", "kapsam", "karar", "karşılaştırma",
+    "kart", "kasa", "kat", "kategori", "katkı", "katılım", "kavram", "kayıt", "kazanç", "kenar",
+    "kesin", "kesir", "keşif", "kılavuz", "kısa", "kısım", "kıstas", "kıyı", "kimlik", "kimya",
+    "kira", "kitap", "kitaplık", "klinik", "kod", "kolon", "komisyon", "komut", "konferans", "kongre",
+    "konu", "konum", "koordinasyon", "koordinatör", "kopya", "koruma", "koşul", "kök", "köprü", "kredi",
+    "kriter", "kronoloji", "kural", "kuram", "kurgu", "kurul", "kuruluş", "kurum", "kusur", "kutu",
+    "kuvvet", "kültür", "küme", "küresel", "kütüphane", "laboratuvar", "levha", "lider", "lisans", "lojistik",
+    "mağaza", "mahkeme", "makine", "maksimum", "maliyet", "malzeme", "mantık", "marka", "masa", "masraf",
+    "matematik", "matris", "mavi", "medya", "mekan", "mekanik", "mektup", "memur", "menfaat", "merkez",
+    "mesafe", "mesaj", "meslek", "metodoloji", "mevcut", "mevzuat", "meydan", "mezun", "miktar", "mimar",
+    "minimum", "miras", "misafir", "misyon", "mod", "modül", "muhasebe", "muhatap", "mutabakat", "mücadele",
+    "müdahale", "müdür", "mühendis", "mühendislik", "mülkiyet", "mümkün", "müracaat", "müşteri", "müteahhit", "nakit",
+    "nakliye", "neden", "nesil", "nesne", "netice", "nitelik", "niyet", "nokta", "norm", "normal",
+    "nöbet", "nüfus", "nüsha", "odak", "okul", "okuma", "olanak", "olasılık", "olay", "olgu",
+    "olumlu", "olumsuz", "onay", "oran", "organizasyon", "orijinal", "ortak", "ortalama", "ortam", "otomatik",
+    "oturum", "oy", "ödeme", "ödül", "öğe", "öğrenci", "öğretim", "öğretmen", "ölçek", "ölçüt",
+    "ömür", "öncelik", "önerge", "öngörü", "önlem", "örgü", "örgüt", "örneklem", "öz", "özellik",
+    "özgürlük", "özlük", "paket", "panel", "para", "parametre", "parça", "parola", "pay", "paydaş",
+    "pazar", "pazarlama", "personel", "petrol", "piyasa", "plaka", "platform", "politika", "portal", "post",
+    "potansiyel", "pratik", "prensip", "prim", "problem", "profesör", "profil", "protokol", "psikoloji", "puan",
+    "rakam", "rakip", "randevu", "referans", "rehber", "reklam", "rekabet", "resim", "risk", "rol",
+    "rota", "ruhsat", "rüya", "sabit", "saha", "sahip", "sağlık", "salgın", "sanat", "sanayi",
+    "saniye", "sapma", "satın", "satış", "savunma", "sayı", "sayım", "sebep", "seçim", "sefer",
+    "sektör", "sembol", "seminer", "sempozyum", "senaryo", "senet", "sermaye", "sertifika", "servis", "ses",
+    "seviye", "seyahat", "sıcaklık", "sınav", "sınıf", "sınır", "sıra", "sıvı", "sicil", "sigorta",
+    "silah", "simge", "simülasyon", "sinyal", "sipariş", "site", "siyaset", "skala", "sohbet", "sol",
+    "somut", "son", "soru", "sorumluluk", "sorun", "sosyal", "soyut", "söz", "sözleşme", "sözlük",
+    "spor", "staj", "stajyer", "statü", "strateji", "stok", "suç", "sunum", "sunucu", "süreç",
+    "süreklilik", "sürpriz", "şablon", "şahıs", "şahit", "şans", "şarj", "şart", "şube", "şef",
+    "şefkat", "şehir", "şema", "şifre", "şikayet", "şoför", "taahhüt", "tabaka", "taban", "tabii",
+    "tahakkuk", "tahmin", "tahsilat", "tahlil", "takip", "takvim", "talep", "talimat", "tamir", "tanı",
+    "tanım", "tanıtım", "taraf", "tarama", "tarım", "tarif", "tasarı", "tasarruf", "tasdik", "tasnif",
+    "taşıma", "taşıt", "tatil", "tavan", "tavsiye", "tayin", "tazminat", "tebliğ", "tecrübe", "tedarik",
+    "tedavi", "tedbir", "teftiş", "tehlike", "teklif", "teknik", "teknoloji", "tekrar", "telafi", "telefon",
+    "telif", "temel", "teminat", "temizlik", "temsil", "temsilci", "tenkit", "teori", "teorem", "tepki",
+    "tercih", "tercüme", "terim", "tesis", "teslim", "tespit", "teşebbüs", "teşhis", "teşkilat", "teşvik",
+    "tetkik", "ticaret", "tip", "tıbbi", "tıp", "tıraş", "tohum", "toplam", "topluluk", "toplum",
+    "toprak", "trafik", "transfer", "turizm", "tutar", "tutum", "tüketici", "tüketim", "tür", "tüzük",
+    "uçak", "ufuk", "ulaşım", "ulus", "ulusal", "uluslararası", "umut", "unsur", "unvan", "usül",
+    "uygarlık", "uygulama", "uyum", "uzay", "uzlaşma", "uzman", "uzunluk", "ücret", "ülke", "ümit",
+    "ünite", "üniversite", "üretim", "ürün", "üst", "üye", "vade", "vaka", "vakıf", "vakit",
+    "vali", "varlık", "varsayım", "vasıf", "vasıta", "vatan", "vatandaş", "vazife", "vekalet", "vekil",
+    "vergi", "verim", "verimlilik", "versiyon", "vesika", "vicdan", "video", "virüs", "vizyon", "vücut",
+    "yaklaşım", "yakıt", "yalnız", "yan", "yanıt", "yanlış", "yapı", "yapım", "yarar", "yardım",
+    "yargı", "yarış", "yasa", "yaşam", "yatırım", "yayın", "yayınevi", "yazım", "yedek", "yeni",
+    "yenilik", "yer", "yerleşim", "yetenek", "yeterlilik", "yetki", "yığın", "yıldız", "yıllık", "yoğun",
+    "yoğunluk", "yoklama", "yol", "yönetici", "yönetim", "yönetmelik", "yörünge", "yük", "yükümlülük", "yükseklik",
+    "yürürlük", "yüzde", "yüzey", "zaman", "zam", "zarar", "zarf", "zemin", "zengin", "zihin",
+    "zincir", "zirve", "ziyaret", "zorluk", "zorunlu",
 ];
