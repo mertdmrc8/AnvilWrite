@@ -53,6 +53,8 @@ mod imp {
     extern "system" {
         fn GetCurrentProcess() -> Handle;
         fn CloseHandle(h: Handle) -> i32;
+        fn GetModuleHandleW(lp_module_name: *const u16) -> Handle;
+        fn GetProcAddress(hmodule: Handle, lp_proc_name: *const u8) -> *const c_void;
     }
 
     #[link(name = "advapi32")]
@@ -133,6 +135,21 @@ mod imp {
     }
 
     pub fn init_aumid() {
+        unsafe {
+            // Windows 10/11 Per-Monitor-V2 DPI farkındalığı (sıfır ek yük).
+            let u32_w: Vec<u16> = OsStr::new("user32.dll")
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let u32_mod = GetModuleHandleW(u32_w.as_ptr());
+            if u32_mod != 0 {
+                let p = GetProcAddress(u32_mod, b"SetProcessDpiAwarenessContext\0".as_ptr());
+                if !p.is_null() {
+                    let f: unsafe extern "system" fn(isize) -> i32 = std::mem::transmute(p);
+                    let _ = f(-4isize); // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+                }
+            }
+        }
         let wide: Vec<u16> = OsStr::new("mertdmrc8.AnvilWrite")
             .encode_wide()
             .chain(std::iter::once(0))

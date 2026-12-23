@@ -245,10 +245,52 @@ pub fn paint_rotate_90(painter: &Painter, rect: Rect, clockwise: bool, color: Co
     }
 }
 
-/// Vektörel simgeyi belirtilen dikdörtgen içine piksel-net olarak çizer.
+fn fluent_glyph(kind: IconKind) -> Option<&'static str> {
+    match kind {
+        IconKind::Save => Some("\u{E74E}"),
+        IconKind::Undo => Some("\u{E7A7}"),
+        IconKind::Redo => Some("\u{E7A6}"),
+        IconKind::NewDoc => Some("\u{E8A5}"),
+        IconKind::OpenFolder => Some("\u{E8B7}"),
+        IconKind::Print => Some("\u{E749}"),
+        IconKind::Update => Some("\u{E72C}"),
+        IconKind::Settings => Some("\u{E713}"),
+        IconKind::Paste => Some("\u{E77F}"),
+        IconKind::Cut => Some("\u{E8C6}"),
+        IconKind::Copy => Some("\u{E8C8}"),
+        IconKind::AlignLeft => Some("\u{E8E4}"),
+        IconKind::AlignCenter => Some("\u{E8E3}"),
+        IconKind::AlignRight => Some("\u{E8E2}"),
+        IconKind::BulletList => Some("\u{E8FD}"),
+        IconKind::Search => Some("\u{E721}"),
+        IconKind::Hyperlink => Some("\u{E71B}"),
+        IconKind::Calendar => Some("\u{E787}"),
+        IconKind::Image => Some("\u{EB9F}"),
+        _ => None,
+    }
+}
+
+/// Windows 11 `Segoe Fluent Icons` öncelikli, piksel-net vektör yedekli simge çizici.
 pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32, accent: Color32) {
-    let c = rect.center();
+    let c = Pos2::new(rect.center().x.round(), rect.center().y.round());
     let s = rect.width().min(rect.height());
+    if crate::fonts::has_fluent_icons() {
+        if let Some(glyph) = fluent_glyph(kind) {
+            let glyph_px = (s * 0.86).round().clamp(11.0, 24.0);
+            let tint = match kind {
+                IconKind::Update => accent,
+                _ => color,
+            };
+            painter.text(
+                c,
+                egui::Align2::CENTER_CENTER,
+                glyph,
+                egui::FontId::new(glyph_px, egui::FontFamily::Name("fluent_icons".into())),
+                tint,
+            );
+            return;
+        }
+    }
     let u = s / 16.0;
     let stroke = Stroke::new((1.4 * u).clamp(1.2, 2.0), color);
     let accent_stroke = Stroke::new((1.5 * u).clamp(1.3, 2.2), accent);
