@@ -621,18 +621,21 @@ impl AnvilWriteApp {
         }
     }
 
-    /// Diskten PNG/JPG/BMP görsel seçip belgeye gömer.
+    /// Diskten görsel seçip belgeye gömer (PNG, JPG, BMP, TIFF, GIF, WEBP, ICO).
     pub fn insert_image_dialog(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
             .set_title("Görsel Ekle")
-            .add_filter("Görseller (PNG, JPG, BMP)", &["png", "jpg", "jpeg", "jfif", "bmp"])
+            .add_filter(
+                "Görseller (PNG, JPG, BMP, TIFF, GIF, WEBP)",
+                &["png", "jpg", "jpeg", "jfif", "bmp", "tif", "tiff", "gif", "webp", "ico"],
+            )
             .pick_file()
         {
             self.insert_image_from_path(&path);
         }
     }
 
-    /// Disk yolundan PNG/JPG/BMP görseli okuyup aktif bloğun hemen arkasına gömer (sürükle-bırak ve dosya seçici).
+    /// Disk yolundan herhangi bir görseli okuyup aktif bloğun hemen arkasına gömer (sürükle-bırak ve dosya seçici).
     pub fn insert_image_from_path(&mut self, path: &std::path::Path) -> bool {
         let Ok(bytes) = std::fs::read(path) else {
             self.status_message = format!("Görsel dosyası okunamadı: {}", path.display());
@@ -648,7 +651,11 @@ impl AnvilWriteApp {
             .and_then(|s| s.to_str())
             .unwrap_or("gorsel.png")
             .to_string();
-        // BMP vb. formatları DOCX/PDF tam uyumu için otomatik PNG'ye çevir
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("gorsel");
+        // PNG/JPEG doğrudan, BMP/TIFF `image` crate ile, WEBP/GIF/ICO Windows WIC ile PNG'ye çevrilir!
         if matches!(ext_low.as_str(), "jpg" | "jpeg" | "jfif") {
             self.insert_image_from_bytes(filename, "image/jpeg".to_string(), bytes)
         } else if ext_low == "png" {
@@ -659,10 +666,6 @@ impl AnvilWriteApp {
                 .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
                 .is_ok()
             {
-                let stem = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("gorsel");
                 self.insert_image_from_bytes(
                     format!("{}.png", stem),
                     "image/png".to_string(),
@@ -672,6 +675,12 @@ impl AnvilWriteApp {
                 self.status_message = format!("Görsel dönüştürülemedi: {}", filename);
                 false
             }
+        } else if let Some(png_bytes) = decode_any_windows_image_to_png(path) {
+            self.insert_image_from_bytes(
+                format!("{}.png", stem),
+                "image/png".to_string(),
+                png_bytes,
+            )
         } else {
             self.status_message = format!("Desteklenmeyen görsel biçimi: {}", filename);
             false
@@ -1748,7 +1757,18 @@ impl AnvilWriteApp {
         self.poll_update_events(ctx);
         self.handle_shortcuts(ctx);
 
-        // Sürükle-bırak: görsel dosyaları (PNG/JPG) belgeye gömülür, belge dosyaları (.docx/.awdoc/.rtf/.md/.txt) açılır!
+        // Windows yerel `WM_DROPFILES` + `ChangeWindowMessageFilterEx` sürükle-bırak kancası
+        // (Yönetici / normal tüm oturumlarda Explorer sürükle-bırak %100 çalışır!)
+        crate::win_drop::ensure_win_drop_installed();
+        for path in crate::win_drop::drain_win_dropped_files() {
+            if is_supported_image_path(&path) {
+                self.insert_image_from_path(&path);
+            } else {
+                self.open_path(path);
+            }
+        }
+
+        // winit / egui sürükle-bırak yedeği (testler ve diğer platformlar)
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         for f in dropped {
             if let Some(path) = f.path {
@@ -2246,10 +2266,55 @@ fn is_supported_image_path(path: &std::path::Path) -> bool {
         .map(|e| {
             matches!(
                 e.to_ascii_lowercase().as_str(),
-                "png" | "jpg" | "jpeg" | "jfif" | "bmp"
+                "png" | "jpg" | "jpeg" | "jfif" | "bmp" | "tif" | "tiff" | "gif" | "webp" | "ico"
             )
         })
         .unwrap_or(false)
+}
+
+/// `.webp`, `.gif`, `.ico` gibi ek görsel biçimlerini Windows WIC (`PresentationCore`) ile sessizce PNG'ye çevirir.
+fn decode_any_windows_image_to_png(path: &std::path::Path) -> Option<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        if cfg!(test) {
+            return None;
+        }
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let tmp_png = std::env::temp_dir().join(format!(
+            "anvilwrite_wic_{}.png",
+            std::process::id()
+        ));
+        let src_esc = path.display().to_string().replace('\'', "''");
+        let dst_esc = tmp_png.display().to_string().replace('\'', "''");
+        let script = format!(
+            "Add-Type -AssemblyName PresentationCore; \
+             $uri = [Uri]::new('{src}'); \
+             $dec = [System.Windows.Media.Imaging.BitmapDecoder]::Create($uri, [System.Windows.Media.Imaging.BitmapCreateOptions]::PreservePixelFormat, [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad); \
+             $enc = New-Object System.Windows.Media.Imaging.PngBitmapEncoder; \
+             $enc.Frames.Add($dec.Frames[0]); \
+             $fs = [System.IO.File]::Create('{dst}'); \
+             try {{ $enc.Save($fs) }} finally {{ $fs.Close() }}",
+            src = src_esc,
+            dst = dst_esc
+        );
+        let status = std::process::Command::new("powershell.exe")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+            .status()
+            .ok()?;
+        if !status.success() {
+            return None;
+        }
+        let bytes = std::fs::read(&tmp_png).ok();
+        let _ = std::fs::remove_file(&tmp_png);
+        bytes
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
 }
 
 #[cfg(windows)]

@@ -706,3 +706,82 @@ fn test_v31_pdf_real_xobject_image_merged_cells_chart_equation_aes256_and_ms_wor
         stdout
     );
 }
+
+#[test]
+fn test_v32_floating_image_ooxml_anchor_pdf_html_and_ms_word_com() {
+    let dir = tempfile::tempdir().unwrap();
+    let docx_path = dir.path().join("anvilwrite_v32_floating.docx");
+    let pdf_path = dir.path().join("anvilwrite_v32_floating.pdf");
+    let html_path = dir.path().join("anvilwrite_v32_floating.html");
+
+    let mut doc = Document::new_blank("Serbest Görsel Testi", "Calibri", 11.0);
+    doc.blocks.clear();
+    doc.push_paragraph("Serbest konumlandırılmış görsel testi.", ParagraphStyle::Normal);
+
+    let mut png_bytes = Vec::new();
+    let img = image::RgbImage::from_fn(10, 10, |x, y| {
+        image::Rgb([(x * 24) as u8, (y * 24) as u8, 190])
+    });
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+        .unwrap();
+
+    let i_idx = doc.insert_image_after(0, "serbest.png".to_string(), "image/png".to_string(), png_bytes, 180.0, 140.0);
+    if let Some(im) = doc.blocks[i_idx].as_image_mut() {
+        im.position_mode = anvilwrite_core::ImagePositionMode::FreeFloating;
+        im.pos_x_pt = 165.0;
+        im.pos_y_pt = 210.0;
+        im.lock_aspect = false;
+    }
+
+    save_document(&doc, &docx_path).unwrap();
+    save_document(&doc, &pdf_path).unwrap();
+    save_document(&doc, &html_path).unwrap();
+
+    // DOCX roundtrip: `wp:anchor` + `posOffset` tam olarak FreeFloating ve X/Y koordinatlarıyla geri okunmalı!
+    let reloaded = open_document(&docx_path).unwrap();
+    let r_img = reloaded
+        .blocks
+        .iter()
+        .find_map(|b| b.as_image())
+        .expect("Serbest görsel geri okunmalı");
+    assert_eq!(r_img.position_mode, anvilwrite_core::ImagePositionMode::FreeFloating);
+    assert!((r_img.pos_x_pt - 165.0).abs() < 1.0, "X koordinatı korunmalı: {}", r_img.pos_x_pt);
+    assert!((r_img.pos_y_pt - 210.0).abs() < 1.0, "Y koordinatı korunmalı: {}", r_img.pos_y_pt);
+
+    let pdf_lossy = String::from_utf8_lossy(&std::fs::read(&pdf_path).unwrap()).into_owned();
+    assert!(pdf_lossy.contains("/Subtype /Image") && pdf_lossy.contains("/Im1 Do"));
+    let html = std::fs::read_to_string(&html_path).unwrap();
+    assert!(html.contains("position:absolute;left:165.0pt;top:210.0pt;"));
+
+    if cfg!(not(windows)) {
+        return;
+    }
+    let escaped = docx_path.display().to_string().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference='Stop'; \
+         if (-not [Type]::GetTypeFromProgID('Word.Application')) {{ Write-Output 'SKIP_NO_WORD'; exit 0 }}; \
+         $w = New-Object -ComObject Word.Application; \
+         $w.Visible = $false; \
+         $w.DisplayAlerts = 0; \
+         try {{ \
+             $d = $w.Documents.Open('{p}', $false, $true); \
+             $shapes = $d.Shapes.Count; \
+             $noSave = 0; $d.Close([ref]$noSave); \
+             Write-Output \"V32_WORD_FLOAT_OK|SHAPES=$shapes\"; \
+         }} finally {{ $noSave = 0; $w.Quit([ref]$noSave); [System.Runtime.Interopservices.Marshal]::ReleaseComObject($w) | Out-Null }}",
+        p = escaped
+    );
+    let out = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+        .output()
+        .expect("PowerShell çalıştırılamadı");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    println!("MS WORD v3.2 FLOATING VERIFY: stdout={} stderr={}", stdout.trim(), stderr.trim());
+    if stdout.contains("SKIP_NO_WORD") {
+        return;
+    }
+    assert!(out.status.success(), "MS Word v3.2 floating COM hatası: {}", stderr);
+    assert!(stdout.contains("V32_WORD_FLOAT_OK|SHAPES=1"), "MS Word floating shape doğrulaması başarısız: {}", stdout);
+}

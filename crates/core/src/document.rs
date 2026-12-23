@@ -826,7 +826,30 @@ impl TableBlock {
     }
 }
 
-/// Belge içi gömülü görsel bloğu (`word/media/*` + `w:drawing`).
+fn default_true() -> bool {
+    true
+}
+
+/// MS Word görsel konumlandırma ve metin kaydırma modu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ImagePositionMode {
+    /// Metin satırı içinde akışta durur (hizalama + köşelerden serbest boyutlandırma).
+    #[default]
+    Inline,
+    /// Metnin önünde serbest konum — A4 sayfasında istenilen X/Y koordinatına sürüklenebilir!
+    FreeFloating,
+}
+
+impl ImagePositionMode {
+    pub fn label_tr(self) -> &'static str {
+        match self {
+            Self::Inline => "Satır İçi",
+            Self::FreeFloating => "Serbest (Metnin Önünde)",
+        }
+    }
+}
+
+/// Belge içi gömülü görsel bloğu (`word/media/*` + `w:drawing` inline veya anchor).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ImageBlock {
     pub id: u64,
@@ -837,6 +860,14 @@ pub struct ImageBlock {
     pub height_pt: f32,
     pub alignment: Alignment,
     pub caption: String,
+    #[serde(default)]
+    pub position_mode: ImagePositionMode,
+    #[serde(default)]
+    pub pos_x_pt: f32,
+    #[serde(default)]
+    pub pos_y_pt: f32,
+    #[serde(default = "default_true")]
+    pub lock_aspect: bool,
 }
 
 impl ImageBlock {
@@ -1674,10 +1705,14 @@ impl Document {
             filename,
             mime,
             bytes,
-            width_pt: width_pt.clamp(48.0, 480.0),
-            height_pt: height_pt.clamp(32.0, 620.0),
+            width_pt: width_pt.clamp(48.0, 520.0),
+            height_pt: height_pt.clamp(32.0, 680.0),
             alignment: Alignment::Center,
             caption: String::new(),
+            position_mode: ImagePositionMode::Inline,
+            pos_x_pt: 72.0,
+            pos_y_pt: 120.0,
+            lock_aspect: true,
         };
         self.blocks.insert(insert_at, Block::Image(img));
         if insert_at + 1 == self.blocks.len() {

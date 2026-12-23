@@ -6,7 +6,8 @@ use std::path::Path;
 
 use anvilwrite_core::{
     Alignment, Block, ChartBlock, ChartKind, ColorRgb, Document, EquationBlock, ImageBlock,
-    ListKind, Orientation, PageBorderStyle, Paragraph, ParagraphStyle, TableBlock, TextRun,
+    ImagePositionMode, ListKind, Orientation, PageBorderStyle, Paragraph, ParagraphStyle,
+    TableBlock, TextRun,
 };
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -732,20 +733,45 @@ fn write_image_xml(out: &mut String, im: &ImageBlock, rid: &str, doc_pr_id: u32)
     let cy = (im.height_pt * 12700.0).round() as u64;
     out.push_str("<w:p><w:pPr>");
     out.push_str(&format!(r#"<w:jc w:val="{}"/>"#, im.alignment.ooxml_val()));
-    out.push_str("</w:pPr><w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">");
-    out.push_str(&format!(r#"<wp:extent cx="{}" cy="{}"/>"#, cx, cy));
-    out.push_str(r#"<wp:effectExtent l="0" t="0" r="0" b="0"/>"#);
-    out.push_str(&format!(
-        r#"<wp:docPr id="{}" name=""#,
-        doc_pr_id
-    ));
+    out.push_str("</w:pPr><w:r><w:drawing>");
+    if im.position_mode == ImagePositionMode::FreeFloating {
+        let x_emu = (im.pos_x_pt.max(0.0) * 12700.0).round() as i64;
+        let y_emu = (im.pos_y_pt.max(0.0) * 12700.0).round() as i64;
+        out.push_str(
+            r#"<wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="251658240" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">"#,
+        );
+        out.push_str(r#"<wp:simplePos x="0" y="0"/>"#);
+        out.push_str(&format!(
+            r#"<wp:positionH relativeFrom="page"><wp:posOffset>{}</wp:posOffset></wp:positionH>"#,
+            x_emu
+        ));
+        out.push_str(&format!(
+            r#"<wp:positionV relativeFrom="page"><wp:posOffset>{}</wp:posOffset></wp:positionV>"#,
+            y_emu
+        ));
+        out.push_str(&format!(r#"<wp:extent cx="{}" cy="{}"/>"#, cx, cy));
+        out.push_str(r#"<wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/>"#);
+    } else {
+        out.push_str(r#"<wp:inline distT="0" distB="0" distL="0" distR="0">"#);
+        out.push_str(&format!(r#"<wp:extent cx="{}" cy="{}"/>"#, cx, cy));
+        out.push_str(r#"<wp:effectExtent l="0" t="0" r="0" b="0"/>"#);
+    }
+    out.push_str(&format!(r#"<wp:docPr id="{}" name=""#, doc_pr_id));
     push_xml_escaped(out, &im.filename);
     out.push_str(r#""/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="0" name=""#);
     push_xml_escaped(out, &im.filename);
     out.push_str(r#""/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=""#);
     out.push_str(rid);
     out.push_str(r#""/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx=""#);
-    out.push_str(&format!("{}\" cy=\"{}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>", cx, cy));
+    out.push_str(&format!(
+        "{}\" cy=\"{}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>",
+        cx, cy
+    ));
+    if im.position_mode == ImagePositionMode::FreeFloating {
+        out.push_str("</wp:anchor></w:drawing></w:r></w:p>");
+    } else {
+        out.push_str("</wp:inline></w:drawing></w:r></w:p>");
+    }
 
     if !im.caption.trim().is_empty() {
         out.push_str(r#"<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="40" w:after="120"/></w:pPr><w:r><w:rPr><w:i/><w:color w:val="595959"/><w:sz w:val="19"/></w:rPr><w:t xml:space="preserve">"#);
@@ -784,6 +810,10 @@ fn write_chart_xml(out: &mut String, ch: &ChartBlock, rid: &str, doc_pr_id: u32)
         height_pt: 218.0,
         alignment: Alignment::Center,
         caption: ch.caption.clone(),
+        position_mode: ImagePositionMode::Inline,
+        pos_x_pt: 72.0,
+        pos_y_pt: 120.0,
+        lock_aspect: true,
     };
     write_image_xml(out, &fake_img, rid, doc_pr_id);
 }

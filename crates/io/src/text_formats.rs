@@ -415,26 +415,47 @@ pub fn write_printable_html_with_options(
                 html.push_str("</table>");
             }
             Block::Image(im) => {
-                let al = match im.alignment {
-                    Alignment::Left | Alignment::Justify => "left",
-                    Alignment::Center => "center",
-                    Alignment::Right => "right",
-                };
-                html.push_str(&format!("<div style=\"text-align:{};margin:10pt 0;\">", al));
-                html.push_str(&format!(
-                    "<img src=\"data:{};base64,{}\" style=\"width:{}pt;max-width:100%;height:auto;\" alt=\"",
-                    im.mime,
-                    encode_base64(&im.bytes),
-                    im.width_pt
-                ));
-                push_xml_escaped(&mut html, &im.filename);
-                html.push_str("\"/>");
-                if !im.caption.trim().is_empty() {
-                    html.push_str("<div style=\"font-size:9.5pt;color:#666;font-style:italic;margin-top:4px;\">");
-                    push_xml_escaped(&mut html, im.caption.trim());
+                if im.position_mode == anvilwrite_core::ImagePositionMode::FreeFloating {
+                    html.push_str(&format!(
+                        "<div style=\"position:absolute;left:{:.1}pt;top:{:.1}pt;z-index:10;text-align:center;\"><img src=\"data:{};base64,{}\" style=\"width:{:.1}pt;height:{:.1}pt;display:block;\" alt=\"",
+                        im.pos_x_pt,
+                        im.pos_y_pt,
+                        im.mime,
+                        encode_base64(&im.bytes),
+                        im.width_pt,
+                        im.height_pt
+                    ));
+                    push_xml_escaped(&mut html, &im.filename);
+                    html.push_str("\"/>");
+                    if !im.caption.trim().is_empty() {
+                        html.push_str("<div style=\"font-size:9pt;color:#666;font-style:italic;margin-top:2px;\">");
+                        push_xml_escaped(&mut html, im.caption.trim());
+                        html.push_str("</div>");
+                    }
+                    html.push_str("</div>");
+                } else {
+                    let al = match im.alignment {
+                        Alignment::Left | Alignment::Justify => "left",
+                        Alignment::Center => "center",
+                        Alignment::Right => "right",
+                    };
+                    html.push_str(&format!("<div style=\"text-align:{};margin:10pt 0;\">", al));
+                    html.push_str(&format!(
+                        "<img src=\"data:{};base64,{}\" style=\"width:{:.1}pt;height:{:.1}pt;max-width:100%;\" alt=\"",
+                        im.mime,
+                        encode_base64(&im.bytes),
+                        im.width_pt,
+                        im.height_pt
+                    ));
+                    push_xml_escaped(&mut html, &im.filename);
+                    html.push_str("\"/>");
+                    if !im.caption.trim().is_empty() {
+                        html.push_str("<div style=\"font-size:9.5pt;color:#666;font-style:italic;margin-top:4px;\">");
+                        push_xml_escaped(&mut html, im.caption.trim());
+                        html.push_str("</div>");
+                    }
                     html.push_str("</div>");
                 }
-                html.push_str("</div>");
             }
             Block::Callout(cb) => {
                 let acc = cb.kind.accent_color().to_hex();

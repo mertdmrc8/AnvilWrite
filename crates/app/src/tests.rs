@@ -887,3 +887,44 @@ fn test_blank_a4_paper_click_anywhere_and_unfocused_ctrl_v_paste() {
         "Odak dışındayken Ctrl+V (Event::Paste) belgeye yapıştırmalı!"
     );
 }
+
+/// 24. v3.2.0 Serbest Görsel Hareketi & 8 Tutamaçlı Boyutlandırma UI Testi.
+#[test]
+fn test_v32_free_floating_image_8_handle_resize_and_move_ui() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    let rgba = vec![200u8; 20 * 14 * 4];
+    assert!(app.insert_image_from_rgba(20, 14, rgba, "serbest_test"));
+    let img_idx = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, anvilwrite_core::Block::Image(_)))
+        .expect("Görsel bloğu eklenmeli");
+    app.active_block = img_idx;
+
+    // 1. Satır içi modda 8 tutamaç ve araç çubuğu sorunsuz çizilmeli
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+
+    // 2. Serbest Taşı (Metnin Önünde) moduna geçirip özel X/Y + serbest boyutla çiz!
+    app.snapshot_before_edit();
+    if let Some(im) = app.doc.blocks[img_idx].as_image_mut() {
+        im.position_mode = anvilwrite_core::ImagePositionMode::FreeFloating;
+        im.pos_x_pt = 180.0;
+        im.pos_y_pt = 220.0;
+        im.width_pt = 240.0;
+        im.height_pt = 150.0;
+        im.lock_aspect = false;
+    }
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    let cur_im = app.doc.blocks[img_idx].as_image().unwrap();
+    assert_eq!(cur_im.position_mode, anvilwrite_core::ImagePositionMode::FreeFloating);
+    assert_eq!(cur_im.pos_x_pt, 180.0);
+    assert_eq!(cur_im.width_pt, 240.0);
+
+    // 3. Ctrl+Z ile eski Satır İçi konuma tek adımda geri dönülebilmeli
+    app.undo();
+    let undone_im = app.doc.blocks[img_idx].as_image().unwrap();
+    assert_eq!(undone_im.position_mode, anvilwrite_core::ImagePositionMode::Inline);
+}

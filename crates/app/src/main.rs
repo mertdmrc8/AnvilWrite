@@ -10,6 +10,7 @@ mod ribbon;
 mod settings;
 mod theme;
 mod updater;
+mod win_drop;
 
 use std::path::PathBuf;
 use std::sync::Arc;

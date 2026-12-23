@@ -278,25 +278,6 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
                 if let Ok(decoded) = image::load_from_memory(&im.bytes) {
                     let rgb = decoded.to_rgb8();
                     let (px_w, px_h) = rgb.dimensions();
-                    let max_w = content_w;
-                    let scale = (im.width_pt.clamp(48.0, max_w)) / px_w.max(1) as f32;
-                    let mut draw_w = px_w as f32 * scale;
-                    let mut draw_h = (px_h as f32 * scale).min(page_h - mt - mb - 44.0).max(24.0);
-                    if draw_w > max_w {
-                        let k = max_w / draw_w;
-                        draw_w *= k;
-                        draw_h *= k;
-                    }
-                    let cap_h = if im.caption.trim().is_empty() { 0.0 } else { 16.0 };
-                    if y - (draw_h + cap_h + 10.0) < mb {
-                        finish_and_new_page(&mut pages, &mut cur_stream, &mut y);
-                    }
-                    let img_bottom = y - draw_h - 4.0;
-                    let x = match im.alignment {
-                        Alignment::Center => ml + ((content_w - draw_w) * 0.5).max(0.0),
-                        Alignment::Right => (page_w - mr - draw_w).max(ml),
-                        Alignment::Left | Alignment::Justify => ml,
-                    };
                     let im_name = format!("Im{}", pdf_images.len() + 1);
                     pdf_images.push(PdfImageXObj {
                         name: im_name.clone(),
@@ -304,22 +285,51 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
                         height: px_h,
                         rgb_bytes: rgb.into_raw(),
                     });
-                    cur_stream.push_str(&format!(
-                        "q {:.2} 0 0 {:.2} {:.2} {:.2} cm /{} Do Q\n",
-                        draw_w, draw_h, x, img_bottom, im_name
-                    ));
-                    y = img_bottom - 4.0;
-                    if !im.caption.trim().is_empty() {
-                        y -= 11.0;
-                        let enc = encode_pdf_tr_bytes(im.caption.trim());
-                        let approx_w = (im.caption.trim().chars().count() as f32) * 4.5;
-                        let cx = ml + ((content_w - approx_w) * 0.5).max(0.0);
+                    if im.position_mode == anvilwrite_core::ImagePositionMode::FreeFloating {
+                        let draw_w = im.width_pt.clamp(36.0, page_w - 24.0);
+                        let draw_h = im.height_pt.clamp(24.0, page_h - 24.0);
+                        let x = im.pos_x_pt.clamp(0.0, (page_w - draw_w).max(0.0));
+                        let img_bottom = (page_h - im.pos_y_pt - draw_h).clamp(12.0, (page_h - draw_h).max(12.0));
                         cur_stream.push_str(&format!(
-                            "q 0.35 0.40 0.48 rg BT /F3 9 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
-                            cx, y, enc
+                            "q {:.2} 0 0 {:.2} {:.2} {:.2} cm /{} Do Q\n",
+                            draw_w, draw_h, x, img_bottom, im_name
                         ));
+                    } else {
+                        let max_w = content_w;
+                        let mut draw_w = im.width_pt.clamp(36.0, max_w);
+                        let mut draw_h = im.height_pt.clamp(24.0, page_h - mt - mb - 44.0);
+                        if draw_w > max_w {
+                            let k = max_w / draw_w;
+                            draw_w *= k;
+                            draw_h *= k;
+                        }
+                        let cap_h = if im.caption.trim().is_empty() { 0.0 } else { 16.0 };
+                        if y - (draw_h + cap_h + 10.0) < mb {
+                            finish_and_new_page(&mut pages, &mut cur_stream, &mut y);
+                        }
+                        let img_bottom = y - draw_h - 4.0;
+                        let x = match im.alignment {
+                            Alignment::Center => ml + ((content_w - draw_w) * 0.5).max(0.0),
+                            Alignment::Right => (page_w - mr - draw_w).max(ml),
+                            Alignment::Left | Alignment::Justify => ml,
+                        };
+                        cur_stream.push_str(&format!(
+                            "q {:.2} 0 0 {:.2} {:.2} {:.2} cm /{} Do Q\n",
+                            draw_w, draw_h, x, img_bottom, im_name
+                        ));
+                        y = img_bottom - 4.0;
+                        if !im.caption.trim().is_empty() {
+                            y -= 11.0;
+                            let enc = encode_pdf_tr_bytes(im.caption.trim());
+                            let approx_w = (im.caption.trim().chars().count() as f32) * 4.5;
+                            let cx = ml + ((content_w - approx_w) * 0.5).max(0.0);
+                            cur_stream.push_str(&format!(
+                                "q 0.35 0.40 0.48 rg BT /F3 9 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                                cx, y, enc
+                            ));
+                        }
+                        y -= 8.0;
                     }
-                    y -= 8.0;
                 } else {
                     let h = 24.0;
                     if y - h < mb {

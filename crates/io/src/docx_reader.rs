@@ -6,9 +6,9 @@ use std::io::{Cursor, Read, Seek};
 use std::path::Path;
 
 use anvilwrite_core::{
-    Alignment, Block, ColorRgb, Document, DocumentComment, EquationBlock, ImageBlock, ListKind,
-    Orientation, PageBorderStyle, PageMargins, PageSetup, PageSize, Paragraph, ParagraphStyle,
-    TableBlock, TableCell, TextRun, TextStyle, PT_PER_MM, TWIPS_PER_PT,
+    Alignment, Block, ColorRgb, Document, DocumentComment, EquationBlock, ImageBlock,
+    ImagePositionMode, ListKind, Orientation, PageBorderStyle, PageMargins, PageSetup, PageSize,
+    Paragraph, ParagraphStyle, TableBlock, TableCell, TextRun, TextStyle, PT_PER_MM, TWIPS_PER_PT,
 };
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -354,9 +354,15 @@ fn parse_document_xml(
     let mut in_math = false;
     let mut cur_math_text = String::new();
 
-    // Görsel durum makinesi (`w:drawing`)
+    // Görsel durum makinesi (`w:drawing` inline / anchor)
     let mut cur_drawing_rid: Option<String> = None;
     let mut cur_drawing_ext: Option<(f32, f32)> = None;
+    let mut cur_drawing_anchor = false;
+    let mut in_pos_h = false;
+    let mut in_pos_v = false;
+    let mut in_pos_offset = false;
+    let mut cur_pos_x_pt = 72.0_f32;
+    let mut cur_pos_y_pt = 120.0_f32;
 
     let mut cur_para: Option<Paragraph> = None;
     let mut cur_run_text = String::new();
@@ -401,6 +407,9 @@ fn parse_document_xml(
                         para_has_only_page_break = false;
                         cur_drawing_rid = None;
                         cur_drawing_ext = None;
+                        cur_drawing_anchor = false;
+                        cur_pos_x_pt = 72.0;
+                        cur_pos_y_pt = 120.0;
                         cur_math_text.clear();
                     }
                     "pPr" if in_p => in_ppr = true,
@@ -428,6 +437,12 @@ fn parse_document_xml(
                             active_hyperlink = rels.get(&rid).cloned();
                         }
                     }
+                    "anchor" if in_r => {
+                        cur_drawing_anchor = true;
+                    }
+                    "positionH" if in_r => in_pos_h = true,
+                    "positionV" if in_r => in_pos_v = true,
+                    "posOffset" if in_r && (in_pos_h || in_pos_v) => in_pos_offset = true,
                     "extent" if in_r => {
                         if let (Some(cx), Some(cy)) = (
                             get_attr(&e, "cx").and_then(|s| s.parse::<f64>().ok()),
@@ -537,6 +552,18 @@ fn parse_document_xml(
                     }
                 }
             }
+            Ok(Event::Text(t)) if in_pos_offset => {
+                if let Ok(s) = t.unescape() {
+                    if let Ok(emu) = s.trim().parse::<f64>() {
+                        let pt = (emu / 12700.0) as f32;
+                        if in_pos_h {
+                            cur_pos_x_pt = pt.clamp(0.0, 540.0);
+                        } else if in_pos_v {
+                            cur_pos_y_pt = pt.clamp(0.0, 760.0);
+                        }
+                    }
+                }
+            }
             Ok(Event::Text(t)) if in_t => {
                 if let Ok(s) = t.unescape() {
                     if in_math {
@@ -550,6 +577,9 @@ fn parse_document_xml(
                 let tag = local_name_str(e.name().as_ref());
                 match tag.as_str() {
                     "t" => in_t = false,
+                    "positionH" => in_pos_h = false,
+                    "positionV" => in_pos_v = false,
+                    "posOffset" => in_pos_offset = false,
                     "rPr" => in_rpr = false,
                     "r" => {
                         if let Some(p) = cur_para.as_mut() {
@@ -648,6 +678,14 @@ fn parse_document_xml(
                                             height_pt: h_pt.clamp(24.0, 680.0),
                                             alignment: p.alignment,
                                             caption: String::new(),
+                                            position_mode: if cur_drawing_anchor {
+                                                ImagePositionMode::FreeFloating
+                                            } else {
+                                                ImagePositionMode::Inline
+                                            },
+                                            pos_x_pt: cur_pos_x_pt,
+                                            pos_y_pt: cur_pos_y_pt,
+                                            lock_aspect: true,
                                         }));
                                     }
                                 }
