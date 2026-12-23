@@ -1,14 +1,16 @@
 //! Gerçek sayfalanmış A4/Letter WYSIWYG Belge Tuvali, Üst Cetvel, Gezinti Bölmesi ve Sıfır-Çakışmalı Sağ Tık Menüsü.
 
 use anvilwrite_core::{
-    Alignment, Block, ListKind, PageBorderStyle, ParagraphStyle, PT_PER_MM, PX_PER_PT,
+    evaluate_autoformat, is_horizontal_rule_trigger, Alignment, AutoFormatAction, Block,
+    CalloutKind, FindReplaceOptions, ListKind, PageBorderStyle, ParagraphStyle, TableStylePreset,
+    PT_PER_MM, PX_PER_PT,
 };
 use egui::{
     text::{LayoutJob, TextFormat},
     Color32, CornerRadius, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2,
 };
 
-use crate::app::AnvilWriteApp;
+use crate::app::{AnvilWriteApp, ViewMode};
 use crate::icons::{paint_icon, IconKind};
 use crate::theme::{bold_font, regular_font, rgb_to_c32, WordPalette};
 
@@ -45,6 +47,46 @@ pub fn draw_navigation_pane(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 });
             });
             ui.separator();
+
+            // MS Word Gezinti Bölmesi Canlı Belge Arama Kutusu
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.nav_search_query)
+                        .hint_text("Belgede ara...")
+                        .desired_width(ui.available_width() - 26.0),
+                );
+                if !app.nav_search_query.is_empty() && ui.small_button("✕").clicked() {
+                    app.nav_search_query.clear();
+                }
+            });
+            ui.add_space(4.0);
+
+            if !app.nav_search_query.trim().is_empty() {
+                let q = app.nav_search_query.trim().to_string();
+                let hits = app.doc.find_all(&q, &FindReplaceOptions::default());
+                ui.label(
+                    egui::RichText::new(format!("Sonuçlar ({} eşleşme)", hits.len()))
+                        .font(bold_font(11.0))
+                        .color(pal.word_blue_bright),
+                );
+                egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                    for hit in hits.iter().take(40) {
+                        if let Some(p) = app.doc.blocks.get(hit.block_index).and_then(|b| b.as_paragraph()) {
+                            let plain = p.plain_text();
+                            let snippet: String = plain.chars().take(46).collect();
+                            if ui
+                                .selectable_label(app.active_block == hit.block_index, format!("• {}", snippet))
+                                .clicked()
+                            {
+                                app.active_block = hit.block_index;
+                                app.scroll_to_block = Some(hit.block_index);
+                                app.focus_block = Some(hit.block_index);
+                            }
+                        }
+                    }
+                });
+                ui.separator();
+            }
 
             let outline = app.doc.heading_outline();
             if outline.is_empty() {
@@ -350,6 +392,13 @@ pub fn draw_split_preview_pane(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             Block::HorizontalRule => {
                                 ui.separator();
                             }
+                            Block::Callout(cb) => {
+                                ui.label(
+                                    egui::RichText::new(format!("[{}] {}", cb.kind.label_tr(), cb.title))
+                                        .font(bold_font(11.0))
+                                        .color(pal.word_blue_bright),
+                                );
+                            }
                         }
                     }
                 });
@@ -365,16 +414,48 @@ pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
         .show(ctx, |ui| {
             let (base_w, base_h) = app.doc.page_setup.dimensions_px();
             let (ml, mr, mt, mb) = app.doc.page_setup.margins_px();
-            let page_w = (base_w * app.zoom).round();
-            let page_min_h = (base_h * app.zoom).round();
-            let pad_l = (ml * app.zoom).round();
-            let pad_r = (mr * app.zoom).round();
+            let avail_outer = ui.available_width();
+            let page_w = match app.view_mode {
+                ViewMode::WebLayout => (avail_outer - 36.0).max(480.0).round(),
+                ViewMode::ReadMode => ((base_w * 1.15 * app.zoom).min(avail_outer - 40.0)).max(420.0).round(),
+                ViewMode::SideBySide => ((base_w * app.zoom).min((avail_outer - 64.0) * 0.5)).max(340.0).round(),
+                ViewMode::PrintLayout => (base_w * app.zoom).round(),
+            };
+            let page_min_h = match app.view_mode {
+                ViewMode::WebLayout => 520.0,
+                _ => (base_h * app.zoom * (page_w / (base_w * app.zoom).max(1.0)).min(1.0)).round(),
+            };
+            let pad_l = (ml * app.zoom * if app.view_mode == ViewMode::WebLayout { 0.55 } else { 1.0 }).round();
+            let pad_r = (mr * app.zoom * if app.view_mode == ViewMode::WebLayout { 0.55 } else { 1.0 }).round();
             let pad_t = (mt * app.zoom).round();
             let pad_b = (mb * app.zoom).round();
 
-            // 1. Üst Cetvel (Santimetre ölçekli, sayfa genişliği ve kenar boşluklarıyla birebir hizalı)
-            if app.settings.show_ruler {
-                draw_top_ruler(ui, &pal, page_w, pad_l, pad_r, app.zoom);
+            // 0. Salt Okunur / Belgeyi Koru Uyarı Şeridi (MS Word Sarı Koruma Çubuğu)
+            if app.doc.read_only {
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(254, 243, 199))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(217, 119, 6)))
+                    .inner_margin(egui::Margin::symmetric(12, 5))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("SALT OKUNUR KORUMASI — Bu belge yanlışlıkla düzenlemeyi önlemek için kilitlidir.")
+                                    .font(bold_font(11.5))
+                                    .color(Color32::from_rgb(120, 53, 15)),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("Düzenlemeyi Etkinleştir").clicked() {
+                                    app.doc.read_only = false;
+                                    app.status_message = "Salt Okunur koruma kaldırıldı — düzenleme aktif.".to_string();
+                                }
+                            });
+                        });
+                    });
+            }
+
+            // 1. Etkileşimli Sürüklenebilir Üst Cetvel (İlk Satır ▽ ve Sol Girinti △ tutamaçları!)
+            if app.settings.show_ruler && app.view_mode == ViewMode::PrintLayout {
+                draw_top_ruler(app, ui, &pal, page_w, pad_l, pad_r, app.zoom);
             }
 
             // 2. Kaydırılabilir Çok Sayfalı A4/Letter Kağıt Tuvali (Sayfa Sonlarında Gerçek Ayrı Yapraklar!)
@@ -428,6 +509,12 @@ pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     };
 
                     let mut deferred_action = BlockAction::None;
+                    let side_by_side = app.view_mode == ViewMode::SideBySide
+                        && avail_w >= page_w * 2.0 + 48.0
+                        && total_pages > 1;
+                    let use_virtual_culling = total_pages > 12 && scroll_target.is_none();
+                    let clip_y_min = ui.clip_rect().min.y - page_min_h * 1.2;
+                    let clip_y_max = ui.clip_rect().max.y + page_min_h * 1.2;
 
                     for (sheet_idx, slice) in page_slices.iter().enumerate() {
                         let page_num = sheet_idx + 1;
@@ -435,7 +522,20 @@ pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         let is_last_page = page_num == total_pages;
                         let suppress_hf = is_first_page && app.doc.page_setup.different_first_page;
 
-                        if sheet_idx > 0 {
+                        // Sanal Viewport Kırpma: 500+ sayfalık devasa belgelerde ekran dışı yapraklar
+                        // hafif yer tutucu olarak atlanır -> 60 FPS akıcılık & ultra düşük RAM!
+                        let cur_y = ui.cursor().min.y;
+                        let contains_active = slice.block_indices.contains(&app.active_block);
+                        if use_virtual_culling
+                            && !is_first_page
+                            && !contains_active
+                            && (cur_y + page_min_h < clip_y_min || cur_y > clip_y_max)
+                        {
+                            ui.allocate_exact_size(Vec2::new(page_w, page_min_h + 18.0), Sense::hover());
+                            continue;
+                        }
+
+                        if sheet_idx > 0 && !side_by_side {
                             ui.add_space(6.0);
                             if let Some(break_idx) = slice.preceding_page_break_idx {
                                 ui.horizontal(|ui| {
@@ -661,6 +761,7 @@ pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
 }
 
 fn draw_top_ruler(
+    app: &mut AnvilWriteApp,
     ui: &mut Ui,
     pal: &WordPalette,
     page_w: f32,
@@ -668,8 +769,8 @@ fn draw_top_ruler(
     pad_r: f32,
     zoom: f32,
 ) {
-    let (bar_rect, _) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
+    let (bar_rect, ruler_resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click_and_drag());
     let p = ui.painter();
     p.rect_filled(bar_rect, CornerRadius::ZERO, pal.ruler_bg);
     p.line_segment(
@@ -722,6 +823,62 @@ fn draw_top_ruler(
                 ],
                 Stroke::new(0.8_f32, pal.ribbon_divider),
             );
+        }
+    }
+
+    // MS Word Etkileşimli Girinti Tutamaçları (Üst üçgen: İlk Satır ▽, Alt üçgen: Sol Girinti △)
+    let (indent_l_pt, first_l_pt) = app
+        .doc
+        .blocks
+        .get(app.active_block)
+        .and_then(|b| b.as_paragraph())
+        .map(|par| (par.indent_left_pt, par.first_line_indent_pt))
+        .unwrap_or((0.0, 0.0));
+    let px_per_pt = PX_PER_PT * zoom;
+    let first_x = (content_start + (indent_l_pt + first_l_pt) * px_per_pt).clamp(content_start, end_x - pad_r - 20.0);
+    let left_x = (content_start + indent_l_pt * px_per_pt).clamp(content_start, end_x - pad_r - 20.0);
+
+    // İlk Satır Üçgeni (▽)
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(first_x - 4.5, bar_rect.min.y + 2.0),
+            Pos2::new(first_x + 4.5, bar_rect.min.y + 2.0),
+            Pos2::new(first_x, bar_rect.min.y + 9.0),
+        ],
+        pal.word_blue_bright,
+        Stroke::NONE,
+    ));
+    // Sol Girinti Üçgeni (△)
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(left_x, bar_rect.max.y - 9.0),
+            Pos2::new(left_x - 4.5, bar_rect.max.y - 2.0),
+            Pos2::new(left_x + 4.5, bar_rect.max.y - 2.0),
+        ],
+        pal.word_blue,
+        Stroke::NONE,
+    ));
+
+    if ruler_resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    if (ruler_resp.dragged() || ruler_resp.clicked()) && !app.doc.read_only {
+        if let Some(pos) = ruler_resp.interact_pointer_pos() {
+            let new_pt = ((pos.x - content_start) / px_per_pt).clamp(0.0, 180.0);
+            let snapped = (new_pt / 4.5).round() * 4.5;
+            if let Some(par) = app
+                .doc
+                .blocks
+                .get_mut(app.active_block)
+                .and_then(|b| b.as_paragraph_mut())
+            {
+                if pos.y < bar_rect.center().y {
+                    par.first_line_indent_pt = (snapped - par.indent_left_pt).clamp(0.0, 120.0);
+                } else {
+                    par.indent_left_pt = snapped;
+                }
+                app.mark_modified();
+            }
         }
     }
 }
@@ -977,6 +1134,8 @@ fn draw_inline_footer_zone(
 enum BlockAction {
     None,
     InsertParagraphAfter(usize),
+    SplitAt(usize, usize),
+    ReplaceWithHr(usize),
     MergeWithPrev(usize),
     RemoveBlock(usize),
     IndentDelta(usize, f32),
@@ -1072,6 +1231,12 @@ fn draw_document_blocks(
                 }
                 continue;
             }
+            Block::Callout(_) => {
+                if let Some(rm) = draw_callout_block(app, ui, pal, idx, content_w, paper_text, is_active) {
+                    action = rm;
+                }
+                continue;
+            }
             Block::Paragraph(_) => {}
         }
 
@@ -1160,39 +1325,59 @@ fn draw_document_blocks(
                 let text_w = (content_w - indent_px - quote_pad - marker_w - 6.0).max(120.0);
 
                 if is_active {
-                    // Aktif paragraf: doğrudan etkileşimli, stil-duyarlı TextEdit
+                    // Aktif paragraf: CANLI ÇOKLU-RUN ZENGİN METİN (`TextEdit::layouter`) + Kısmi Seçim + Akıcı Klavye!
                     let mut text_buf = p_clone.plain_text();
-                    let st = p_clone.primary_style();
-                    let font_px = (st.font_size * PX_PER_PT * zoom).clamp(9.0, 72.0);
-                    let font_id =
-                        app.font_mgr
-                            .resolve_font(&st.font_family, st.bold, st.italic, font_px);
-                    let txt_col = st.color.map(rgb_to_c32).unwrap_or(paper_text);
                     let align = match p_clone.alignment {
                         Alignment::Left | Alignment::Justify => egui::Align::LEFT,
                         Alignment::Center => egui::Align::Center,
                         Alignment::Right => egui::Align::RIGHT,
                     };
 
-                    // Enter / Backspace / Tab / Up / Down yakalama (TextEdit tüketmeden önce!)
                     let enter_pressed = ctx.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
                     let tab_pressed = ctx.input(|i| i.key_pressed(Key::Tab));
                     let shift_held = ctx.input(|i| i.modifiers.shift);
-                    let backspace_empty =
-                        text_buf.is_empty() && ctx.input(|i| i.key_pressed(Key::Backspace));
-                    let up_pressed = ctx.input(|i| i.key_pressed(Key::ArrowUp) && i.modifiers.ctrl);
-                    let down_pressed =
-                        ctx.input(|i| i.key_pressed(Key::ArrowDown) && i.modifiers.ctrl);
+                    let backspace_pressed = ctx.input(|i| i.key_pressed(Key::Backspace));
+                    let up_pressed = ctx.input(|i| i.key_pressed(Key::ArrowUp));
+                    let down_pressed = ctx.input(|i| i.key_pressed(Key::ArrowDown));
+                    let ctrl_held = ctx.input(|i| i.modifiers.ctrl);
+
+                    // Canlı layouter: yazarken bile çoklu run kalın/italik/renk/vurgu ve yazım denetimi korunur!
+                    let live_spell = app.settings.live_spellcheck;
+                    let find_q = app.find_query.clone();
+                    let mark_col = pal.word_blue_bright;
+                    let p_for_layout = p_clone.clone();
+                    let font_mgr_ptr = &mut app.font_mgr as *mut crate::fonts::SystemFontManager;
+                    let spell_ref = &app.spell_checker;
+                    let mut layouter = move |ui: &egui::Ui, buf: &str, wrap_width: f32| {
+                        let mut p_tmp = p_for_layout.clone();
+                        if p_tmp.plain_text() != buf {
+                            p_tmp.sync_plain_text_smart(buf.to_string());
+                        }
+                        // Güvenli: layouter sadece bu senkron `show` çağrısı içinde çalışır.
+                        let fm = unsafe { &mut *font_mgr_ptr };
+                        let job = build_paragraph_layout_job(
+                            &p_tmp,
+                            fm,
+                            zoom,
+                            paper_text,
+                            wrap_width,
+                            false,
+                            &find_q,
+                            mark_col,
+                            if live_spell { Some(spell_ref) } else { None },
+                        );
+                        ui.fonts(|f| f.layout_job(job))
+                    };
 
                     let edit_id = egui::Id::new(("anvilwrite_para_edit", p_clone.id));
                     let te = egui::TextEdit::multiline(&mut text_buf)
                         .id(edit_id)
                         .frame(false)
+                        .interactive(!app.doc.read_only)
                         .desired_width(text_w)
                         .desired_rows(1)
-                        .font(font_id)
-                        .text_color(txt_col)
                         .horizontal_align(align)
+                        .layouter(&mut layouter)
                         .hint_text(if idx == 0 && block_count == 1 {
                             egui::RichText::new("Yazmaya başlayın...")
                                 .color(Color32::from_rgb(136, 144, 158))
@@ -1200,7 +1385,19 @@ fn draw_document_blocks(
                             egui::RichText::new("")
                         });
 
-                    let resp = ui.add(te);
+                    let output = te.show(ui);
+                    let resp = output.response;
+                    if let Some(cr) = output.cursor_range {
+                        let a = cr.primary.ccursor.index;
+                        let b = cr.secondary.ccursor.index;
+                        app.active_cursor_char = a;
+                        if a != b {
+                            app.active_selection = Some((a.min(b), a.max(b)));
+                        } else {
+                            app.active_selection = None;
+                        }
+                    }
+
                     if app.focus_block == Some(idx) {
                         resp.request_focus();
                         app.focus_block = None;
@@ -1221,32 +1418,58 @@ fn draw_document_blocks(
                         );
                     }
 
-                    if resp.changed() {
+                    if resp.changed() && !app.doc.read_only {
                         let before_txt = p_clone.plain_text();
-                        // Enter ile gelen yeni satır yeni paragraf açsın!
+                        // Enter ile gelen yeni satır -> tam imleç konumundan paragrafı böl (veya `---` -> Yatay Çizgi)!
                         if enter_pressed && text_buf.contains('\n') {
-                            let cleaned = text_buf.replace('\n', "");
-                            app.snapshot_before_edit();
-                            if let Some(p) = app.doc.blocks[idx].as_paragraph_mut() {
-                                p.set_plain_text_preserving_style(cleaned.clone());
+                            if app.settings.auto_format_as_you_type && is_horizontal_rule_trigger(&before_txt) {
+                                action = BlockAction::ReplaceWithHr(idx);
+                            } else if let Some(nl_byte) = text_buf.find('\n') {
+                                let split_char = text_buf[..nl_byte].chars().count();
+                                let cleaned = text_buf.replacen('\n', "", 1);
+                                app.snapshot_before_edit();
+                                if let Some(p) = app.doc.blocks[idx].as_paragraph_mut() {
+                                    p.sync_plain_text_smart(cleaned.clone());
+                                }
+                                app.record_para_edit_if_tracked(idx, before_txt, cleaned);
+                                action = BlockAction::SplitAt(idx, split_char);
+                            } else {
+                                action = BlockAction::InsertParagraphAfter(idx);
                             }
-                            app.record_para_edit_if_tracked(idx, before_txt, cleaned);
-                            action = BlockAction::InsertParagraphAfter(idx);
                         } else {
+                            // MS Word Yazarken Otomatik Biçimlendir (AutoFormat As You Type)
+                            let mut final_txt = text_buf.clone();
+                            let mut auto_list: Option<ListKind> = None;
+                            if app.settings.auto_format_as_you_type {
+                                match evaluate_autoformat(&text_buf, p_clone.list_kind) {
+                                    AutoFormatAction::ConvertToList { kind, remaining_text } => {
+                                        auto_list = Some(kind);
+                                        final_txt = remaining_text;
+                                    }
+                                    AutoFormatAction::ReplaceText(rep) => {
+                                        final_txt = rep;
+                                    }
+                                    AutoFormatAction::None => {}
+                                }
+                            }
                             app.snapshot_before_edit();
                             if let Some(p) = app.doc.blocks[idx].as_paragraph_mut() {
-                                p.set_plain_text_preserving_style(text_buf.clone());
+                                if let Some(lk) = auto_list {
+                                    p.list_kind = lk;
+                                }
+                                p.sync_plain_text_smart(final_txt.clone());
                             }
-                            app.record_para_edit_if_tracked(idx, before_txt, text_buf);
+                            app.record_para_edit_if_tracked(idx, before_txt, final_txt);
                         }
-                    } else if resp.has_focus() {
-                        if backspace_empty && idx > 0 {
+                    } else if resp.has_focus() && !app.doc.read_only {
+                        let cur_len = text_buf.chars().count();
+                        if backspace_pressed && app.active_cursor_char == 0 && app.active_selection.is_none() && idx > 0 {
                             action = BlockAction::MergeWithPrev(idx);
                         } else if tab_pressed {
                             action = BlockAction::IndentDelta(idx, if shift_held { -18.0 } else { 18.0 });
-                        } else if up_pressed && idx > 0 {
+                        } else if up_pressed && (ctrl_held || app.active_cursor_char == 0) && idx > 0 {
                             action = BlockAction::FocusBlock(idx - 1);
-                        } else if down_pressed && idx + 1 < block_count {
+                        } else if down_pressed && (ctrl_held || app.active_cursor_char >= cur_len) && idx + 1 < block_count {
                             action = BlockAction::FocusBlock(idx + 1);
                         }
                     }
@@ -1257,6 +1480,11 @@ fn draw_document_blocks(
                     }
                 } else {
                     // Aktif olmayan paragraf: tam çoklu-run zengin metin (`LayoutJob`) çizimi!
+                    let spell_opt = if app.settings.live_spellcheck {
+                        Some(&app.spell_checker)
+                    } else {
+                        None
+                    };
                     let job = build_paragraph_layout_job(
                         &p_clone,
                         &mut app.font_mgr,
@@ -1266,6 +1494,7 @@ fn draw_document_blocks(
                         show_marks,
                         &app.find_query,
                         pal.word_blue_bright,
+                        spell_opt,
                     );
                     let galley = ui.fonts(|f| f.layout_job(job));
                     let h = galley.size().y.max(18.0 * zoom);
@@ -1354,6 +1583,38 @@ fn apply_block_action(app: &mut AnvilWriteApp, action: BlockAction) {
     // Döngü sonrası güvenli belge yapısal mutasyonları
     match action {
         BlockAction::None => {}
+        BlockAction::SplitAt(idx, char_pos) => {
+            let empty_list_item = app
+                .doc
+                .blocks
+                .get(idx)
+                .and_then(|b| b.as_paragraph())
+                .map(|p| p.list_kind != ListKind::None && p.is_empty())
+                .unwrap_or(false);
+            if empty_list_item {
+                if let Some(p) = app.doc.blocks[idx].as_paragraph_mut() {
+                    p.list_kind = ListKind::None;
+                }
+                app.focus_block = Some(idx);
+            } else {
+                let next = app.doc.split_paragraph_at(idx, char_pos);
+                app.active_block = next;
+                app.active_cursor_char = 0;
+                app.active_selection = None;
+                app.focus_block = Some(next);
+            }
+            app.stats_dirty = true;
+        }
+        BlockAction::ReplaceWithHr(idx) => {
+            app.snapshot_before_edit();
+            if idx < app.doc.blocks.len() {
+                app.doc.blocks[idx] = Block::HorizontalRule;
+                let next = app.doc.insert_paragraph_after(idx, false);
+                app.active_block = next;
+                app.focus_block = Some(next);
+                app.status_message = "Yatay çizgi otomatik eklendi (---).".to_string();
+            }
+        }
         BlockAction::InsertParagraphAfter(idx) => {
             // Boş liste maddesinde Enter -> listeyi sonlandır
             let empty_list_item = app
@@ -1447,15 +1708,19 @@ fn draw_table_block(
         ui.add_space(3.0);
     }
     if is_active {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+        let cur_rc = app
+            .active_table_cell
+            .and_then(|(b, r, c)| if b == idx { Some((r, c)) } else { None })
+            .unwrap_or((tbl.rows.len().saturating_sub(1), tbl.col_count().saturating_sub(1)));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
             ui.label(egui::RichText::new("Tablo:").font(bold_font(10.5)).color(pal.word_blue_bright));
             if ui.small_button("+ Satır").clicked() {
                 tbl.add_row();
                 dirty = true;
             }
             if ui.small_button("- Satır").clicked() {
-                tbl.remove_last_row();
+                tbl.remove_row_at(cur_rc.0);
                 dirty = true;
             }
             if ui.small_button("+ Sütun").clicked() {
@@ -1463,14 +1728,46 @@ fn draw_table_block(
                 dirty = true;
             }
             if ui.small_button("- Sütun").clicked() {
-                tbl.remove_last_col();
+                tbl.remove_col_at(cur_rc.1);
                 dirty = true;
+            }
+            egui::ComboBox::from_id_salt(("anvilwrite_tbl_preset", tbl.id))
+                .width(105.0)
+                .selected_text("Tablo Stili")
+                .show_ui(ui, |ui| {
+                    for &pr in TableStylePreset::ALL {
+                        if ui.selectable_label(false, pr.label_tr()).clicked() {
+                            tbl.apply_preset(pr);
+                            dirty = true;
+                        }
+                    }
+                });
+            if ui.small_button("A↓ Sırala").on_hover_text("Aktif sütuna göre A→Z sırala").clicked() {
+                tbl.sort_by_column(cur_rc.1, true);
+                dirty = true;
+            }
+            if ui.small_button("Σ TOPLA").on_hover_text("Aktif hücreye =TOPLA(YUKARI) hesapla").clicked() {
+                if let Some(res) = tbl.evaluate_formula(cur_rc.0, cur_rc.1, "=TOPLA(YUKARI)") {
+                    if let Some(cell) = tbl.rows.get_mut(cur_rc.0).and_then(|rw| rw.get_mut(cur_rc.1)) {
+                        cell.text = res;
+                        cell.bold = true;
+                        dirty = true;
+                    }
+                }
+            }
+            if ui.small_button("x̄ ORT").on_hover_text("Aktif hücreye =ORTALAMA(YUKARI) hesapla").clicked() {
+                if let Some(res) = tbl.evaluate_formula(cur_rc.0, cur_rc.1, "=ORTALAMA(YUKARI)") {
+                    if let Some(cell) = tbl.rows.get_mut(cur_rc.0).and_then(|rw| rw.get_mut(cur_rc.1)) {
+                        cell.text = res;
+                        dirty = true;
+                    }
+                }
             }
             if ui.small_button(if tbl.show_borders { "Kenarlık: Açık" } else { "Kenarlık: Gizli" }).clicked() {
                 tbl.show_borders = !tbl.show_borders;
                 dirty = true;
             }
-            if ui.small_button("Tabloyu Sil").clicked() {
+            if ui.small_button("Sil").clicked() {
                 act = Some(BlockAction::RemoveBlock(idx));
             }
         });
@@ -1524,6 +1821,7 @@ fn draw_table_block(
                                 );
                                 if resp.gained_focus() || resp.clicked() {
                                     app.active_block = idx;
+                                    app.active_table_cell = Some((idx, r, c));
                                     app.editing_header = false;
                                     app.editing_footer = false;
                                 }
@@ -1672,6 +1970,107 @@ fn draw_image_block(
     act
 }
 
+/// MS Word Metin Kutusu / Bilgi Kutusu (Callout / Text Box) etkileşimli düzenleyici.
+fn draw_callout_block(
+    app: &mut AnvilWriteApp,
+    ui: &mut Ui,
+    pal: &WordPalette,
+    idx: usize,
+    content_w: f32,
+    paper_text: Color32,
+    is_active: bool,
+) -> Option<BlockAction> {
+    let mut act = None;
+    let Some(mut cb) = app.doc.blocks[idx].as_callout().cloned() else {
+        return None;
+    };
+    let mut dirty = false;
+
+    ui.add_space(6.0);
+    if is_active {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(
+                egui::RichText::new("Metin Kutusu:")
+                    .font(bold_font(10.5))
+                    .color(pal.word_blue_bright),
+            );
+            for &k in CalloutKind::ALL {
+                if ui.selectable_label(cb.kind == k, k.label_tr()).clicked() {
+                    cb.kind = k;
+                    dirty = true;
+                }
+            }
+            if ui.small_button("Sil").clicked() {
+                act = Some(BlockAction::RemoveBlock(idx));
+            }
+        });
+        ui.add_space(3.0);
+    }
+
+    let acc = rgb_to_c32(cb.kind.accent_color());
+    let bg = rgb_to_c32(cb.kind.bg_color());
+    let frame_resp = egui::Frame::new()
+        .fill(bg)
+        .stroke(Stroke::new(
+            if is_active { 1.6_f32 } else { 1.0_f32 },
+            acc,
+        ))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin {
+            left: 14,
+            right: 10,
+            top: 8,
+            bottom: 8,
+        })
+        .show(ui, |ui| {
+            ui.set_width((content_w - 26.0).max(160.0));
+            let t_resp = ui.add(
+                egui::TextEdit::singleline(&mut cb.title)
+                    .id(egui::Id::new(("anvilwrite_cb_title", cb.id)))
+                    .frame(false)
+                    .interactive(!app.doc.read_only)
+                    .desired_width((content_w - 30.0).max(150.0))
+                    .font(bold_font(11.5 * app.zoom))
+                    .text_color(acc)
+                    .hint_text(cb.kind.label_tr()),
+            );
+            let b_resp = ui.add(
+                egui::TextEdit::multiline(&mut cb.body)
+                    .id(egui::Id::new(("anvilwrite_cb_body", cb.id)))
+                    .frame(false)
+                    .interactive(!app.doc.read_only)
+                    .desired_width((content_w - 30.0).max(150.0))
+                    .desired_rows(2)
+                    .font(regular_font(11.0 * app.zoom))
+                    .text_color(paper_text)
+                    .hint_text("Bilgi / metin kutusu içeriğini yazın..."),
+            );
+            if t_resp.gained_focus() || t_resp.clicked() || b_resp.gained_focus() || b_resp.clicked() {
+                app.active_block = idx;
+                app.editing_header = false;
+                app.editing_footer = false;
+            }
+            if t_resp.changed() || b_resp.changed() {
+                dirty = true;
+            }
+        });
+
+    let r = frame_resp.response.rect;
+    ui.painter().rect_filled(
+        Rect::from_min_max(r.min, Pos2::new(r.min.x + 4.5, r.max.y)),
+        CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 },
+        acc,
+    );
+    ui.add_space(6.0);
+
+    if dirty {
+        app.snapshot_before_edit();
+        app.doc.blocks[idx] = Block::Callout(cb);
+    }
+    act
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_paragraph_layout_job(
     p: &anvilwrite_core::Paragraph,
@@ -1682,11 +2081,23 @@ fn build_paragraph_layout_job(
     show_marks: bool,
     search_query: &str,
     mark_color: Color32,
+    spell_checker: Option<&anvilwrite_core::SpellChecker>,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap_width;
     let q_low = search_query.to_lowercase();
 
+    // Canlı yazım denetimi (kırmızı alt çizgi aralıkları)
+    let typo_ranges: Vec<(usize, usize)> = spell_checker
+        .map(|sc| {
+            sc.check_text(&p.plain_text())
+                .into_iter()
+                .map(|(_, s, e, _)| (s, e))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut global_char_offset = 0usize;
     for run in &p.runs {
         if run.text.is_empty() {
             continue;
@@ -1712,24 +2123,71 @@ fn build_paragraph_layout_job(
             bg = Color32::from_rgb(255, 224, 102);
         }
 
-        let fmt = TextFormat {
-            font_id,
-            color,
-            background: bg,
-            italics: st.italic,
-            underline: if st.underline || st.hyperlink.is_some() {
-                Stroke::new(1.0_f32, color)
-            } else {
-                Stroke::NONE
-            },
-            strikethrough: if st.strikethrough {
-                Stroke::new(1.0_f32, color)
-            } else {
-                Stroke::NONE
-            },
-            ..Default::default()
-        };
-        job.append(&run.text, 0.0, fmt);
+        let run_chars: Vec<char> = run.text.chars().collect();
+        let run_end = global_char_offset + run_chars.len();
+        let has_typo_overlap = typo_ranges
+            .iter()
+            .any(|&(ts, te)| ts < run_end && te > global_char_offset);
+
+        if !has_typo_overlap {
+            let fmt = TextFormat {
+                font_id,
+                color,
+                background: bg,
+                italics: st.italic,
+                underline: if st.underline || st.hyperlink.is_some() {
+                    Stroke::new(1.0_f32, color)
+                } else {
+                    Stroke::NONE
+                },
+                strikethrough: if st.strikethrough {
+                    Stroke::new(1.0_f32, color)
+                } else {
+                    Stroke::NONE
+                },
+                ..Default::default()
+            };
+            job.append(&run.text, 0.0, fmt);
+        } else {
+            // Yalnızca hatalı sözcüklerin altını MS Word kırmızısıyla çiz!
+            let mut local = 0usize;
+            while local < run_chars.len() {
+                let g = global_char_offset + local;
+                let in_typo = typo_ranges.iter().any(|&(ts, te)| g >= ts && g < te);
+                let mut next_l = local + 1;
+                while next_l < run_chars.len() {
+                    let gn = global_char_offset + next_l;
+                    let n_typo = typo_ranges.iter().any(|&(ts, te)| gn >= ts && gn < te);
+                    if n_typo != in_typo {
+                        break;
+                    }
+                    next_l += 1;
+                }
+                let seg: String = run_chars[local..next_l].iter().collect();
+                let fmt = TextFormat {
+                    font_id: font_id.clone(),
+                    color,
+                    background: bg,
+                    italics: st.italic,
+                    underline: if in_typo {
+                        Stroke::new(1.4_f32, Color32::from_rgb(220, 38, 38))
+                    } else if st.underline || st.hyperlink.is_some() {
+                        Stroke::new(1.0_f32, color)
+                    } else {
+                        Stroke::NONE
+                    },
+                    strikethrough: if st.strikethrough {
+                        Stroke::new(1.0_f32, color)
+                    } else {
+                        Stroke::NONE
+                    },
+                    ..Default::default()
+                };
+                job.append(&seg, 0.0, fmt);
+                local = next_l;
+            }
+        }
+        global_char_offset = run_end;
     }
 
     if job.text.is_empty() {

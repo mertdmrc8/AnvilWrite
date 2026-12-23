@@ -2,15 +2,15 @@
 //! yükseltilmiş 92px şerit (Ribbon) kartı, piksel-hizalı kompakt gruplar ve açılır seçiciler.
 
 use anvilwrite_core::{
-    Alignment, Block, CaseTransform, CitationStyle, ListKind, Orientation, PageBorderStyle,
-    PageMargins, PageSize, ParagraphStyle, StyleDefinition,
+    Alignment, Block, CalloutKind, CaseTransform, CitationStyle, ListKind, Orientation,
+    PageBorderStyle, PageMargins, PageSize, ParagraphStyle, StyleDefinition,
 };
 use egui::{
     Align2, Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, Response, Sense, Stroke, Ui,
     Vec2,
 };
 
-use crate::app::{ActivePopup, AnvilWriteApp, RibbonTab};
+use crate::app::{ActivePopup, AnvilWriteApp, RibbonTab, ViewMode};
 use crate::icons::{paint_chevron_down, paint_icon, IconKind};
 use crate::theme::{
     bold_font, regular_font, rgb_to_c32, WordPalette, HIGHLIGHT_PALETTE, OFFICE_COLOR_PALETTE,
@@ -115,6 +115,20 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     right_min_x = right_min_x.min(r_settings.rect.min.x);
                     if r_settings.clicked() {
                         app.show_settings = !app.show_settings;
+                    }
+
+                    let r_tellme = top_icon_btn(
+                        ui,
+                        IconKind::Search,
+                        top_icon_col,
+                        top_acc,
+                        "Ne yapmak istiyorsunuz? — Akıllı Komut Paleti (Alt+Q)",
+                    );
+                    right_min_x = right_min_x.min(r_tellme.rect.min.x);
+                    if r_tellme.clicked() {
+                        app.show_tell_me_palette = !app.show_tell_me_palette;
+                        app.tell_me_query.clear();
+                        app.tell_me_selected = 0;
                     }
 
                     let r_theme = top_icon_btn(
@@ -372,12 +386,22 @@ fn draw_file_ribbon(
             app.export_printable_html();
         }
     });
-    ribbon_group(ui, pal, "Uygulama", &mut rec, |ui| {
+    ribbon_group(ui, pal, "Uygulama ve Koruma", &mut rec, |ui| {
+        if big_btn(ui, pal, IconKind::WordCount, "Belge", "Bilgisi", app.show_doc_info_modal, "Başlık, yazar, konu, anahtar kelimeler ve Salt Okunur koruma").clicked() {
+            app.show_doc_info_modal = true;
+        }
+        if big_btn(ui, pal, IconKind::Search, "Komut", "Paleti", app.show_tell_me_palette, "MS Word 'Ne yapmak istiyorsunuz?' komut arama (Alt+Q)").clicked() {
+            app.show_tell_me_palette = true;
+            app.tell_me_query.clear();
+        }
         if big_btn(ui, pal, IconKind::Settings, "Seçenekler", "Ayarlar", app.show_settings, "AnvilWrite Ayarları (Ctrl+,)").clicked() {
             app.show_settings = true;
         }
         if big_btn(ui, pal, IconKind::Update, "Güncelleme", "Denetle", false, "GitHub Releases üzerinde yeni sürüm ara").clicked() {
             app.trigger_update_check(ctx, true);
+        }
+        if big_btn(ui, pal, IconKind::Template, "Kısayollar", "(F1)", app.show_shortcuts_modal, "MS Word tam klavye kısayol rehberi (F1)").clicked() {
+            app.show_shortcuts_modal = true;
         }
     });
     if !app.settings.recent_files.is_empty() {
@@ -779,6 +803,18 @@ fn draw_insert_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
         if big_btn(ui, pal, IconKind::Image, "Resim", "Ekle", false, "PNG/JPG görsel ekle (.docx uyumlu)").clicked() {
             app.insert_image_dialog();
         }
+        let cb_resp = big_btn(
+            ui,
+            pal,
+            IconKind::Margins,
+            "Metin",
+            "Kutusu",
+            app.active_popup == ActivePopup::CalloutPicker,
+            "MS Word tarzı Bilgi / İpucu / Uyarı / Özel Metin Kutusu ekle",
+        );
+        if cb_resp.clicked() {
+            toggle_popup(app, ActivePopup::CalloutPicker, cb_resp.rect);
+        }
     });
     ribbon_group(ui, pal, "Sayfalar", &mut rec, |ui| {
         if big_btn(ui, pal, IconKind::Template, "Kapak", "Sayfası", false, "Belge başına kapak sayfası ekle").clicked() {
@@ -1140,7 +1176,7 @@ fn draw_references_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalett
             app.settings.save();
         }
     });
-    ribbon_group(ui, pal, "Dipnotlar", &mut rec, |ui| {
+    ribbon_group(ui, pal, "Dipnot ve Dizinler", &mut rec, |ui| {
         if big_btn(
             ui,
             pal,
@@ -1155,6 +1191,22 @@ fn draw_references_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalett
             app.footnote_draft.clear();
             app.show_footnote_modal = true;
         }
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
+            if small_row_btn(ui, pal, IconKind::Table, "Tablolar Listesi", false, 114.0, "Gerçek sayfa numaralı TABLOLAR LİSTESİ üret").clicked() {
+                app.snapshot_before_edit();
+                let n = app.doc.insert_or_update_list_of_tables();
+                app.status_message = format!("Tablolar Listesi güncellendi ({} tablo).", n);
+            }
+            if small_row_btn(ui, pal, IconKind::Image, "Şekiller Listesi", false, 114.0, "Gerçek sayfa numaralı ŞEKİLLER LİSTESİ üret").clicked() {
+                app.snapshot_before_edit();
+                let n = app.doc.insert_or_update_list_of_figures();
+                app.status_message = format!("Şekiller Listesi güncellendi ({} şekil).", n);
+            }
+            if small_row_btn(ui, pal, IconKind::Hyperlink, "Çapraz Başvuru", app.show_cross_ref_modal, 114.0, "Başlık, Tablo veya Şekle sayfa numaralı çapraz başvuru ekle").clicked() {
+                app.show_cross_ref_modal = true;
+            }
+        });
     });
     ribbon_group(ui, pal, "Alıntılar ve Kaynakça", &mut rec, |ui| {
         if big_btn(
@@ -1334,6 +1386,52 @@ fn draw_review_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             }
         });
     });
+    ribbon_group(ui, pal, "Yazım ve Mektup Birleştirme", &mut rec, |ui| {
+        if big_btn(
+            ui,
+            pal,
+            IconKind::Search,
+            "Yazım",
+            "Denetimi",
+            app.show_spellcheck_modal,
+            "Türkçe & İngilizce Yazım Denetimi ve Düzeltme Önerileri (F7)",
+        )
+        .clicked()
+        {
+            app.run_spellcheck_and_open();
+        }
+        if big_btn(
+            ui,
+            pal,
+            IconKind::Template,
+            "Mektup",
+            "Birleştir",
+            app.show_mail_merge_modal,
+            "MS Word Postalar / Adres Mektup Birleştirme (CSV veri kaynağı ile toplu belge üret)",
+        )
+        .clicked()
+        {
+            app.show_mail_merge_modal = true;
+        }
+        if big_btn(
+            ui,
+            pal,
+            IconKind::Settings,
+            "Belgeyi",
+            if app.doc.read_only { "Kilidi Aç" } else { "Koru" },
+            app.doc.read_only,
+            "Salt Okunur belge korumasını aç/kapat",
+        )
+        .clicked()
+        {
+            app.doc.read_only = !app.doc.read_only;
+            app.status_message = if app.doc.read_only {
+                "Belge Salt Okunur olarak koruma altına alındı.".to_string()
+            } else {
+                "Salt Okunur koruma kaldırıldı.".to_string()
+            };
+        }
+    });
     ribbon_group(ui, pal, "Karşılaştır ve Yazım", &mut rec, |ui| {
         if big_btn(ui, pal, IconKind::OpenFolder, "Belge", "Karşılaştır", app.show_diff_modal, "İki belge arasındaki farkları göster (Diff)").clicked() {
             app.compare_with_file_dialog();
@@ -1359,7 +1457,19 @@ fn draw_review_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
 
 fn draw_view_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
     let mut rec = Vec::new();
-    ribbon_group(ui, pal, "Görünümler", &mut rec, |ui| {
+    ribbon_group(ui, pal, "Belge Görünümleri", &mut rec, |ui| {
+        if big_btn(ui, pal, IconKind::NewDoc, "Yazdırma", "Düzeni", app.view_mode == ViewMode::PrintLayout, "Standart çok sayfalı A4 yazdırma düzeni").clicked() {
+            app.view_mode = ViewMode::PrintLayout;
+        }
+        if big_btn(ui, pal, IconKind::Template, "Okuma", "Modu", app.view_mode == ViewMode::ReadMode, "Rahat okuma düzeni").clicked() {
+            app.view_mode = ViewMode::ReadMode;
+        }
+        if big_btn(ui, pal, IconKind::PageSize, "Web", "Düzeni", app.view_mode == ViewMode::WebLayout, "Tam genişlikli akışkan web düzeni").clicked() {
+            app.view_mode = ViewMode::WebLayout;
+        }
+        if big_btn(ui, pal, IconKind::Table, "Yan Yana", "2 Sayfa", app.view_mode == ViewMode::SideBySide, "Geniş ekranda iki sayfayı yan yana görüntüle").clicked() {
+            app.view_mode = ViewMode::SideBySide;
+        }
         if big_btn(ui, pal, IconKind::PageSize, "Odak Modu", "(F11)", app.focus_mode, "Dikkat dağıtmayan tam sayfa yazım modu (F11)").clicked() {
             app.focus_mode = !app.focus_mode;
         }
@@ -1369,9 +1479,6 @@ fn draw_view_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
         if big_btn(ui, pal, IconKind::Theme, "Koyu", "Sayfa", app.settings.dark_page_in_dark_mode, "Koyu temada sayfa kağıdını koyu/beyaz değiştir (MS Word Mod Değiştir)").clicked() {
             app.settings.dark_page_in_dark_mode = !app.settings.dark_page_in_dark_mode;
             app.settings.save();
-        }
-        if big_btn(ui, pal, IconKind::Settings, "Ayarlar", "(Ctrl+,)", app.show_settings, "AnvilWrite Seçenekleri ve Temalar").clicked() {
-            app.show_settings = true;
         }
     });
     ribbon_group(ui, pal, "Göster", &mut rec, |ui| {
@@ -1979,6 +2086,40 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         if let Some(ps) = edit_ps {
                             app.open_style_editor(ps);
                             close_now = true;
+                        }
+                    }
+                    ActivePopup::CalloutPicker => {
+                        ui.set_width(228.0);
+                        ui.label(egui::RichText::new("Metin / Bilgi Kutusu Ekle").font(bold_font(11.5)));
+                        ui.add_space(4.0);
+                        for &kind in CalloutKind::ALL {
+                            let acc = rgb_to_c32(kind.accent_color());
+                            let (r, resp) = ui.allocate_exact_size(Vec2::new(216.0, 28.0), Sense::click());
+                            if resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                paint_hover_plate(ui.painter(), r, &pal, 4);
+                            }
+                            let bar = Rect::from_min_size(Pos2::new(r.min.x + 6.0, r.min.y + 5.0), Vec2::new(4.0, 18.0));
+                            ui.painter().rect_filled(bar, CornerRadius::same(2), acc);
+                            ui.painter().text(
+                                Pos2::new(bar.max.x + 10.0, r.center().y),
+                                Align2::LEFT_CENTER,
+                                kind.label_tr(),
+                                bold_font(11.2),
+                                pal.text_primary,
+                            );
+                            if resp.clicked() {
+                                app.snapshot_before_edit();
+                                let next = app.doc.insert_callout_after(
+                                    app.active_block,
+                                    kind,
+                                    kind.label_tr(),
+                                    "Buraya vurgulu bilgi veya açıklama metninizi yazabilirsiniz.",
+                                );
+                                app.active_block = next;
+                                app.status_message = format!("{} eklendi.", kind.label_tr());
+                                close_now = true;
+                            }
                         }
                     }
                     ActivePopup::None => {}

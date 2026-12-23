@@ -91,24 +91,168 @@ impl Paragraph {
         out
     }
 
-    /// Paragraf metnini tek parça günceller; mevcut baskın run stilini korur.
+    /// Paragraf metnini tek parça günceller; çoklu run varsa dokunulmayan run stillerini korur!
     pub fn set_plain_text_preserving_style(&mut self, new_text: String) {
-        let base_style = self
-            .runs
-            .first()
-            .map(|r| r.style.clone())
-            .unwrap_or_default();
+        self.sync_plain_text_smart(new_text);
+    }
+
+    /// Çoklu run'lı paragrafta yazım yaparken yalnızca değişen aralıktaki run'ı günceller,
+    /// diğer sözcüklerin kalın/italik/renk/vurgu stillerini 100% korur (gerçek MS Word davranışı!).
+    pub fn sync_plain_text_smart(&mut self, new_text: String) {
+        if self.runs.is_empty() {
+            self.runs.push(TextRun::new(new_text, TextStyle::default()));
+            return;
+        }
         if self.runs.len() == 1 {
             self.runs[0].text = new_text;
-        } else {
-            // Çoklu run varsa ve uzunluk değiştiyse ilk run stilini koruyarak birleştir
-            let current = self.plain_text();
-            if current == new_text {
-                return;
-            }
-            self.runs.clear();
-            self.runs.push(TextRun::new(new_text, base_style));
+            return;
         }
+        let old_text = self.plain_text();
+        if old_text == new_text {
+            return;
+        }
+        let old_chars: Vec<char> = old_text.chars().collect();
+        let new_chars: Vec<char> = new_text.chars().collect();
+        let mut prefix = 0usize;
+        while prefix < old_chars.len()
+            && prefix < new_chars.len()
+            && old_chars[prefix] == new_chars[prefix]
+        {
+            prefix += 1;
+        }
+        let mut suffix = 0usize;
+        while suffix < (old_chars.len() - prefix)
+            && suffix < (new_chars.len() - prefix)
+            && old_chars[old_chars.len() - 1 - suffix] == new_chars[new_chars.len() - 1 - suffix]
+        {
+            suffix += 1;
+        }
+        let old_mid_end = old_chars.len() - suffix;
+        let inserted: String = new_chars[prefix..new_chars.len() - suffix].iter().collect();
+
+        // Değişen `[prefix, old_mid_end)` aralığını run'lara yansıt, dışındakilere dokunma!
+        let mut rebuilt: Vec<TextRun> = Vec::with_capacity(self.runs.len() + 1);
+        let mut cursor = 0usize;
+        let mut inserted_done = false;
+        let fallback_style = self.primary_style();
+
+        for run in &self.runs {
+            let rchars: Vec<char> = run.text.chars().collect();
+            let rlen = rchars.len();
+            let rend = cursor + rlen;
+
+            if rend <= prefix {
+                rebuilt.push(run.clone());
+                if rend == prefix && !inserted_done && prefix == old_mid_end {
+                    rebuilt.push(TextRun::new(inserted.clone(), run.style.clone()));
+                    inserted_done = true;
+                }
+            } else if cursor >= old_mid_end {
+                if !inserted_done {
+                    rebuilt.push(TextRun::new(inserted.clone(), run.style.clone()));
+                    inserted_done = true;
+                }
+                rebuilt.push(run.clone());
+            } else {
+                let keep_l = prefix.saturating_sub(cursor).min(rlen);
+                let keep_r_start = old_mid_end.saturating_sub(cursor).min(rlen);
+                if keep_l > 0 {
+                    let s: String = rchars[..keep_l].iter().collect();
+                    rebuilt.push(TextRun::new(s, run.style.clone()));
+                }
+                if !inserted_done {
+                    if !inserted.is_empty() {
+                        rebuilt.push(TextRun::new(inserted.clone(), run.style.clone()));
+                    }
+                    inserted_done = true;
+                }
+                if keep_r_start < rlen {
+                    let s: String = rchars[keep_r_start..].iter().collect();
+                    rebuilt.push(TextRun::new(s, run.style.clone()));
+                }
+            }
+            cursor = rend;
+        }
+        if !inserted_done && !inserted.is_empty() {
+            rebuilt.push(TextRun::new(inserted, fallback_style.clone()));
+        }
+        if rebuilt.is_empty() {
+            rebuilt.push(TextRun::new("", fallback_style));
+        }
+        self.runs = rebuilt;
+        self.merge_adjacent_runs();
+    }
+
+    /// İmlecin bulunduğu karakter konumundan (`char_idx`) paragrafı ikiye böler; her iki parçada da
+    /// run stilleri korunur (MS Word Enter davranışı!).
+    pub fn split_at_char(
+        &mut self,
+        char_idx: usize,
+        new_id: u64,
+        default_font: &str,
+        default_size: f32,
+    ) -> Paragraph {
+        let mut left_runs: Vec<TextRun> = Vec::new();
+        let mut right_runs: Vec<TextRun> = Vec::new();
+        let mut cursor = 0usize;
+        let base_st = self.primary_style();
+
+        for run in &self.runs {
+            let rchars: Vec<char> = run.text.chars().collect();
+            let rlen = rchars.len();
+            let rend = cursor + rlen;
+            if rend <= char_idx {
+                left_runs.push(run.clone());
+            } else if cursor >= char_idx {
+                right_runs.push(run.clone());
+            } else {
+                let split_at = char_idx - cursor;
+                if split_at > 0 {
+                    left_runs.push(TextRun::new(
+                        rchars[..split_at].iter().collect::<String>(),
+                        run.style.clone(),
+                    ));
+                }
+                if split_at < rlen {
+                    right_runs.push(TextRun::new(
+                        rchars[split_at..].iter().collect::<String>(),
+                        run.style.clone(),
+                    ));
+                }
+            }
+            cursor = rend;
+        }
+
+        let right_empty = right_runs.iter().all(|r| r.text.is_empty());
+        if left_runs.is_empty() {
+            left_runs.push(TextRun::new("", base_st.clone()));
+        }
+        self.runs = left_runs;
+        self.merge_adjacent_runs();
+
+        let mut next = Paragraph::new(new_id);
+        next.alignment = self.alignment;
+        next.list_kind = self.list_kind;
+        next.list_level = self.list_level;
+        next.indent_left_pt = self.indent_left_pt;
+        next.line_spacing = self.line_spacing;
+        next.space_after_pt = self.space_after_pt;
+
+        if right_empty {
+            // Başlık sonunda Enter -> MS Word gibi otomatik Normal paragrafa geç!
+            let next_st = if self.style != ParagraphStyle::Normal {
+                next.style = ParagraphStyle::Normal;
+                TextStyle::with_defaults(default_font, default_size)
+            } else {
+                base_st
+            };
+            next.runs = vec![TextRun::new("", next_st)];
+        } else {
+            next.style = self.style;
+            next.runs = right_runs;
+            next.merge_adjacent_runs();
+        }
+        next
     }
 
     /// Paragraftaki baskın metin stilini döndürür.
@@ -401,6 +545,168 @@ impl TableBlock {
         }
     }
 
+    /// Belirli satırın üstüne veya altına yeni satır ekler.
+    pub fn insert_row_at(&mut self, idx: usize) {
+        let cols = self.col_count().max(1);
+        let at = idx.min(self.rows.len());
+        self.rows.insert(at, vec![TableCell::default(); cols]);
+    }
+
+    /// Belirli satırı siler (en az 1 satır korunur).
+    pub fn remove_row_at(&mut self, idx: usize) {
+        if self.rows.len() > 1 && idx < self.rows.len() {
+            self.rows.remove(idx);
+        }
+    }
+
+    /// Belirli sütunu ekler.
+    pub fn insert_col_at(&mut self, idx: usize) {
+        if self.col_count() >= 20 {
+            return;
+        }
+        for (r_idx, row) in self.rows.iter_mut().enumerate() {
+            let at = idx.min(row.len());
+            let mut cell = TableCell::default();
+            if r_idx == 0 && self.header_row {
+                cell.bold = true;
+                cell.shading = Some(ColorRgb::new(235, 241, 250));
+            }
+            row.insert(at, cell);
+        }
+    }
+
+    /// Belirli sütunu siler (en az 1 sütun korunur).
+    pub fn remove_col_at(&mut self, idx: usize) {
+        if self.col_count() > 1 {
+            for row in &mut self.rows {
+                if idx < row.len() {
+                    row.remove(idx);
+                }
+            }
+        }
+    }
+
+    /// MS Word Tablo Tasarımı hazır stil şablonunu uygular.
+    pub fn apply_preset(&mut self, preset: TableStylePreset) {
+        for (r_idx, row) in self.rows.iter_mut().enumerate() {
+            for cell in row.iter_mut() {
+                match preset {
+                    TableStylePreset::PlainGrid => {
+                        self.show_borders = true;
+                        cell.bold = r_idx == 0 && self.header_row;
+                        cell.shading = None;
+                    }
+                    TableStylePreset::ClassicBlue => {
+                        self.show_borders = true;
+                        cell.bold = r_idx == 0 && self.header_row;
+                        cell.shading = if r_idx == 0 && self.header_row {
+                            Some(ColorRgb::new(217, 232, 248))
+                        } else if r_idx % 2 == 0 {
+                            Some(ColorRgb::new(245, 248, 252))
+                        } else {
+                            None
+                        };
+                    }
+                    TableStylePreset::CorporateNavy => {
+                        self.show_borders = true;
+                        cell.bold = r_idx == 0 && self.header_row;
+                        cell.shading = if r_idx == 0 && self.header_row {
+                            Some(ColorRgb::new(206, 222, 244))
+                        } else {
+                            None
+                        };
+                    }
+                    TableStylePreset::AcademicApa7 => {
+                        self.show_borders = false;
+                        cell.bold = r_idx == 0 && self.header_row;
+                        cell.shading = if r_idx == 0 && self.header_row {
+                            Some(ColorRgb::new(244, 246, 249))
+                        } else {
+                            None
+                        };
+                    }
+                    TableStylePreset::ZebraStriped => {
+                        self.show_borders = true;
+                        cell.bold = r_idx == 0 && self.header_row;
+                        cell.shading = if r_idx == 0 && self.header_row {
+                            Some(ColorRgb::new(226, 232, 240))
+                        } else if r_idx % 2 == 1 {
+                            Some(ColorRgb::new(248, 250, 252))
+                        } else {
+                            None
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    /// Tabloyu belirli bir sütuna göre sıralar (başlık satırı korunur!).
+    pub fn sort_by_column(&mut self, col_idx: usize, ascending: bool) {
+        let start = if self.header_row && self.rows.len() > 1 {
+            1
+        } else {
+            0
+        };
+        if self.rows.len() <= start + 1 || col_idx >= self.col_count() {
+            return;
+        }
+        self.rows[start..].sort_by(|a, b| {
+            let ta = a.get(col_idx).map(|c| c.text.trim()).unwrap_or("");
+            let tb = b.get(col_idx).map(|c| c.text.trim()).unwrap_or("");
+            let ord = match (parse_table_number(ta), parse_table_number(tb)) {
+                (Some(na), Some(nb)) => na.partial_cmp(&nb).unwrap_or(std::cmp::Ordering::Equal),
+                _ => ta.to_lowercase().cmp(&tb.to_lowercase()),
+            };
+            if ascending { ord } else { ord.reverse() }
+        });
+    }
+
+    /// MS Word `Tablo → Düzen → Formül` motoru (`=SUM(ABOVE)`, `=TOPLA(YUKARI)`, `=AVERAGE(ABOVE)`,
+    /// `=ORTALAMA(YUKARI)`, `=COUNT(ABOVE)`, `=SAY(YUKARI)`, `=MIN(ABOVE)`, `=MAX(ABOVE)`, `=SUM(LEFT)`).
+    pub fn evaluate_formula(&self, row: usize, col: usize, formula: &str) -> Option<String> {
+        let f = formula.trim().to_uppercase();
+        let f = f.strip_prefix('=').unwrap_or(&f).trim();
+        let (fn_name, arg) = f.split_once('(')?;
+        let fn_name = fn_name.trim();
+        let arg = arg.trim_end_matches(')').trim();
+
+        let nums: Vec<f64> = match arg {
+            "ABOVE" | "YUKARI" | "ÜST" => (0..row)
+                .filter_map(|r| self.rows.get(r).and_then(|rw| rw.get(col)))
+                .filter_map(|c| parse_table_number(&c.text))
+                .collect(),
+            "LEFT" | "SOL" => (0..col)
+                .filter_map(|c| self.rows.get(row).and_then(|rw| rw.get(c)))
+                .filter_map(|c| parse_table_number(&c.text))
+                .collect(),
+            _ => return None,
+        };
+
+        let val = match fn_name {
+            "SUM" | "TOPLA" => nums.iter().sum::<f64>(),
+            "AVERAGE" | "ORTALAMA" => {
+                if nums.is_empty() {
+                    0.0
+                } else {
+                    nums.iter().sum::<f64>() / nums.len() as f64
+                }
+            }
+            "COUNT" | "SAY" => nums.len() as f64,
+            "MIN" | "MİN" => nums.iter().copied().fold(f64::INFINITY, f64::min),
+            "MAX" | "MAK" => nums.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            _ => return None,
+        };
+        if !val.is_finite() {
+            return Some("0".to_string());
+        }
+        if (val - val.round()).abs() < 1e-6 {
+            Some(format!("{}", val.round() as i64))
+        } else {
+            Some(format!("{:.2}", val))
+        }
+    }
+
     pub fn word_count(&self) -> usize {
         self.rows
             .iter()
@@ -450,6 +756,111 @@ impl ImageBlock {
     }
 }
 
+/// MS Word hazır Tablo Tasarımı şablonları.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableStylePreset {
+    PlainGrid,
+    ClassicBlue,
+    CorporateNavy,
+    AcademicApa7,
+    ZebraStriped,
+}
+
+impl TableStylePreset {
+    pub const ALL: &'static [TableStylePreset] = &[
+        Self::PlainGrid,
+        Self::ClassicBlue,
+        Self::CorporateNavy,
+        Self::AcademicApa7,
+        Self::ZebraStriped,
+    ];
+
+    pub fn label_tr(self) -> &'static str {
+        match self {
+            Self::PlainGrid => "Düz Kılavuz",
+            Self::ClassicBlue => "Klasik Mavi",
+            Self::CorporateNavy => "Kurumsal Lacivert",
+            Self::AcademicApa7 => "Akademik (APA 7)",
+            Self::ZebraStriped => "Zebra Satırlı",
+        }
+    }
+}
+
+/// MS Word Metin Kutusu / Bilgi Kutusu (Callout / Text Box) türü.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CalloutKind {
+    #[default]
+    Note,
+    Tip,
+    Warning,
+    Important,
+    TextBox,
+}
+
+impl CalloutKind {
+    pub const ALL: &'static [CalloutKind] = &[
+        Self::Note,
+        Self::Tip,
+        Self::Warning,
+        Self::Important,
+        Self::TextBox,
+    ];
+
+    pub fn label_tr(self) -> &'static str {
+        match self {
+            Self::Note => "Bilgi Notu",
+            Self::Tip => "İpucu Kutusu",
+            Self::Warning => "Uyarı Kutusu",
+            Self::Important => "Önemli Vurgu",
+            Self::TextBox => "Özel Metin Kutusu",
+        }
+    }
+
+    pub fn accent_color(self) -> ColorRgb {
+        match self {
+            Self::Note => ColorRgb::WORD_BLUE,
+            Self::Tip => ColorRgb::new(16, 124, 65),
+            Self::Warning => ColorRgb::new(180, 83, 9),
+            Self::Important => ColorRgb::new(107, 33, 168),
+            Self::TextBox => ColorRgb::new(71, 85, 105),
+        }
+    }
+
+    pub fn bg_color(self) -> ColorRgb {
+        match self {
+            Self::Note => ColorRgb::new(236, 243, 252),
+            Self::Tip => ColorRgb::new(236, 250, 242),
+            Self::Warning => ColorRgb::new(254, 246, 232),
+            Self::Important => ColorRgb::new(245, 238, 254),
+            Self::TextBox => ColorRgb::new(248, 250, 252),
+        }
+    }
+}
+
+/// MS Word tarzı kenarlıklı ve dolgulu Metin Kutusu / Bilgi Kutusu bloğu.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CalloutBlock {
+    pub id: u64,
+    pub kind: CalloutKind,
+    pub title: String,
+    pub body: String,
+    pub alignment: Alignment,
+}
+
+impl CalloutBlock {
+    pub fn word_count(&self) -> usize {
+        self.title.split_whitespace().count() + self.body.split_whitespace().count()
+    }
+}
+
+fn parse_table_number(s: &str) -> Option<f64> {
+    let cleaned: String = s
+        .trim()
+        .replace(['₺', '€', '$', '%', ' '], "")
+        .replace(',', ".");
+    cleaned.parse::<f64>().ok()
+}
+
 /// Belge gövdesindeki üst düzey blok öğeleri.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Block {
@@ -458,6 +869,7 @@ pub enum Block {
     HorizontalRule,
     Table(TableBlock),
     Image(ImageBlock),
+    Callout(CalloutBlock),
 }
 
 impl Block {
@@ -499,6 +911,20 @@ impl Block {
     pub fn as_image_mut(&mut self) -> Option<&mut ImageBlock> {
         match self {
             Block::Image(im) => Some(im),
+            _ => None,
+        }
+    }
+
+    pub fn as_callout(&self) -> Option<&CalloutBlock> {
+        match self {
+            Block::Callout(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    pub fn as_callout_mut(&mut self) -> Option<&mut CalloutBlock> {
+        match self {
+            Block::Callout(c) => Some(c),
             _ => None,
         }
     }
@@ -569,6 +995,14 @@ pub struct Document {
     /// Belgeye özel düzenlenmiş stil tanımları (MS Word "Stili Değiştir" — `styles.xml` ile uyumlu).
     #[serde(default)]
     pub style_overrides: BTreeMap<ParagraphStyle, StyleDefinition>,
+    /// Belge meta verisi: Konu ve Anahtar Kelimeler (`docProps/core.xml`).
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub keywords: String,
+    /// Salt Okunur / Belgeyi Koru kipi (MS Word Belgeyi Koru).
+    #[serde(default)]
+    pub read_only: bool,
     next_id: u64,
 }
 
@@ -604,6 +1038,9 @@ impl Document {
             citation_style: CitationStyle::Apa7,
             sources: Vec::new(),
             style_overrides: BTreeMap::new(),
+            subject: String::new(),
+            keywords: String::new(),
+            read_only: false,
             next_id: 2,
         }
     }
@@ -812,6 +1249,166 @@ impl Document {
         insert_at
     }
 
+    /// Aktif paragrafı karakter imleç konumundan (`char_idx`) ikiye böler (MS Word Enter akıcılığı).
+    pub fn split_paragraph_at(&mut self, block_idx: usize, char_idx: usize) -> usize {
+        if block_idx >= self.blocks.len() {
+            return self.insert_paragraph_after(block_idx, false);
+        }
+        let new_id = self.alloc_id();
+        let df = self.default_font.clone();
+        let ds = self.default_font_size;
+        let Some(next_p) = self.blocks[block_idx]
+            .as_paragraph_mut()
+            .map(|p| p.split_at_char(char_idx, new_id, &df, ds))
+        else {
+            return self.insert_paragraph_after(block_idx, false);
+        };
+        let insert_at = block_idx + 1;
+        self.blocks.insert(insert_at, Block::Paragraph(next_p));
+        insert_at
+    }
+
+    /// Belirli indeksin sonrasına MS Word Metin Kutusu / Bilgi Kutusu (Callout) ekler.
+    pub fn insert_callout_after(
+        &mut self,
+        after_idx: usize,
+        kind: CalloutKind,
+        title: impl Into<String>,
+        body: impl Into<String>,
+    ) -> usize {
+        let id = self.alloc_id();
+        let insert_at = (after_idx + 1).min(self.blocks.len());
+        self.blocks.insert(
+            insert_at,
+            Block::Callout(CalloutBlock {
+                id,
+                kind,
+                title: title.into(),
+                body: body.into(),
+                alignment: Alignment::Left,
+            }),
+        );
+        if insert_at + 1 == self.blocks.len() {
+            self.insert_paragraph_after(insert_at, false);
+        }
+        insert_at
+    }
+
+    /// Belgedeki tüm başlıklı tablolardan gerçek sayfa numaralı **TABLOLAR LİSTESİ** üretir.
+    pub fn insert_or_update_list_of_tables(&mut self) -> usize {
+        self.remove_generated_list_section("TABLOLAR LİSTESİ");
+        let (page_map, _) = self.compute_block_page_map();
+        let mut entries: Vec<(String, usize)> = Vec::new();
+        for (idx, b) in self.blocks.iter().enumerate() {
+            if let Block::Table(t) = b {
+                let lbl = if t.caption.trim().is_empty() {
+                    format!("Tablo {} ({}×{})", entries.len() + 1, t.rows.len(), t.col_count())
+                } else {
+                    t.caption.trim().to_string()
+                };
+                entries.push((lbl, page_map.get(idx).copied().unwrap_or(1)));
+            }
+        }
+        self.insert_generated_list_section("TABLOLAR LİSTESİ", &entries)
+    }
+
+    /// Belgedeki tüm görsellerden gerçek sayfa numaralı **ŞEKİLLER LİSTESİ** üretir.
+    pub fn insert_or_update_list_of_figures(&mut self) -> usize {
+        self.remove_generated_list_section("ŞEKİLLER LİSTESİ");
+        let (page_map, _) = self.compute_block_page_map();
+        let mut entries: Vec<(String, usize)> = Vec::new();
+        for (idx, b) in self.blocks.iter().enumerate() {
+            if let Block::Image(im) = b {
+                let lbl = if im.caption.trim().is_empty() {
+                    format!("Şekil {}: {}", entries.len() + 1, im.filename)
+                } else {
+                    im.caption.trim().to_string()
+                };
+                entries.push((lbl, page_map.get(idx).copied().unwrap_or(1)));
+            }
+        }
+        self.insert_generated_list_section("ŞEKİLLER LİSTESİ", &entries)
+    }
+
+    /// Çapraz başvuru (Cross-Reference) eklenebilecek tüm başlık, tablo ve şekilleri sayfa numaralarıyla döndürür.
+    pub fn cross_reference_targets(&self) -> Vec<(String, usize)> {
+        let (page_map, _) = self.compute_block_page_map();
+        let mut out = Vec::new();
+        for h in self.heading_outline() {
+            out.push((format!("Bölüm: {}", h.text), h.page_number));
+        }
+        let mut t_num = 0usize;
+        let mut f_num = 0usize;
+        for (idx, b) in self.blocks.iter().enumerate() {
+            let pg = page_map.get(idx).copied().unwrap_or(1);
+            match b {
+                Block::Table(t) => {
+                    t_num += 1;
+                    let name = if t.caption.trim().is_empty() {
+                        format!("Tablo {}", t_num)
+                    } else {
+                        t.caption.trim().to_string()
+                    };
+                    out.push((name, pg));
+                }
+                Block::Image(im) => {
+                    f_num += 1;
+                    let name = if im.caption.trim().is_empty() {
+                        format!("Şekil {}", f_num)
+                    } else {
+                        im.caption.trim().to_string()
+                    };
+                    out.push((name, pg));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn remove_generated_list_section(&mut self, header_title: &str) {
+        if let Some(start) = self.blocks.iter().position(|b| {
+            b.as_paragraph()
+                .map(|p| p.plain_text().trim().eq_ignore_ascii_case(header_title))
+                .unwrap_or(false)
+        }) {
+            let mut end = start + 1;
+            while end < self.blocks.len() {
+                if let Some(p) = self.blocks[end].as_paragraph() {
+                    if p.shading == Some(ColorRgb::new(244, 247, 252)) {
+                        end += 1;
+                        continue;
+                    }
+                }
+                break;
+            }
+            self.blocks.drain(start..end);
+        }
+    }
+
+    fn insert_generated_list_section(&mut self, header_title: &str, entries: &[(String, usize)]) -> usize {
+        let idx = self.push_paragraph(header_title, ParagraphStyle::Heading2);
+        if let Some(p) = self.blocks[idx].as_paragraph_mut() {
+            p.shading = Some(ColorRgb::new(244, 247, 252));
+        }
+        if entries.is_empty() {
+            let e = self.push_paragraph("(Belgede henüz ilgili öğe bulunmuyor.)", ParagraphStyle::Normal);
+            if let Some(p) = self.blocks[e].as_paragraph_mut() {
+                p.shading = Some(ColorRgb::new(244, 247, 252));
+            }
+            return 0;
+        }
+        for (lbl, pg) in entries {
+            let e = self.push_paragraph(format!("{}  ············  Sayfa {}", lbl, pg), ParagraphStyle::Normal);
+            if let Some(p) = self.blocks[e].as_paragraph_mut() {
+                p.shading = Some(ColorRgb::new(244, 247, 252));
+                p.space_before_pt = 1.5;
+                p.space_after_pt = 2.5;
+            }
+        }
+        entries.len()
+    }
+
     /// Belirli indeksin sonrasına gömülü görsel ekler ve görsel indeksini döndürür.
     pub fn insert_image_after(
         &mut self,
@@ -913,6 +1510,16 @@ impl Document {
                     page_map.push(page);
                     y_acc += block_h;
                 }
+                Block::Callout(cb) => {
+                    let lines = (cb.body.chars().count().max(1) as f32 / 72.0).ceil().max(1.0);
+                    let block_h = 44.0 + lines * 18.0;
+                    if y_acc > 1.0 && y_acc + block_h > usable_h {
+                        page += 1;
+                        y_acc = 0.0;
+                    }
+                    page_map.push(page);
+                    y_acc += block_h;
+                }
                 Block::Paragraph(p) => {
                     if p.page_break_before && y_acc > 1.0 {
                         page += 1;
@@ -956,6 +1563,8 @@ impl Document {
                     let t = plain.trim();
                     // İçindekiler, Özet ve Kaynakça başlıkları akademik kural gereği numaralanmaz
                     if t.eq_ignore_ascii_case("İÇİNDEKİLER")
+                        || t.eq_ignore_ascii_case("TABLOLAR LİSTESİ")
+                        || t.eq_ignore_ascii_case("ŞEKİLLER LİSTESİ")
                         || t.eq_ignore_ascii_case("KAYNAKÇA")
                         || t.eq_ignore_ascii_case("ÖZET")
                         || t.eq_ignore_ascii_case("ABSTRACT")
@@ -1370,6 +1979,17 @@ impl Document {
                 Block::Image(im) => {
                     stats.words += im.caption.split_whitespace().count();
                 }
+                Block::Callout(cb) => {
+                    stats.words += cb.word_count();
+                    let chars = cb.title.chars().count() + cb.body.chars().count();
+                    stats.chars_with_spaces += chars;
+                    stats.chars_no_spaces += cb
+                        .title
+                        .chars()
+                        .chain(cb.body.chars())
+                        .filter(|c| !c.is_whitespace())
+                        .count();
+                }
                 Block::Paragraph(p) => {
                     stats.paragraphs += 1;
                     let chars = p.char_count();
@@ -1538,6 +2158,9 @@ impl Document {
                     if !im.caption.is_empty() {
                         out.push_str(&format!(" — {}", im.caption));
                     }
+                }
+                Block::Callout(cb) => {
+                    out.push_str(&format!("[{}] {}: {}", cb.kind.label_tr(), cb.title, cb.body));
                 }
             }
         }

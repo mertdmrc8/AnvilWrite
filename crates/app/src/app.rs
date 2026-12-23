@@ -7,8 +7,8 @@ use std::time::Instant;
 
 use anvilwrite_core::{
     Alignment, Block, CaseTransform, ChangeKind, DiffLine, Document, DocumentStats,
-    DocumentTemplate, FindReplaceOptions, ListKind, ParagraphStyle, SearchMatch, StyleDefinition,
-    TextStyle, UndoHistory,
+    DocumentTemplate, FindReplaceOptions, ListKind, MailMergeData, ParagraphStyle, SearchMatch,
+    SpellChecker, SpellIssue, StyleDefinition, TextStyle, UndoHistory,
 };
 use anvilwrite_io::{open_document, save_document};
 use egui::{Color32, CornerRadius, Key, Pos2, Rect, Stroke, Vec2};
@@ -109,6 +109,27 @@ pub enum ActivePopup {
     DocSpacingPicker,
     ZoomPicker,
     StylesGalleryPicker,
+    CalloutPicker,
+}
+
+/// MS Word 365 Görünüm Modları.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewMode {
+    PrintLayout,
+    ReadMode,
+    WebLayout,
+    SideBySide,
+}
+
+impl ViewMode {
+    pub fn label_tr(self) -> &'static str {
+        match self {
+            Self::PrintLayout => "Yazdırma Düzeni",
+            Self::ReadMode => "Okuma Modu",
+            Self::WebLayout => "Web Düzeni",
+            Self::SideBySide => "Yan Yana (2 Sayfa)",
+        }
+    }
 }
 
 /// Çoklu sekmede bekleyen arka plan belgesi durumu.
@@ -164,9 +185,14 @@ pub struct AnvilWriteApp {
     pub stats_dirty: bool,
 
     pub active_block: usize,
+    pub active_cursor_char: usize,
+    pub active_selection: Option<(usize, usize)>,
+    pub active_table_cell: Option<(usize, usize, usize)>,
     pub scroll_to_block: Option<usize>,
     pub focus_block: Option<usize>,
     pub format_painter: Option<TextStyle>,
+    pub view_mode: ViewMode,
+    pub nav_search_query: String,
 
     pub active_tab: RibbonTab,
     pub active_popup: ActivePopup,
@@ -202,6 +228,18 @@ pub struct AnvilWriteApp {
     pub editing_style_kind: ParagraphStyle,
     pub editing_style_draft: StyleDefinition,
     pub style_editor_update_existing: bool,
+    pub spell_checker: SpellChecker,
+    pub spell_issues: Vec<SpellIssue>,
+    pub show_spellcheck_modal: bool,
+    pub show_mail_merge_modal: bool,
+    pub mail_merge_data: MailMergeData,
+    pub mail_merge_preview_idx: usize,
+    pub show_doc_info_modal: bool,
+    pub show_cross_ref_modal: bool,
+    pub show_tell_me_palette: bool,
+    pub tell_me_query: String,
+    pub tell_me_selected: usize,
+    pub show_shortcuts_modal: bool,
     pub show_hyperlink: bool,
     pub show_templates: bool,
     pub show_review_panel: bool,
@@ -273,6 +311,10 @@ impl AnvilWriteApp {
         doc.page_setup.size = settings.default_page_size;
 
         let stats = doc.compute_stats();
+        let mut spell_checker = SpellChecker::new();
+        if !cfg!(test) {
+            spell_checker.load_user_words(AppSettings::load_user_dictionary());
+        }
         let mut app = Self {
             doc,
             file_path: None,
@@ -281,9 +323,14 @@ impl AnvilWriteApp {
             stats,
             stats_dirty: false,
             active_block: 0,
+            active_cursor_char: 0,
+            active_selection: None,
+            active_table_cell: None,
             scroll_to_block: None,
             focus_block: Some(0),
             format_painter: None,
+            view_mode: ViewMode::PrintLayout,
+            nav_search_query: String::new(),
             active_tab: RibbonTab::Home,
             active_popup: ActivePopup::None,
             popup_anchor: Pos2::ZERO,
@@ -314,6 +361,18 @@ impl AnvilWriteApp {
             editing_style_kind: ParagraphStyle::Heading1,
             editing_style_draft: StyleDefinition::default_for(ParagraphStyle::Heading1),
             style_editor_update_existing: true,
+            spell_checker,
+            spell_issues: Vec::new(),
+            show_spellcheck_modal: false,
+            show_mail_merge_modal: false,
+            mail_merge_data: MailMergeData::sample(),
+            mail_merge_preview_idx: 0,
+            show_doc_info_modal: false,
+            show_cross_ref_modal: false,
+            show_tell_me_palette: false,
+            tell_me_query: String::new(),
+            tell_me_selected: 0,
+            show_shortcuts_modal: false,
             show_hyperlink: false,
             show_templates: false,
             show_review_panel: false,
@@ -674,6 +733,11 @@ impl AnvilWriteApp {
     }
 
     pub fn mutate_active_paragraph_style(&mut self, mut f: impl FnMut(&mut TextStyle)) {
+        if self.doc.read_only {
+            self.status_message =
+                "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            return;
+        }
         if self.active_block >= self.doc.blocks.len() {
             return;
         }
@@ -681,8 +745,74 @@ impl AnvilWriteApp {
             return;
         }
         self.snapshot_before_edit();
+        let sel = self.active_selection;
         if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {
+            if let Some((start, end)) = sel {
+                if start < end {
+                    p.apply_style_range(start, end, &mut f);
+                    return;
+                }
+            }
             p.apply_style_all(&mut f);
+        }
+    }
+
+    /// Belge genelinde Yazım Denetimini (F7) çalıştırır ve paneli açar.
+    pub fn run_spellcheck_and_open(&mut self) {
+        self.spell_issues = self.spell_checker.check_document(&self.doc);
+        self.show_spellcheck_modal = true;
+        self.status_message = if self.spell_issues.is_empty() {
+            "Yazım denetimi tamamlandı — hata bulunamadı!".to_string()
+        } else {
+            format!("Yazım denetimi: {} olası yazım sorunu bulundu.", self.spell_issues.len())
+        };
+    }
+
+    /// Yazım hatasını seçilen öneriyle değiştirir.
+    pub fn apply_spell_fix(&mut self, issue_idx: usize, replacement: &str) {
+        let Some(issue) = self.spell_issues.get(issue_idx).cloned() else {
+            return;
+        };
+        if self
+            .doc
+            .blocks
+            .get(issue.block_index)
+            .and_then(|b| b.as_paragraph())
+            .is_some()
+        {
+            self.snapshot_before_edit();
+            if let Some(pm) = self.doc.blocks[issue.block_index].as_paragraph_mut() {
+                let chars: Vec<char> = pm.plain_text().chars().collect();
+                if issue.char_end <= chars.len() {
+                    let mut next = String::new();
+                    next.extend(&chars[..issue.char_start]);
+                    next.push_str(replacement);
+                    next.extend(&chars[issue.char_end..]);
+                    pm.sync_plain_text_smart(next);
+                }
+            }
+            self.spell_issues = self.spell_checker.check_document(&self.doc);
+            self.status_message = format!("'{}' → '{}' olarak düzeltildi.", issue.word, replacement);
+        }
+    }
+
+    /// CSV dosyası seçerek Adres Mektup Birleştirme (Mail Merge) veri kaynağını yükler.
+    pub fn load_mail_merge_csv_dialog(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Mail Merge Veri Kaynağı Seç (CSV)")
+            .add_filter("CSV Dosyaları (*.csv, *.txt)", &["csv", "txt"])
+            .pick_file()
+        {
+            if let Ok(tmp_doc) = anvilwrite_io::text_formats::read_txt(&path) {
+                let text = tmp_doc.to_plain_text();
+                self.mail_merge_data = MailMergeData::parse_csv(&text);
+                self.mail_merge_preview_idx = 0;
+                self.status_message = format!(
+                    "Mail Merge CSV yüklendi: {} kayıt, {} sütun.",
+                    self.mail_merge_data.rows.len(),
+                    self.mail_merge_data.headers.len()
+                );
+            }
         }
     }
 
@@ -1119,8 +1249,21 @@ impl AnvilWriteApp {
             return;
         }
 
+        // Alt+Q: MS Word "Ne yapmak istiyorsunuz?" Akıllı Komut Paleti!
+        let alt_only = ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl);
+        if alt_only && ctx.input(|i| i.key_pressed(Key::Q)) {
+            self.show_tell_me_palette = !self.show_tell_me_palette;
+            self.tell_me_query.clear();
+            self.tell_me_selected = 0;
+            return;
+        }
+
         if !ctrl {
-            if ctx.input(|i| i.key_pressed(Key::F11)) {
+            if ctx.input(|i| i.key_pressed(Key::F1)) {
+                self.show_shortcuts_modal = !self.show_shortcuts_modal;
+            } else if ctx.input(|i| i.key_pressed(Key::F7)) {
+                self.run_spellcheck_and_open();
+            } else if ctx.input(|i| i.key_pressed(Key::F11)) {
                 self.focus_mode = !self.focus_mode;
             } else if ctx.input(|i| i.key_pressed(Key::F12)) {
                 self.save_as_dialog();
@@ -1146,6 +1289,7 @@ impl AnvilWriteApp {
                 self.format_painter = None;
                 self.editing_header = false;
                 self.editing_footer = false;
+                self.show_tell_me_palette = false;
                 if self.focus_mode {
                     self.focus_mode = false;
                 }
@@ -1637,8 +1781,15 @@ impl AnvilWriteApp {
                             used += 95.0;
                         }
 
-                        // Türkçe dil etiketi
-                        if avail_right - used > 100.0 {
+                        // Türkçe dil + aktif Görünüm Modu etiketi
+                        if avail_right - used > 150.0 {
+                            ui.label(
+                                egui::RichText::new(format!("{}  |  Türkçe (TR)", self.view_mode.label_tr()))
+                                    .font(regular_font(10.5))
+                                    .color(pal.text_muted),
+                            );
+                            used += 145.0;
+                        } else if avail_right - used > 100.0 {
                             ui.label(
                                 egui::RichText::new("Türkçe (TR)")
                                     .font(regular_font(10.5))

@@ -170,6 +170,10 @@ fn parse_core_props(xml: &str, doc: &mut Document) {
                             doc.title = s.to_string();
                         } else if cur_tag == "creator" {
                             doc.author = s.to_string();
+                        } else if cur_tag == "subject" {
+                            doc.subject = s.to_string();
+                        } else if cur_tag == "keywords" {
+                            doc.keywords = s.to_string();
                         }
                     }
                 }

@@ -208,6 +208,9 @@ pub fn write_markdown(doc: &Document, path: &Path) -> Result<(), IoError> {
             Block::Image(im) => {
                 out.push_str(&format!("![{}]({})\n\n", im.caption, im.filename));
             }
+            Block::Callout(cb) => {
+                out.push_str(&format!("> **{}**: {}\n\n", cb.title, cb.body));
+            }
             Block::Paragraph(p) => {
                 let prefix = match p.style {
                     ParagraphStyle::Title | ParagraphStyle::Heading1 => "# ".to_string(),
@@ -402,6 +405,18 @@ pub fn write_printable_html(doc: &Document, path: &Path) -> Result<(), IoError> 
                     html.push_str("</div>");
                 }
                 html.push_str("</div>");
+            }
+            Block::Callout(cb) => {
+                let acc = cb.kind.accent_color().to_hex();
+                let bg = cb.kind.bg_color().to_hex();
+                html.push_str(&format!(
+                    "<div style=\"border:1px solid #{a};border-left:4px solid #{a};background:#{b};padding:10px 14px;border-radius:6px;margin:10pt 0;\"><div style=\"font-weight:700;color:#{a};margin-bottom:4px;\">",
+                    a = acc, b = bg
+                ));
+                push_xml_escaped(&mut html, if cb.title.trim().is_empty() { cb.kind.label_tr() } else { cb.title.trim() });
+                html.push_str("</div><div>");
+                push_xml_escaped(&mut html, &cb.body);
+                html.push_str("</div></div>");
             }
             Block::Paragraph(p) => {
                 let tag = match p.style {

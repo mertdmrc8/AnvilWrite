@@ -186,9 +186,13 @@ fn build_core_props(doc: &Document) -> String {
     s.push_str(r#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">"#);
     s.push_str("<dc:title>");
     push_xml_escaped(&mut s, &doc.title);
-    s.push_str("</dc:title><dc:creator>");
+    s.push_str("</dc:title><dc:subject>");
+    push_xml_escaped(&mut s, &doc.subject);
+    s.push_str("</dc:subject><dc:creator>");
     push_xml_escaped(&mut s, &doc.author);
-    s.push_str("</dc:creator></cp:coreProperties>");
+    s.push_str("</dc:creator><cp:keywords>");
+    push_xml_escaped(&mut s, &doc.keywords);
+    s.push_str("</cp:keywords></cp:coreProperties>");
     s
 }
 
@@ -420,6 +424,7 @@ fn write_document_xml<W: Write>(
                     write_image_xml(&mut chunk, im, rid, (b_idx + 1) as u32);
                 }
             }
+            Block::Callout(cb) => write_callout_xml(&mut chunk, cb),
         }
         if chunk.len() >= 48 * 1024 {
             w.write_all(chunk.as_bytes())?;
@@ -673,6 +678,19 @@ fn write_image_xml(out: &mut String, im: &ImageBlock, rid: &str, doc_pr_id: u32)
         push_xml_escaped(out, im.caption.trim());
         out.push_str("</w:t></w:r></w:p>");
     }
+}
+
+fn write_callout_xml(out: &mut String, cb: &anvilwrite_core::CalloutBlock) {
+    let acc = cb.kind.accent_color().to_hex();
+    let bg = cb.kind.bg_color().to_hex();
+    out.push_str(&format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders><w:top w:val="single" w:sz="6" w:space="0" w:color="{a}"/><w:left w:val="single" w:sz="24" w:space="0" w:color="{a}"/><w:bottom w:val="single" w:sz="6" w:space="0" w:color="{a}"/><w:right w:val="single" w:sz="6" w:space="0" w:color="{a}"/></w:tblBorders><w:tblCellMar><w:top w:w="120" w:type="dxa"/><w:left w:w="180" w:type="dxa"/><w:bottom w:w="120" w:type="dxa"/><w:right w:w="180" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="9000" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="{b}"/></w:tcPr><w:p><w:pPr><w:spacing w:before="0" w:after="60"/></w:pPr><w:r><w:rPr><w:b/><w:color w:val="{a}"/><w:sz w:val="22"/></w:rPr><w:t xml:space="preserve">"#,
+        a = acc, b = bg
+    ));
+    push_xml_escaped(out, if cb.title.trim().is_empty() { cb.kind.label_tr() } else { cb.title.trim() });
+    out.push_str(r#"</w:t></w:r></w:p><w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr><w:r><w:rPr><w:sz w:val="21"/></w:rPr><w:t xml:space="preserve">"#);
+    push_xml_escaped(out, &cb.body);
+    out.push_str("</w:t></w:r></w:p></w:tc></w:tr></w:tbl>");
 }
 
 fn write_run_xml(out: &mut String, run: &TextRun, is_hyperlink: bool) {

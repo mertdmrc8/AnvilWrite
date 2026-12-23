@@ -24,6 +24,8 @@ pub struct AppSettings {
     pub confirm_unsaved_on_close: bool,
     pub auto_check_updates: bool,
     pub auto_recover_minutes: u32,
+    pub auto_format_as_you_type: bool,
+    pub live_spellcheck: bool,
     pub recent_files: Vec<String>,
 }
 
@@ -44,12 +46,39 @@ impl Default for AppSettings {
             confirm_unsaved_on_close: true,
             auto_check_updates: true,
             auto_recover_minutes: 5,
+            auto_format_as_you_type: true,
+            live_spellcheck: true,
             recent_files: Vec::new(),
         }
     }
 }
 
 impl AppSettings {
+    pub fn user_dict_path() -> PathBuf {
+        let base = std::env::var("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| std::env::temp_dir());
+        base.join("AnvilWrite").join("user_dict.txt")
+    }
+
+    pub fn load_user_dictionary() -> Vec<String> {
+        fs::read_to_string(Self::user_dict_path())
+            .map(|s| {
+                s.lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn save_user_dictionary(words: &[String]) {
+        let path = Self::user_dict_path();
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(path, words.join("\n"));
+    }
     pub fn config_path() -> PathBuf {
         let base = std::env::var("LOCALAPPDATA")
             .map(PathBuf::from)

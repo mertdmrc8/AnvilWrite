@@ -1,12 +1,13 @@
 //! AnvilWrite Modalları: Bul & Değiştir, Sözcük Sayımı, Üst/Alt Bilgi, Köprü, Ayarlar (Ctrl+,), Güncelleme ve Kapanış Onayı.
 
 use anvilwrite_core::{
-    Alignment, Block, CitationStyle, ColorRgb, DiffLine, DocumentTemplate, PageSize,
-    ParagraphStyle, TextRun, TextStyle, Watermark,
+    merge_all_rows_into_document, merge_document_for_row, Alignment, Block, CalloutKind,
+    CitationStyle, ColorRgb, DiffLine, DocumentTemplate, MailMergeData, PageSize, ParagraphStyle,
+    TextRun, TextStyle, Watermark,
 };
 use egui::{Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, Sense, Stroke, Vec2};
 
-use crate::app::{AnvilWriteApp, SettingsCategory};
+use crate::app::{AnvilWriteApp, SettingsCategory, ViewMode};
 use crate::theme::{
     bold_font, fluent_danger_btn, fluent_primary_btn, fluent_secondary_btn, regular_font,
     ThemeMode, WordPalette,
@@ -25,6 +26,12 @@ pub fn draw_all_modals(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     draw_footnote_modal(app, ctx);
     draw_citation_modal(app, ctx);
     draw_style_editor_modal(app, ctx);
+    draw_spellcheck_modal(app, ctx);
+    draw_mail_merge_modal(app, ctx);
+    draw_doc_info_modal(app, ctx);
+    draw_cross_ref_modal(app, ctx);
+    draw_tell_me_palette(app, ctx);
+    draw_shortcuts_modal(app, ctx);
     draw_bookmark_modal(app, ctx);
     draw_diff_modal(app, ctx);
     draw_settings_modal(app, ctx);
@@ -1085,6 +1092,672 @@ fn draw_style_editor_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     }
 }
 
+/// F7 — Türkçe & İngilizce Yazım Denetimi (Spell Check) modalı.
+fn draw_spellcheck_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_spellcheck_modal {
+        return;
+    }
+    let pal = app.palette();
+    let mut open = true;
+    let mut fix_req: Option<(usize, String)> = None;
+    let mut ignore_word: Option<String> = None;
+    let mut add_word: Option<String> = None;
+    let mut jump_block: Option<usize> = None;
+
+    let resp = egui::Window::new("Yazım ve Dilbilgisi Denetimi (F7)")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .auto_sized()
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(470.0);
+            if app.spell_issues.is_empty() {
+                ui.label(
+                    egui::RichText::new("✓ Harika! Belgede bilinen bir yazım hatası bulunmadı.")
+                        .font(bold_font(12.5))
+                        .color(Color32::from_rgb(22, 163, 74)),
+                );
+            } else {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} olası yazım sorunu bulundu:",
+                        app.spell_issues.len()
+                    ))
+                    .font(bold_font(12.0))
+                    .color(pal.word_blue_bright),
+                );
+                ui.add_space(6.0);
+                let issues_snap = app.spell_issues.clone();
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    for (i_idx, issue) in issues_snap.iter().enumerate() {
+                        Frame::new()
+                            .fill(pal.input_bg)
+                            .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(440.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(&issue.word)
+                                            .font(bold_font(12.0))
+                                            .color(Color32::from_rgb(220, 38, 38)),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(format!("(Paragraf #{})", issue.block_index + 1))
+                                            .font(regular_font(10.5))
+                                            .color(pal.text_muted),
+                                    );
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui.small_button("Git").clicked() {
+                                            jump_block = Some(issue.block_index);
+                                        }
+                                        if ui.small_button("Sözlüğe Ekle").clicked() {
+                                            add_word = Some(issue.word.clone());
+                                        }
+                                        if ui.small_button("Yoksay").clicked() {
+                                            ignore_word = Some(issue.word.clone());
+                                        }
+                                    });
+                                });
+                                if !issue.suggestions.is_empty() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(egui::RichText::new("Öneriler:").font(regular_font(10.5)).color(pal.text_muted));
+                                        for sug in &issue.suggestions {
+                                            if ui.small_button(sug).clicked() {
+                                                fix_req = Some((i_idx, sug.clone()));
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+                        ui.add_space(4.0);
+                    }
+                });
+            }
+            ui.add_space(8.0);
+            modal_footer_row(ui, |ui| {
+                if fluent_primary_btn(ui, &pal, "Kapat").clicked() {
+                    app.show_spellcheck_modal = false;
+                }
+                if fluent_secondary_btn(ui, &pal, "Yeniden Tara").clicked() {
+                    app.spell_issues = app.spell_checker.check_document(&app.doc);
+                }
+            });
+        });
+
+    if let Some((idx, rep)) = fix_req {
+        app.apply_spell_fix(idx, &rep);
+    } else if let Some(w) = ignore_word {
+        app.spell_checker.ignore_word(&w);
+        app.spell_issues = app.spell_checker.check_document(&app.doc);
+    } else if let Some(w) = add_word {
+        app.spell_checker.add_user_word(&w);
+        crate::settings::AppSettings::save_user_dictionary(&app.spell_checker.user_words());
+        app.spell_issues = app.spell_checker.check_document(&app.doc);
+        app.status_message = format!("'{}' kişisel sözlüğe eklendi.", w);
+    }
+    if let Some(b) = jump_block {
+        app.active_block = b;
+        app.scroll_to_block = Some(b);
+        app.focus_block = Some(b);
+    }
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
+    if !open {
+        app.show_spellcheck_modal = false;
+    }
+}
+
+/// MS Word Postalar / Adres Mektup Birleştirme (Mail Merge — CSV veri kaynağı ile toplu belge üretimi).
+fn draw_mail_merge_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_mail_merge_modal {
+        return;
+    }
+    let pal = app.palette();
+    let mut open = true;
+    let mut insert_field: Option<String> = None;
+    let mut create_merged_tab = false;
+    let mut load_csv = false;
+    let mut export_batch_docx = false;
+
+    let resp = egui::Window::new("Adres Mektup Birleştirme (Mail Merge — CSV)")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .auto_sized()
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(540.0);
+            ui.horizontal(|ui| {
+                if fluent_secondary_btn(ui, &pal, "CSV Dosyası Yükle...").clicked() {
+                    load_csv = true;
+                }
+                if fluent_secondary_btn(ui, &pal, "Örnek Alıcı Listesi").clicked() {
+                    app.mail_merge_data = MailMergeData::sample();
+                    app.mail_merge_preview_idx = 0;
+                }
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} kayıt • {} alan",
+                        app.mail_merge_data.rows.len(),
+                        app.mail_merge_data.headers.len()
+                    ))
+                    .font(bold_font(11.0))
+                    .color(pal.word_blue_bright),
+                );
+            });
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new("Birleştirme Alanı Ekle (belgedeki aktif paragrafa «Alan» ekler):")
+                    .font(bold_font(11.2)),
+            );
+            ui.horizontal_wrapped(|ui| {
+                for h in &app.mail_merge_data.headers {
+                    if ui.small_button(format!("+ «{}»", h)).clicked() {
+                        insert_field = Some(format!("«{}»", h));
+                    }
+                }
+            });
+
+            ui.add_space(6.0);
+            ui.separator();
+            if !app.mail_merge_data.is_empty() {
+                let total = app.mail_merge_data.rows.len();
+                let idx = app.mail_merge_preview_idx.min(total - 1);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Kayıt Önizleme:").font(bold_font(11.2)));
+                    if ui.small_button("◀").clicked() && idx > 0 {
+                        app.mail_merge_preview_idx = idx - 1;
+                    }
+                    ui.label(format!("{} / {}", idx + 1, total));
+                    if ui.small_button("▶").clicked() && idx + 1 < total {
+                        app.mail_merge_preview_idx = idx + 1;
+                    }
+                });
+                let row_preview: Vec<String> = app
+                    .mail_merge_data
+                    .headers
+                    .iter()
+                    .enumerate()
+                    .map(|(i, h)| {
+                        format!(
+                            "{}: {}",
+                            h,
+                            app.mail_merge_data.rows[idx].get(i).map(String::as_str).unwrap_or("")
+                        )
+                    })
+                    .collect();
+                Frame::new()
+                    .fill(pal.input_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(510.0);
+                        ui.label(egui::RichText::new(row_preview.join("  |  ")).font(regular_font(11.0)));
+                    });
+            }
+
+            ui.add_space(10.0);
+            modal_footer_row(ui, |ui| {
+                if fluent_primary_btn(ui, &pal, "Tüm Kayıtları Tek Belgede Birleştir").clicked() {
+                    create_merged_tab = true;
+                }
+                if fluent_secondary_btn(ui, &pal, "Toplu .docx Dışa Aktar...").clicked() {
+                    export_batch_docx = true;
+                }
+                if fluent_secondary_btn(ui, &pal, "Kapat").clicked() {
+                    app.show_mail_merge_modal = false;
+                }
+            });
+        });
+
+    if load_csv {
+        app.load_mail_merge_csv_dialog();
+    }
+    if let Some(fld) = insert_field {
+        app.insert_symbol(&fld);
+    }
+    if create_merged_tab && !app.mail_merge_data.is_empty() {
+        let merged = merge_all_rows_into_document(&app.doc, &app.mail_merge_data);
+        app.open_new_tab();
+        app.doc = merged;
+        app.is_dirty = true;
+        app.stats_dirty = true;
+        app.show_mail_merge_modal = false;
+        app.status_message = format!(
+            "Mail Merge tamamlandı: {} kayıt yeni sekmede birleştirildi.",
+            app.mail_merge_data.rows.len()
+        );
+    }
+    if export_batch_docx && !app.mail_merge_data.is_empty() {
+        if let Some(dir) = rfd::FileDialog::new()
+            .set_title("Birleştirilmiş DOCX Dosyalarının Kaydedileceği Klasörü Seç")
+            .pick_folder()
+        {
+            let mut ok_cnt = 0usize;
+            for r in 0..app.mail_merge_data.rows.len() {
+                let single = merge_document_for_row(&app.doc, &app.mail_merge_data, r);
+                let out_path = dir.join(format!("mektup_{:03}.docx", r + 1));
+                if anvilwrite_io::save_document(&single, &out_path).is_ok() {
+                    ok_cnt += 1;
+                }
+            }
+            app.status_message = format!("{} adet birleştirilmiş .docx dosyası dışa aktarıldı.", ok_cnt);
+            app.show_mail_merge_modal = false;
+        }
+    }
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
+    if !open {
+        app.show_mail_merge_modal = false;
+    }
+}
+
+/// Dosya → Belge Bilgisi, Meta Veri (`core.xml`) & Salt Okunur Koruma modalı.
+fn draw_doc_info_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_doc_info_modal {
+        return;
+    }
+    let pal = app.palette();
+    let mut open = true;
+    let resp = egui::Window::new("Belge Özellikleri ve Koruma (OOXML core.xml)")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .auto_sized()
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(430.0);
+            let mut changed = false;
+            egui::Grid::new("anvilwrite_doc_info_grid")
+                .num_columns(2)
+                .spacing([10.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("Belge Başlığı:");
+                    changed |= ui.add(egui::TextEdit::singleline(&mut app.doc.title).desired_width(290.0)).changed();
+                    ui.end_row();
+                    ui.label("Yazar:");
+                    changed |= ui.add(egui::TextEdit::singleline(&mut app.doc.author).desired_width(290.0)).changed();
+                    ui.end_row();
+                    ui.label("Konu:");
+                    changed |= ui.add(egui::TextEdit::singleline(&mut app.doc.subject).desired_width(290.0)).changed();
+                    ui.end_row();
+                    ui.label("Anahtar Kelimeler:");
+                    changed |= ui.add(egui::TextEdit::singleline(&mut app.doc.keywords).desired_width(290.0)).changed();
+                    ui.end_row();
+                });
+            ui.add_space(6.0);
+            changed |= ui
+                .checkbox(
+                    &mut app.doc.read_only,
+                    "Belgeyi Salt Okunur (Read-Only) olarak koru",
+                )
+                .changed();
+            if changed {
+                app.mark_modified();
+            }
+            ui.add_space(10.0);
+            modal_footer_row(ui, |ui| {
+                if fluent_primary_btn(ui, &pal, "Tamam").clicked() {
+                    app.show_doc_info_modal = false;
+                }
+            });
+        });
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
+    if !open {
+        app.show_doc_info_modal = false;
+    }
+}
+
+/// Başvurular → Çapraz Başvuru (Cross-Reference) modalı.
+fn draw_cross_ref_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_cross_ref_modal {
+        return;
+    }
+    let pal = app.palette();
+    let mut open = true;
+    let mut insert_ref: Option<String> = None;
+    let targets = app.doc.cross_reference_targets();
+
+    let resp = egui::Window::new("Çapraz Başvuru Ekle (Cross-Reference)")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .auto_sized()
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(440.0);
+            if targets.is_empty() {
+                ui.label("Belgede henüz çapraz başvuru yapılabilecek Başlık, Tablo veya Şekil yok.");
+            } else {
+                ui.label(
+                    egui::RichText::new("Belgedeki Başlık, Tablo ve Şekiller (eklemek için tıklayın):")
+                        .font(bold_font(11.2)),
+                );
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                    for (label, page) in &targets {
+                        let btn_txt = format!("{}  (Sayfa {})", label, page);
+                        if ui.selectable_label(false, btn_txt).clicked() {
+                            insert_ref = Some(format!(" (Bkz. {}, s. {})", label, page));
+                        }
+                    }
+                });
+            }
+            ui.add_space(8.0);
+            modal_footer_row(ui, |ui| {
+                if fluent_secondary_btn(ui, &pal, "Kapat").clicked() {
+                    app.show_cross_ref_modal = false;
+                }
+            });
+        });
+
+    if let Some(rtxt) = insert_ref {
+        app.insert_symbol(&rtxt);
+        app.show_cross_ref_modal = false;
+    }
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
+    if !open {
+        app.show_cross_ref_modal = false;
+    }
+}
+
+/// MS Word "Ne yapmak istiyorsunuz?" (`Alt+Q` Tell Me) Akıllı Komut Paleti!
+fn draw_tell_me_palette(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_tell_me_palette {
+        return;
+    }
+    let pal = app.palette();
+    let mut open = true;
+    let mut exec_id: Option<&'static str> = None;
+
+    const COMMANDS: &[(&str, &str, &str)] = &[
+        ("new_tab", "Yeni Belge Sekmesi Aç", "Ctrl+T"),
+        ("templates", "Hazır Belge Şablonları (Akademik Makale, CV, Dilekçe...)", "Şablon"),
+        ("open", "Dosya Aç (.docx / .rtf / .md / .txt)", "Ctrl+O"),
+        ("save", "Belgeyi Kaydet", "Ctrl+S"),
+        ("pdf", "Doğrudan PDF Olarak Dışa Aktar", "Ctrl+P"),
+        ("toc", "İçindekiler Tablosu (TOC) Oluştur / Güncelle", "Başvurular"),
+        ("auto_num", "Otomatik Akademik Başlık Numaralandırma (1. / 1.1.)", "Başvurular"),
+        ("citation", "Akademik Kaynak & Alıntı Ekle (APA 7 / IEEE)", "Başvurular"),
+        ("bib", "Otomatik KAYNAKÇA Oluştur / Güncelle", "Başvurular"),
+        ("lot", "Tablolar Listesi Oluştur", "Başvurular"),
+        ("lof", "Şekiller Listesi Oluştur", "Başvurular"),
+        ("cross_ref", "Çapraz Başvuru Ekle (Cross-Reference)", "Başvurular"),
+        ("style_edit", "Stili Değiştir... (MS Word Başlık / Stil Düzenleyici)", "Giriş"),
+        ("table", "3×3 Etkileşimli Tablo Ekle", "Ekle"),
+        ("image", "Görsel (PNG/JPG) Ekle", "Ekle"),
+        ("callout", "Bilgi / Metin Kutusu (Callout) Ekle", "Ekle"),
+        ("cover", "Kapak Sayfası Ekle", "Ekle"),
+        ("page_break", "Sayfa Sonu Ekle", "Ctrl+Enter"),
+        ("header", "Üstbilgiyi Kağıt Üzerinde Düzenle", "Ekle"),
+        ("footer", "Altbilgiyi Kağıt Üzerinde Düzenle", "Ekle"),
+        ("watermark", "Filigran (TASLAK / GİZLİ) Ayarla", "Tasarım"),
+        ("spellcheck", "Yazım ve Dilbilgisi Denetimi Çalıştır", "F7"),
+        ("mail_merge", "Adres Mektup Birleştirme (Mail Merge — CSV)", "Gözden Geçir"),
+        ("find", "Bul ve Değiştir", "Ctrl+H"),
+        ("word_count", "Sözcük Sayımı ve İstatistikler", "Gözden Geçir"),
+        ("track", "Değişiklikleri İzlemeyi Aç / Kapat", "Ctrl+Shift+E"),
+        ("readonly", "Salt Okunur Belge Korumasını Aç / Kapat", "Gözden Geçir"),
+        ("doc_info", "Belge Özellikleri & Meta Veri", "Dosya"),
+        ("read_mode", "Okuma Moduna Geç", "Görünüm"),
+        ("web_mode", "Web Düzenine Geç", "Görünüm"),
+        ("side_by_side", "Yan Yana 2 Sayfa Görünümü", "Görünüm"),
+        ("print_mode", "Yazdırma Düzenine Dön (A4)", "Görünüm"),
+        ("focus_mode", "Odak Modu (Tam Sayfa)", "F11"),
+        ("settings", "AnvilWrite Seçenekleri ve Temalar", "Ctrl+,"),
+        ("shortcuts", "Klavye Kısayolları Rehberi", "F1"),
+    ];
+
+    let q = app.tell_me_query.to_lowercase();
+    let filtered: Vec<&(&str, &str, &str)> = COMMANDS
+        .iter()
+        .filter(|(_, label, cat)| {
+            q.is_empty()
+                || label.to_lowercase().contains(&q)
+                || cat.to_lowercase().contains(&q)
+        })
+        .collect();
+
+    if ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)) && !filtered.is_empty() {
+        app.tell_me_selected = (app.tell_me_selected + 1) % filtered.len();
+    }
+    if ctx.input(|i| i.key_pressed(egui::Key::ArrowUp)) && !filtered.is_empty() {
+        app.tell_me_selected = (app.tell_me_selected + filtered.len() - 1) % filtered.len();
+    }
+    if app.tell_me_selected >= filtered.len() {
+        app.tell_me_selected = 0;
+    }
+    if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+        if let Some(item) = filtered.get(app.tell_me_selected) {
+            exec_id = Some(item.0);
+        }
+    }
+
+    let resp = egui::Window::new("Ne yapmak istiyorsunuz? (Alt+Q)")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .auto_sized()
+        .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 56.0))
+        .show(ctx, |ui| {
+            ui.set_width(470.0);
+            let te_resp = ui.add(
+                egui::TextEdit::singleline(&mut app.tell_me_query)
+                    .desired_width(452.0)
+                    .hint_text("Komut ara: ör. 'içindekiler', 'tablo', 'pdf', 'yazım', 'stil', 'mektup'..."),
+            );
+            te_resp.request_focus();
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                for (i, &&(id, label, shortcut)) in filtered.iter().enumerate() {
+                    let sel = i == app.tell_me_selected;
+                    let row_resp = ui.horizontal(|ui| {
+                        if ui.selectable_label(sel, label).clicked() {
+                            exec_id = Some(id);
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                egui::RichText::new(shortcut)
+                                    .font(regular_font(10.5))
+                                    .color(pal.text_muted),
+                            );
+                        });
+                    });
+                    if row_resp.response.hovered() {
+                        app.tell_me_selected = i;
+                    }
+                }
+            });
+        });
+
+    if let Some(cmd) = exec_id {
+        app.show_tell_me_palette = false;
+        match cmd {
+            "new_tab" => app.open_new_tab(),
+            "templates" => app.show_templates = true,
+            "open" => app.open_dialog(),
+            "save" => {
+                app.save_current();
+            }
+            "pdf" => app.export_pdf_dialog(),
+            "toc" => {
+                app.snapshot_before_edit();
+                let n = app.doc.insert_or_update_toc();
+                app.status_message = format!("İçindekiler güncellendi ({} başlık).", n);
+            }
+            "auto_num" => {
+                app.snapshot_before_edit();
+                app.doc.auto_number_headings = !app.doc.auto_number_headings;
+            }
+            "citation" => app.show_citation_modal = true,
+            "bib" => {
+                app.snapshot_before_edit();
+                app.doc.insert_or_update_bibliography();
+            }
+            "lot" => {
+                app.snapshot_before_edit();
+                app.doc.insert_or_update_list_of_tables();
+            }
+            "lof" => {
+                app.snapshot_before_edit();
+                app.doc.insert_or_update_list_of_figures();
+            }
+            "cross_ref" => app.show_cross_ref_modal = true,
+            "style_edit" => {
+                let ps = app
+                    .doc
+                    .blocks
+                    .get(app.active_block)
+                    .and_then(|b| b.as_paragraph())
+                    .map(|p| p.style)
+                    .unwrap_or(ParagraphStyle::Heading1);
+                app.open_style_editor(ps);
+            }
+            "table" => {
+                app.snapshot_before_edit();
+                let idx = app.doc.insert_table_after(app.active_block, 3, 3);
+                app.active_block = idx;
+            }
+            "image" => app.insert_image_dialog(),
+            "callout" => {
+                app.snapshot_before_edit();
+                let idx = app.doc.insert_callout_after(
+                    app.active_block,
+                    CalloutKind::Note,
+                    "Bilgi Notu",
+                    "Önemli notunuzu buraya yazın.",
+                );
+                app.active_block = idx;
+            }
+            "cover" => {
+                app.snapshot_before_edit();
+                let t = app.doc.title.clone();
+                let a = app.settings.author_name.clone();
+                app.doc.insert_cover_page(&t, "Anvil Office Suite Belgesi", &a);
+            }
+            "page_break" => {
+                app.snapshot_before_edit();
+                let n = app.doc.insert_page_break_after(app.active_block);
+                app.active_block = n;
+            }
+            "header" => {
+                app.editing_header = true;
+                app.editing_footer = false;
+            }
+            "footer" => {
+                app.editing_footer = true;
+                app.editing_header = false;
+            }
+            "watermark" => app.show_watermark_modal = true,
+            "spellcheck" => app.run_spellcheck_and_open(),
+            "mail_merge" => app.show_mail_merge_modal = true,
+            "find" => {
+                app.show_find_replace = true;
+                app.refresh_search();
+            }
+            "word_count" => app.show_word_count = true,
+            "track" => {
+                app.doc.track_changes_enabled = !app.doc.track_changes_enabled;
+                if app.doc.track_changes_enabled {
+                    app.show_review_panel = true;
+                }
+            }
+            "readonly" => app.doc.read_only = !app.doc.read_only,
+            "doc_info" => app.show_doc_info_modal = true,
+            "read_mode" => app.view_mode = ViewMode::ReadMode,
+            "web_mode" => app.view_mode = ViewMode::WebLayout,
+            "side_by_side" => app.view_mode = ViewMode::SideBySide,
+            "print_mode" => app.view_mode = ViewMode::PrintLayout,
+            "focus_mode" => app.focus_mode = !app.focus_mode,
+            "settings" => app.show_settings = true,
+            "shortcuts" => app.show_shortcuts_modal = true,
+            _ => {}
+        }
+    }
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
+    if !open {
+        app.show_tell_me_palette = false;
+    }
+}
+
+/// F1 — Tam MS Word 365 Kısayol Rehberi modalı.
+fn draw_shortcuts_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_shortcuts_modal {
+        return;
+    }
+    let pal = app.palette();
+    let mut open = true;
+    let resp = egui::Window::new("AnvilWrite v3.0 — MS Word 365 Klavye Kısayolları (F1)")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .auto_sized()
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(470.0);
+            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                egui::Grid::new("anvilwrite_shortcuts_grid")
+                    .num_columns(2)
+                    .spacing([18.0, 5.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for (k, d) in [
+                            ("Alt+Q", "Ne yapmak istiyorsunuz? (Akıllı Komut Paleti)"),
+                            ("F7", "Yazım ve Dilbilgisi Denetimi"),
+                            ("F11", "Odak Modu (Tam Sayfa)"),
+                            ("F12 / Ctrl+Shift+S", "Farklı Kaydet"),
+                            ("Ctrl+S / Ctrl+O / Ctrl+P", "Kaydet / Aç / PDF Dışa Aktar"),
+                            ("Ctrl+T / Ctrl+W", "Yeni Belge Sekmesi / Sekmeyi Kapat"),
+                            ("Ctrl+Z / Ctrl+Y", "Geri Al / Yinele"),
+                            ("Ctrl+B / Ctrl+I / Ctrl+U", "Seçili Metni Kalın / İtalik / Altı Çizili Yap"),
+                            ("Ctrl+L / E / R / J", "Sola / Ortala / Sağa / İki Yana Hizala"),
+                            ("Ctrl+Alt+1 .. 6", "Başlık 1 – Başlık 6 Uygula"),
+                            ("Ctrl+Shift+N", "Normal Stile Döndür"),
+                            ("Ctrl+Shift+L", "Madde İşaretli Liste (veya satır başında '- ')"),
+                            ("Ctrl+1 / Ctrl+5 / Ctrl+2", "Satır Aralığı: Tek / 1.5 / Çift"),
+                            ("Ctrl+Enter", "Sayfa Sonu Ekle"),
+                            ("Ctrl+K / Ctrl+Alt+M", "Köprü Ekle / Yeni Yorum Ekle"),
+                            ("Ctrl+Shift+E", "Değişiklikleri İzle (Track Changes)"),
+                            ("Ctrl+F / Ctrl+H", "Bul / Bul ve Değiştir"),
+                            ("Shift+F3", "Türkçe Büyük/Küçük Harf Döngüsü"),
+                            ("Ctrl+Space", "Biçimlendirmeyi Temizle"),
+                            ("Ctrl+] / Ctrl+[", "Yazı Boyutu Büyüt / Küçült"),
+                            ("Ctrl++ / Ctrl+- / Ctrl+0", "Yakınlaştır / Uzaklaştır / %100"),
+                            ("Ctrl+,", "Ayarlar / Seçenekler"),
+                        ] {
+                            ui.label(egui::RichText::new(k).font(bold_font(11.0)).color(pal.word_blue_bright));
+                            ui.label(egui::RichText::new(d).font(regular_font(11.0)));
+                            ui.end_row();
+                        }
+                    });
+            });
+            ui.add_space(8.0);
+            modal_footer_row(ui, |ui| {
+                if fluent_primary_btn(ui, &pal, "Kapat").clicked() {
+                    app.show_shortcuts_modal = false;
+                }
+            });
+        });
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
+    if !open {
+        app.show_shortcuts_modal = false;
+    }
+}
+
 fn draw_bookmark_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     if !app.show_bookmark_modal {
         return;
@@ -1532,6 +2205,19 @@ fn draw_settings_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                             )
                                             .changed();
                                     });
+                                    ui.add_space(10.0);
+                                    changed |= ui
+                                        .checkbox(
+                                            &mut app.settings.auto_format_as_you_type,
+                                            "Yazarken Otomatik Biçimlendir (- / 1. listeler, --- çizgi, © / → akıllı tipografi)",
+                                        )
+                                        .changed();
+                                    changed |= ui
+                                        .checkbox(
+                                            &mut app.settings.live_spellcheck,
+                                            "Canlı Yazım Denetimi (olası yazım hatalarının altını kırmızı çiz — F7)",
+                                        )
+                                        .changed();
                                     ui.add_space(10.0);
                                     ui.horizontal(|ui| {
                                         ui.label("Varsayılan Sayfa Boyutu:");

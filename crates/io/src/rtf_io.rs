@@ -98,6 +98,13 @@ pub fn write_rtf(doc: &Document, path: &Path) -> Result<(), IoError> {
                 push_rtf_escaped(&mut out, &im.filename);
                 out.push_str("]\\par\n");
             }
+            Block::Callout(cb) => {
+                out.push_str("\\pard\\li360{\\b ");
+                push_rtf_escaped(&mut out, if cb.title.trim().is_empty() { cb.kind.label_tr() } else { cb.title.trim() });
+                out.push_str(": }");
+                push_rtf_escaped(&mut out, &cb.body);
+                out.push_str("\\par\n");
+            }
         }
     }
 

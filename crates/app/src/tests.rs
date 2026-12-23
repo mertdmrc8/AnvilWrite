@@ -553,3 +553,97 @@ fn test_inline_header_footer_click_multipage_academic_article_and_citation_modal
     );
     assert!(updated >= 1, "Akademik makalede en az 1 Heading1 güncellenmeliydi");
 }
+
+#[test]
+fn test_v3_ui_ux_full_suite_views_modals_partial_selection_and_heavy_canvas() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    // 1. Kısmi seçim (run-level) biçimlendirme doğrulaması: sadece "Dünya" kalın olmalı!
+    app.doc.blocks[0]
+        .as_paragraph_mut()
+        .unwrap()
+        .set_plain_text_preserving_style("Merhaba Dünya Rust".into());
+    app.active_block = 0;
+    app.active_selection = Some((8, 13));
+    app.mutate_active_paragraph_style(|st| st.bold = true);
+    let p0 = app.doc.blocks[0].as_paragraph().unwrap();
+    assert_eq!(p0.runs.len(), 3);
+    assert!(!p0.runs[0].style.bold && p0.runs[1].style.bold && !p0.runs[2].style.bold);
+
+    // 2. Salt Okunur koruma testi: read_only=true iken biçimlendirme reddedilmeli!
+    app.doc.read_only = true;
+    app.active_selection = None;
+    app.mutate_active_paragraph_style(|st| st.italic = true);
+    assert!(!app.doc.blocks[0].as_paragraph().unwrap().runs[0].style.italic);
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    app.doc.read_only = false;
+
+    // 3. Callout + Tüm 4 Görünüm Modu (Print / Read / Web / Side-by-Side) hatasız çizilmeli
+    app.doc.insert_callout_after(0, anvilwrite_core::CalloutKind::Note, "Not", "v3.0 test");
+    app.doc.insert_page_break_after(1);
+    for mode in [
+        crate::app::ViewMode::PrintLayout,
+        crate::app::ViewMode::ReadMode,
+        crate::app::ViewMode::WebLayout,
+        crate::app::ViewMode::SideBySide,
+    ] {
+        app.view_mode = mode;
+        run_frame_at(&mut app, &ctx, Vec2::new(1440.0, 860.0));
+        assert!(app.telemetry.top_bar_left_end_x <= app.telemetry.top_bar_right_start_x + 1.0);
+    }
+    app.view_mode = crate::app::ViewMode::PrintLayout;
+
+    // 4. Tüm v3.0 modalları (Tell Me Alt+Q, Spellcheck F7, Mail Merge, Doc Info, Cross-Ref, Shortcuts F1) kompakt ve hatasız çizilmeli!
+    app.doc.blocks[0]
+        .as_paragraph_mut()
+        .unwrap()
+        .set_plain_text_preserving_style("Herkez yalnıs rapro yazdı.".into());
+    app.run_spellcheck_and_open();
+    assert!(!app.spell_issues.is_empty());
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    app.show_spellcheck_modal = false;
+
+    for flag in 0..6 {
+        app.show_tell_me_palette = flag == 0;
+        app.show_mail_merge_modal = flag == 1;
+        app.show_doc_info_modal = flag == 2;
+        app.show_cross_ref_modal = flag == 3;
+        app.show_shortcuts_modal = flag == 4;
+        app.active_popup = if flag == 5 {
+            crate::app::ActivePopup::CalloutPicker
+        } else {
+            crate::app::ActivePopup::None
+        };
+        app.popup_anchor = Pos2::new(150.0, 130.0);
+        run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+        run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    }
+    app.active_popup = crate::app::ActivePopup::None;
+
+    // 5. Ağır Yük Tuval Stres Testi: 120 sayfalık (240+ blok) belgede Sanal Viewport Kırpma akıcılığı!
+    let ctx_heavy = egui::Context::default();
+    let mut app_heavy = AnvilWriteApp::new(&ctx_heavy, None);
+    app_heavy.doc.blocks.clear();
+    for pg in 0..120 {
+        app_heavy.doc.push_paragraph(format!("Bölüm {}", pg + 1), ParagraphStyle::Heading1);
+        app_heavy.doc.push_paragraph(
+            "AnvilWrite v3.0 sanal viewport kırpma stres testi paragrafı.",
+            ParagraphStyle::Normal,
+        );
+        if pg + 1 < 120 {
+            app_heavy.doc.blocks.push(anvilwrite_core::Block::PageBreak);
+        }
+    }
+    let t_frame = std::time::Instant::now();
+    run_frame_at(&mut app_heavy, &ctx_heavy, Vec2::new(1360.0, 820.0));
+    run_frame_at(&mut app_heavy, &ctx_heavy, Vec2::new(1360.0, 820.0));
+    let elapsed_ms = t_frame.elapsed().as_millis();
+    assert_eq!(app_heavy.telemetry.rendered_page_count, 120);
+    println!("HEAVY UI CANVAS STRESS (120 A4 sheets): 2 frames in {} ms", elapsed_ms);
+    assert!(
+        elapsed_ms < 800,
+        "120 sayfalık belgede arayüz karesi yavaşladı: {} ms",
+        elapsed_ms
+    );
+}

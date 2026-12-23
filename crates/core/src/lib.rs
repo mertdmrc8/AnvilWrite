@@ -1,15 +1,22 @@
 //! `anvilwrite-core` — AnvilWrite zengin metin belge modeli ve sayfa motoru.
 
+pub mod autoformat;
 pub mod document;
+pub mod mail_merge;
 pub mod page;
 pub mod review;
+pub mod spellcheck;
 pub mod style;
 pub mod templates;
 
+pub use autoformat::{apply_smart_typography, evaluate_autoformat, is_horizontal_rule_trigger, AutoFormatAction};
 pub use document::{
-    Block, Document, DocumentStats, FindReplaceOptions, HeadingOutlineItem, ImageBlock, Paragraph,
-    SearchMatch, TableBlock, TableCell, TextRun, UndoHistory,
+    Block, CalloutBlock, CalloutKind, Document, DocumentStats, FindReplaceOptions,
+    HeadingOutlineItem, ImageBlock, Paragraph, SearchMatch, TableBlock, TableCell,
+    TableStylePreset, TextRun, UndoHistory,
 };
+pub use mail_merge::{merge_all_rows_into_document, merge_document_for_row, MailMergeData};
+pub use spellcheck::{SpellChecker, SpellIssue};
 pub use templates::DocumentTemplate;
 pub use page::{
     Orientation, PageBorderStyle, PageMargins, PageSetup, PageSize, Watermark, PT_PER_MM,
@@ -324,5 +331,112 @@ mod tests {
             doc.blocks[h1].as_paragraph().unwrap().primary_style().color,
             ParagraphStyle::Heading1.default_color()
         );
+    }
+
+    #[test]
+    fn test_v3_smart_run_sync_partial_selection_and_cursor_split() {
+        let mut doc = Document::new_blank("Akıcılık Testi", "Calibri", 11.0);
+        doc.blocks[0]
+            .as_paragraph_mut()
+            .unwrap()
+            .set_plain_text_preserving_style("Merhaba Dünya Rust".to_string());
+
+        // Yalnızca "Dünya" (8..13) kalın ve mavi olsun
+        doc.blocks[0]
+            .as_paragraph_mut()
+            .unwrap()
+            .apply_style_range(8, 13, |st| {
+                st.bold = true;
+                st.color = Some(ColorRgb::WORD_BLUE);
+            });
+
+        // Sona metin eklendiğinde "Dünya" hâlâ kalın + mavi kalmalı!
+        doc.blocks[0]
+            .as_paragraph_mut()
+            .unwrap()
+            .sync_plain_text_smart("Merhaba Dünya Rust v3.0".to_string());
+        let p0 = doc.blocks[0].as_paragraph().unwrap();
+        assert_eq!(p0.runs.len(), 3);
+        assert!(p0.runs[1].style.bold && p0.runs[1].text == "Dünya");
+        assert!(!p0.runs[2].style.bold && p0.runs[2].text == " Rust v3.0");
+
+        // İmleç "Dünya"nın ortasındayken (char 10) Enter -> iki paragrafa run stilleri korunarak bölünmeli!
+        let next_idx = doc.split_paragraph_at(0, 10);
+        assert_eq!(next_idx, 1);
+        assert_eq!(doc.blocks[0].as_paragraph().unwrap().plain_text(), "Merhaba Dü");
+        assert_eq!(doc.blocks[1].as_paragraph().unwrap().plain_text(), "nya Rust v3.0");
+        assert!(doc.blocks[1].as_paragraph().unwrap().runs[0].style.bold);
+    }
+
+    #[test]
+    fn test_v3_autoformat_table_formulas_callouts_spellcheck_and_mail_merge() {
+        // 1. AutoFormat As You Type
+        assert_eq!(
+            evaluate_autoformat("- Birinci madde", ListKind::None),
+            AutoFormatAction::ConvertToList {
+                kind: ListKind::Bullet,
+                remaining_text: "Birinci madde".into()
+            }
+        );
+        assert_eq!(
+            evaluate_autoformat("1. İlk adım", ListKind::None),
+            AutoFormatAction::ConvertToList {
+                kind: ListKind::Numbered,
+                remaining_text: "İlk adım".into()
+            }
+        );
+        assert_eq!(apply_smart_typography("Anvil (c) 2026 -> v3.0..."), "Anvil © 2026 → v3.0…");
+        assert!(is_horizontal_rule_trigger("---"));
+
+        // 2. Tablo Formülleri, Sıralama ve Hazır Stiller
+        let mut tbl = TableBlock::new(1, 4, 2);
+        tbl.rows[0][0].text = "Kalem".into();
+        tbl.rows[0][1].text = "Tutar".into();
+        tbl.rows[1][0].text = "Zeytin".into();
+        tbl.rows[1][1].text = "100".into();
+        tbl.rows[2][0].text = "Armut".into();
+        tbl.rows[2][1].text = "250".into();
+        tbl.rows[3][0].text = "Toplam".into();
+        assert_eq!(tbl.evaluate_formula(3, 1, "=TOPLA(YUKARI)").as_deref(), Some("350"));
+        assert_eq!(tbl.evaluate_formula(3, 1, "=ORTALAMA(YUKARI)").as_deref(), Some("175"));
+        assert_eq!(tbl.evaluate_formula(3, 1, "=SAY(YUKARI)").as_deref(), Some("2"));
+        tbl.sort_by_column(0, true);
+        assert_eq!(tbl.rows[1][0].text, "Armut");
+        tbl.apply_preset(TableStylePreset::AcademicApa7);
+        assert!(!tbl.show_borders);
+
+        // 3. Callout, Tablolar/Şekiller Listesi ve Çapraz Başvuru
+        let mut doc = Document::new_blank("V3", "Calibri", 11.0);
+        let cidx = doc.insert_callout_after(0, CalloutKind::Warning, "Dikkat", "Önemli kontrol");
+        assert!(matches!(doc.blocks[cidx], Block::Callout(_)));
+        let tidx = doc.insert_table_after(cidx, 2, 2);
+        doc.blocks[tidx].as_table_mut().unwrap().caption = "Tablo 1: Bütçe".into();
+        assert_eq!(doc.insert_or_update_list_of_tables(), 1);
+        assert!(doc.to_plain_text().contains("TABLOLAR LİSTESİ"));
+        assert!(!doc.cross_reference_targets().is_empty());
+
+        // 4. Türkçe + İngilizce Yazım Denetimi (Spell Checker)
+        let mut sc = SpellChecker::new();
+        let issues = sc.check_text("Herkez yalnıs perfromans raporu yazdı.");
+        assert!(issues.iter().any(|(w, _, _, s)| w == "Herkez" && s.iter().any(|x| x == "Herkes")));
+        assert!(issues.iter().any(|(w, _, _, s)| w == "yalnıs" && s.iter().any(|x| x == "yanlış")));
+        assert!(issues.iter().any(|(w, _, _, s)| w == "perfromans" && s.iter().any(|x| x == "performans")));
+        sc.add_user_word("yalnıs");
+        assert!(sc.is_word_valid("yalnıs"));
+
+        // 5. Adres Mektup Birleştirme (Mail Merge — Türkçe `;` CSV)
+        let csv = "Ad;Kurum\nAyşe;Anvil A.Ş.\nMehmet;Bilişim Ltd.";
+        let data = MailMergeData::parse_csv(csv);
+        assert_eq!(data.rows.len(), 2);
+        let mut tpl = Document::new_blank("Davetiye", "Calibri", 11.0);
+        tpl.blocks[0]
+            .as_paragraph_mut()
+            .unwrap()
+            .set_plain_text_preserving_style("Sayın «Ad», «Kurum» adına davetlisiniz.".into());
+        let merged = merge_all_rows_into_document(&tpl, &data);
+        let mtxt = merged.to_plain_text();
+        assert!(mtxt.contains("Sayın Ayşe, Anvil A.Ş. adına davetlisiniz."));
+        assert!(mtxt.contains("Sayın Mehmet, Bilişim Ltd. adına davetlisiniz."));
+        assert!(merged.blocks.iter().any(|b| matches!(b, Block::PageBreak)));
     }
 }

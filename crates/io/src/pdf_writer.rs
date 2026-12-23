@@ -278,6 +278,41 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
                 ));
                 y -= 8.0;
             }
+            Block::Callout(cb) => {
+                let body_lines = wrap_text_words(&cb.body, ((content_w - 24.0) / 5.2).max(12.0) as usize);
+                let box_h = 24.0 + body_lines.len() as f32 * 13.5 + 10.0;
+                if y - box_h < mb {
+                    finish_and_new_page(&mut pages, &mut cur_stream, &mut y);
+                }
+                let bg = cb.kind.bg_color();
+                let acc = cb.kind.accent_color();
+                let bottom_y = y - box_h;
+                cur_stream.push_str(&format!(
+                    "q {:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} {:.2} re f Q\n",
+                    bg.r as f32 / 255.0, bg.g as f32 / 255.0, bg.b as f32 / 255.0,
+                    ml, bottom_y, content_w, box_h
+                ));
+                cur_stream.push_str(&format!(
+                    "q {:.3} {:.3} {:.3} rg {:.2} {:.2} 3.5 {:.2} re f Q\n",
+                    acc.r as f32 / 255.0, acc.g as f32 / 255.0, acc.b as f32 / 255.0,
+                    ml, bottom_y, box_h
+                ));
+                let title_str = if cb.title.trim().is_empty() { cb.kind.label_tr() } else { cb.title.trim() };
+                cur_stream.push_str(&format!(
+                    "q {:.3} {:.3} {:.3} rg BT /F2 10.5 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                    acc.r as f32 / 255.0, acc.g as f32 / 255.0, acc.b as f32 / 255.0,
+                    ml + 10.0, y - 15.0, encode_pdf_tr_bytes(title_str)
+                ));
+                let mut ty = y - 30.0;
+                for ln in body_lines {
+                    cur_stream.push_str(&format!(
+                        "q 0.12 0.14 0.18 rg BT /F1 9.8 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                        ml + 10.0, ty, encode_pdf_tr_bytes(&ln)
+                    ));
+                    ty -= 13.5;
+                }
+                y = bottom_y - 8.0;
+            }
         }
     }
 

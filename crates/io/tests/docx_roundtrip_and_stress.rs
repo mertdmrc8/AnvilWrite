@@ -475,3 +475,106 @@ fn test_full_academic_article_end_to_end_and_ms_word_com() {
         stdout
     );
 }
+
+#[test]
+fn test_v3_callout_metadata_mail_merge_and_heavy_load_vs_ms_word_benchmark() {
+    let dir = tempfile::tempdir().unwrap();
+    let v3_docx = dir.path().join("anvilwrite_v3_ozellikler.docx");
+    let v3_pdf = dir.path().join("anvilwrite_v3_ozellikler.pdf");
+    let v3_rtf = dir.path().join("anvilwrite_v3_ozellikler.rtf");
+    let v3_html = dir.path().join("anvilwrite_v3_ozellikler.html");
+
+    let mut doc = Document::new_blank("AnvilWrite v3.0 Tam Paket", "Aptos", 12.0);
+    doc.author = "mertdmrc8".into();
+    doc.subject = "MS Word 365 Uyumluluk".into();
+    doc.keywords = "Rust, OOXML, Word, Akademik".into();
+    doc.blocks.clear();
+    doc.push_paragraph("1. Giriş ve Bilgi Kutusu", ParagraphStyle::Heading1);
+    doc.insert_callout_after(
+        0,
+        anvilwrite_core::CalloutKind::Tip,
+        "Performans İpucu",
+        "AnvilWrite 150.000 sözcüklü belgeleri 15 MB altında açar.",
+    );
+    let tidx = doc.insert_table_after(1, 3, 2);
+    if let Some(t) = doc.blocks[tidx].as_table_mut() {
+        t.caption = "Tablo 1: Hız Karşılaştırması".into();
+        t.rows[0][0].text = "Ölçüt".into();
+        t.rows[0][1].text = "Değer".into();
+        t.rows[1][0].text = "Açılış".into();
+        t.rows[1][1].text = "85".into();
+        t.rows[2][0].text = "Toplam".into();
+        t.rows[2][1].text = t.evaluate_formula(2, 1, "=TOPLA(YUKARI)").unwrap();
+    }
+    doc.insert_or_update_list_of_tables();
+
+    save_document(&doc, &v3_docx).unwrap();
+    save_document(&doc, &v3_pdf).unwrap();
+    save_document(&doc, &v3_rtf).unwrap();
+    save_document(&doc, &v3_html).unwrap();
+
+    let back = open_document(&v3_docx).unwrap();
+    assert_eq!(back.subject, "MS Word 365 Uyumluluk");
+    assert_eq!(back.keywords, "Rust, OOXML, Word, Akademik");
+    assert!(back.to_plain_text().contains("Performans İpucu"));
+    assert!(std::fs::read_to_string(&v3_html).unwrap().contains("Performans İpucu"));
+    assert!(open_document(&v3_rtf).unwrap().to_plain_text().contains("Performans İpucu"));
+
+    // Ağır Yük Karşılaştırması: 150.000 sözcüklü (~420 sayfalık) .docx -> AnvilWrite vs MS Word 365 RAM!
+    let heavy_docx = dir.path().join("heavy_150k_benchmark.docx");
+    let mut big = Document::new_blank("Ağır Yük Benchmark", "Calibri", 11.0);
+    big.blocks.clear();
+    let para_body = "AnvilWrite saf Rust kelime işlemci motoru büyük kurumsal ve akademik belgelerde düşük bellek tüketimi ve yüksek akıcılık sağlar. ".repeat(3);
+    for i in 0..3_000 {
+        if i % 150 == 0 {
+            big.push_paragraph(format!("Bölüm {}", i / 150 + 1), ParagraphStyle::Heading1);
+        }
+        big.push_paragraph(&para_body, ParagraphStyle::Normal);
+    }
+    save_document(&big, &heavy_docx).unwrap();
+
+    let t0 = Instant::now();
+    let loaded_big = open_document(&heavy_docx).unwrap();
+    let anvil_open_ms = t0.elapsed().as_millis();
+    let anvil_ram_mb = memory_stats::memory_stats()
+        .map(|m| m.physical_mem as f64 / (1024.0 * 1024.0))
+        .unwrap_or(0.0);
+    assert_eq!(loaded_big.blocks.len(), big.blocks.len());
+
+    if cfg!(not(windows)) {
+        return;
+    }
+    let escaped = heavy_docx.display().to_string().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference='Stop'; \
+         if (-not [Type]::GetTypeFromProgID('Word.Application')) {{ Write-Output 'SKIP_NO_WORD'; exit 0 }}; \
+         $w = New-Object -ComObject Word.Application; \
+         $w.Visible = $false; \
+         $w.DisplayAlerts = 0; \
+         try {{ \
+             $sw = [System.Diagnostics.Stopwatch]::StartNew(); \
+             $d = $w.Documents.Open('{p}', $false, $true); \
+             $sw.Stop(); \
+             $pages = $d.ComputeStatistics(2); \
+             $words = $d.ComputeStatistics(0); \
+             $wp = Get-Process WINWORD -ErrorAction SilentlyContinue | Sort-Object WorkingSet64 -Descending | Select-Object -First 1; \
+             $wRam = if ($wp) {{ [math]::Round($wp.WorkingSet64 / 1MB, 1) }} else {{ 0 }}; \
+             $noSave = 0; $d.Close([ref]$noSave); \
+             Write-Output \"WORD_BENCH|OPEN_MS=$($sw.ElapsedMilliseconds)|RAM_MB=$wRam|PAGES=$pages|WORDS=$words\"; \
+         }} finally {{ $noSave = 0; $w.Quit([ref]$noSave); [System.Runtime.Interopservices.Marshal]::ReleaseComObject($w) | Out-Null }}",
+        p = escaped
+    );
+    let out = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+        .output()
+        .expect("PowerShell çalıştırılamadı");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    println!(
+        "BENCHMARK 150K WORDS -> AnvilWrite: open={}ms, RSS={:.1} MB  ||  MS Word 365: {}",
+        anvil_open_ms,
+        anvil_ram_mb,
+        stdout.trim()
+    );
+    assert!(anvil_open_ms < 2_500, "AnvilWrite açılış yavaş: {}ms", anvil_open_ms);
+    assert!(anvil_ram_mb < 160.0, "AnvilWrite RAM beklenenden yüksek: {:.1} MB", anvil_ram_mb);
+}
