@@ -278,6 +278,15 @@ pub struct AnvilWriteApp {
 
     pub context_menu_pos: Option<Pos2>,
     pub context_menu_block: usize,
+    pub context_menu_just_opened: bool,
+
+    // MS Word Yazdır (Ctrl+P) penceresi durumu
+    pub show_print_modal: bool,
+    pub print_printers: Vec<String>,
+    pub print_selected_printer: String,
+    pub print_copies: u32,
+    pub print_range_mode: u8,
+    pub print_page_range: String,
 
     // Güncelleme durumu
     pub update_tx: Sender<UpdateEvent>,
@@ -416,6 +425,13 @@ impl AnvilWriteApp {
             allow_close: false,
             context_menu_pos: None,
             context_menu_block: 0,
+            context_menu_just_opened: false,
+            show_print_modal: false,
+            print_printers: Vec::new(),
+            print_selected_printer: "Varsayılan Yazıcı".to_string(),
+            print_copies: 1,
+            print_range_mode: 0,
+            print_page_range: String::new(),
             update_tx,
             update_rx,
             update_checking: false,
@@ -1119,6 +1135,41 @@ impl AnvilWriteApp {
         }
     }
 
+    /// MS Word tarzı Yazdır (Ctrl+P) penceresini açar ve kurulu Windows yazıcılarını listeler.
+    pub fn open_print_modal(&mut self) {
+        if self.print_printers.is_empty() {
+            let mut list = vec!["Varsayılan Yazıcı".to_string()];
+            #[cfg(windows)]
+            if !cfg!(test) {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                if let Ok(out) = std::process::Command::new("powershell.exe")
+                    .args([
+                        "-NoProfile",
+                        "-WindowStyle",
+                        "Hidden",
+                        "-Command",
+                        "Get-Printer | Select-Object -ExpandProperty Name",
+                    ])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+                {
+                    for ln in String::from_utf8_lossy(&out.stdout).lines() {
+                        let name = ln.trim();
+                        if !name.is_empty() && !list.iter().any(|x| x == name) {
+                            list.push(name.to_string());
+                        }
+                    }
+                }
+            }
+            if !list.iter().any(|x| x.contains("PDF")) {
+                list.push("Microsoft Print to PDF".to_string());
+            }
+            self.print_printers = list;
+        }
+        self.show_print_modal = true;
+    }
+
     /// Belgeyi tek tıkla doğrudan Windows Yazdır iletişim kutusuna gönderir (`Ctrl+Shift+P`).
     pub fn print_current_document(&mut self) -> Option<PathBuf> {
         let dir = std::env::temp_dir().join("AnvilWrite_Print");
@@ -1602,6 +1653,7 @@ impl AnvilWriteApp {
                 self.editing_header = false;
                 self.editing_footer = false;
                 self.show_tell_me_palette = false;
+                self.show_print_modal = false;
                 if self.focus_mode {
                     self.focus_mode = false;
                 }
@@ -1627,7 +1679,7 @@ impl AnvilWriteApp {
             if shift {
                 self.print_current_document();
             } else {
-                self.export_pdf_dialog();
+                self.open_print_modal();
             }
         } else if ctx.input(|i| i.key_pressed(Key::Enter)) {
             self.snapshot_before_edit();

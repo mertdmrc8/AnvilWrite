@@ -2497,8 +2497,13 @@ fn draw_image_block(
                 "Çerçeve, ayna, döndürme ve gölge menüsünü aç",
             );
             if fmt_btn.clicked() {
-                app.context_menu_block = idx;
-                app.context_menu_pos = Some(fmt_btn.rect.left_bottom() + Vec2::new(0.0, 4.0));
+                if app.context_menu_pos.is_some() && app.context_menu_block == idx {
+                    app.context_menu_pos = None;
+                } else {
+                    app.context_menu_block = idx;
+                    app.context_menu_pos = Some(fmt_btn.rect.left_bottom() + Vec2::new(0.0, 4.0));
+                    app.context_menu_just_opened = true;
+                }
             }
             if idx > 0 && ui.small_button("↑").on_hover_text("Bloğu yukarı taşı").clicked() {
                 act = Some(BlockAction::MoveBlockUp(idx));
@@ -2753,7 +2758,7 @@ fn draw_floating_images_on_page(
             };
             let tb_pos = Pos2::new(img_rect.min.x.max(page_rect.min.x + 4.0), tb_y);
             egui::Area::new(egui::Id::new(("anvilwrite_float_img_tb", im.id)))
-                .order(egui::Order::Foreground)
+                .order(egui::Order::Middle)
                 .fixed_pos(tb_pos)
                 .show(ctx, |ui| {
                     egui::Frame::new()
@@ -2831,9 +2836,14 @@ fn draw_floating_images_on_page(
                                     "Çerçeve, ayna, döndürme ve gölge menüsünü aç",
                                 );
                                 if fmt_btn.clicked() {
-                                    app.context_menu_block = idx;
-                                    app.context_menu_pos =
-                                        Some(fmt_btn.rect.left_bottom() + Vec2::new(0.0, 4.0));
+                                    if app.context_menu_pos.is_some() && app.context_menu_block == idx {
+                                        app.context_menu_pos = None;
+                                    } else {
+                                        app.context_menu_block = idx;
+                                        app.context_menu_pos =
+                                            Some(fmt_btn.rect.left_bottom() + Vec2::new(0.0, 4.0));
+                                        app.context_menu_just_opened = true;
+                                    }
                                 }
                                 if ui.small_button("Sil").clicked() {
                                     *deferred_action = BlockAction::RemoveBlock(idx);
@@ -3666,8 +3676,12 @@ fn draw_context_menu_and_mini_toolbar(
             });
         });
 
+    let just_opened = app.context_menu_just_opened;
+    app.context_menu_just_opened = false;
+
     if close_menu
-        || (ctx.input(|i| i.pointer.primary_clicked())
+        || (!just_opened
+            && ctx.input(|i| i.pointer.primary_clicked())
             && ctx
                 .input(|i| i.pointer.interact_pos())
                 .map(|p| !area_resp.response.rect.contains(p))
@@ -4120,8 +4134,12 @@ fn draw_image_context_menu(
         app.mark_modified();
     }
 
+    let just_opened = app.context_menu_just_opened;
+    app.context_menu_just_opened = false;
+
     if close_menu
-        || (ctx.input(|i| i.pointer.primary_clicked())
+        || (!just_opened
+            && ctx.input(|i| i.pointer.primary_clicked())
             && ctx
                 .input(|i| i.pointer.interact_pos())
                 .map(|p| !area_resp.response.rect.contains(p))

@@ -383,14 +383,14 @@ fn draw_file_ribbon(
             ui,
             pal,
             IconKind::Print,
-            "Doğrudan",
             "Yazdır",
-            false,
-            "Tek tıkla Windows Yazdır önizleme penceresini aç (Ctrl+Shift+P)",
+            "(Ctrl+P)",
+            app.show_print_modal,
+            "Yazdırma önizlemesi, yazıcı seçimi ve doğrudan yazdırma (Ctrl+P)",
         )
         .clicked()
         {
-            app.print_current_document();
+            app.open_print_modal();
         }
         if big_btn(
             ui,

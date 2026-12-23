@@ -36,6 +36,7 @@ pub fn draw_all_modals(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     draw_bookmark_modal(app, ctx);
     draw_diff_modal(app, ctx);
     draw_password_modals(app, ctx);
+    draw_print_modal(app, ctx);
     draw_settings_modal(app, ctx);
     draw_update_modal(app, ctx);
     draw_autorecover_modal(app, ctx);
@@ -2335,7 +2336,8 @@ fn draw_shortcuts_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             ("F11", "Odak Modu (Tam Sayfa)"),
                             ("F12 / Ctrl+Shift+S", "Farklı Kaydet"),
                             ("Ctrl+S / Ctrl+O / Ctrl+P", "Kaydet / Aç / PDF Dışa Aktar"),
-                            ("Ctrl+Shift+P", "Doğrudan Yazdır (Windows Yazdır Önizleme)"),
+                            ("Ctrl+P", "Yazdır (Yazıcı Seçimi ve Canlı Önizleme)"),
+                            ("Ctrl+Shift+P", "Tarayıcıda Doğrudan Yazdır Önizlemesi"),
                             ("Ctrl+T / Ctrl+W", "Yeni Belge Sekmesi / Sekmeyi Kapat"),
                             ("Ctrl+Z / Ctrl+Y", "Geri Al / Yinele"),
                             ("Ctrl+B / Ctrl+I / Ctrl+U", "Seçili Metni Kalın / İtalik / Altı Çizili Yap"),
@@ -3262,5 +3264,205 @@ fn draw_password_modals(app: &mut AnvilWriteApp, ctx: &egui::Context) {
             app.password_draft.clear();
             app.password_error = None;
         }
+    }
+}
+
+/// MS Word 365 tarzı Yazdır Penceresi (`Ctrl+P`): Yazıcı Seçimi, Kopya, Aralık, Yönlendirme ve Canlı A4 Önizleme!
+fn draw_print_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_print_modal {
+        return;
+    }
+    let pal = app.palette();
+    let mut open = app.show_print_modal;
+    let total_pages = app.telemetry.rendered_page_count.max(1);
+
+    let resp = egui::Window::new("Yazdır — AnvilWrite (Ctrl+P)")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .auto_sized()
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(720.0);
+            ui.horizontal_top(|ui| {
+                // Sol Sütun: MS Word Yazdırma Ayarları
+                ui.vertical(|ui| {
+                    ui.set_width(330.0);
+                    ui.label(
+                        egui::RichText::new("Yazdırma Ayarları")
+                            .font(bold_font(14.0))
+                            .color(pal.word_blue_bright),
+                    );
+                    ui.add_space(6.0);
+
+                    ui.label(
+                        egui::RichText::new("Yazıcı")
+                            .font(bold_font(11.0))
+                            .color(pal.text_muted),
+                    );
+                    egui::ComboBox::from_id_salt("anvilwrite_print_printer_combo")
+                        .width(316.0)
+                        .selected_text(&app.print_selected_printer)
+                        .show_ui(ui, |ui| {
+                            let list = app.print_printers.clone();
+                            for pr in list {
+                                if ui
+                                    .selectable_label(app.print_selected_printer == pr, &pr)
+                                    .clicked()
+                                {
+                                    app.print_selected_printer = pr;
+                                }
+                            }
+                        });
+
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Kopya Sayısı:").font(bold_font(11.0)));
+                        ui.add(
+                            egui::DragValue::new(&mut app.print_copies)
+                                .range(1..=99)
+                                .speed(0.2),
+                        );
+                    });
+
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new("Sayfa Aralığı")
+                            .font(bold_font(11.0))
+                            .color(pal.text_muted),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut app.print_range_mode, 0, "Tüm Sayfalar");
+                        ui.radio_value(&mut app.print_range_mode, 1, "Özel Aralık");
+                    });
+                    if app.print_range_mode == 1 {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.print_page_range)
+                                .desired_width(316.0)
+                                .hint_text(format!("Ör: 1-{} veya 1, 3, 5", total_pages)),
+                        );
+                    }
+
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new("Kağıt ve Yönlendirme")
+                            .font(bold_font(11.0))
+                            .color(pal.text_muted),
+                    );
+                    ui.horizontal(|ui| {
+                        egui::ComboBox::from_id_salt("anvilwrite_print_pagesize")
+                            .width(178.0)
+                            .selected_text(app.doc.page_setup.size.label_tr())
+                            .show_ui(ui, |ui| {
+                                for &ps in PageSize::ALL {
+                                    if ui
+                                        .selectable_label(app.doc.page_setup.size == ps, ps.label_tr())
+                                        .clicked()
+                                    {
+                                        app.snapshot_before_edit();
+                                        app.doc.page_setup.size = ps;
+                                        app.mark_modified();
+                                    }
+                                }
+                            });
+                        if ui
+                            .selectable_label(
+                                app.doc.page_setup.orientation
+                                    == anvilwrite_core::Orientation::Portrait,
+                                "Dikey",
+                            )
+                            .clicked()
+                        {
+                            app.snapshot_before_edit();
+                            app.doc.page_setup.orientation = anvilwrite_core::Orientation::Portrait;
+                            app.mark_modified();
+                        }
+                        if ui
+                            .selectable_label(
+                                app.doc.page_setup.orientation
+                                    == anvilwrite_core::Orientation::Landscape,
+                                "Yatay",
+                            )
+                            .clicked()
+                        {
+                            app.snapshot_before_edit();
+                            app.doc.page_setup.orientation = anvilwrite_core::Orientation::Landscape;
+                            app.mark_modified();
+                        }
+                    });
+
+                    ui.add_space(10.0);
+                    Frame::new()
+                        .fill(pal.input_bg)
+                        .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Belge Özeti: {} sayfa • {} sözcük • {}",
+                                    total_pages,
+                                    app.stats.words,
+                                    app.doc.page_setup.size.label_tr()
+                                ))
+                                .font(regular_font(10.8))
+                                .color(pal.text_muted),
+                            );
+                        });
+
+                    ui.add_space(14.0);
+                    let is_pdf_printer = app.print_selected_printer.contains("PDF");
+                    let primary_lbl = if is_pdf_printer {
+                        "PDF Olarak Kaydet ve Yazdır"
+                    } else {
+                        "Yazdır (Windows Yazdır Penceresi)"
+                    };
+                    if fluent_primary_btn(ui, &pal, primary_lbl).clicked() {
+                        app.show_print_modal = false;
+                        if is_pdf_printer {
+                            app.export_pdf_dialog();
+                        } else {
+                            app.print_current_document();
+                        }
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if fluent_secondary_btn(ui, &pal, "PDF Olarak Kaydet...").clicked() {
+                            app.show_print_modal = false;
+                            app.export_pdf_dialog();
+                        }
+                        if fluent_secondary_btn(ui, &pal, "İptal").clicked() {
+                            app.show_print_modal = false;
+                        }
+                    });
+                });
+
+                ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(8.0);
+
+                // Sağ Sütun: Canlı A4 Baskı Önizlemesi!
+                ui.vertical(|ui| {
+                    ui.set_width(350.0);
+                    ui.label(
+                        egui::RichText::new("Canlı Baskı Önizlemesi")
+                            .font(bold_font(12.5))
+                            .color(pal.text_primary),
+                    );
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("anvilwrite_print_live_preview_scroll")
+                        .max_height(400.0)
+                        .show(ui, |ui| {
+                            draw_live_template_a4_preview(ui, &app.doc);
+                        });
+                });
+            });
+        });
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
+    if !open {
+        app.show_print_modal = false;
     }
 }

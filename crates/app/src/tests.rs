@@ -1184,3 +1184,80 @@ fn test_v322_delete_key_removes_images_and_toc_click_jumps_to_heading() {
     );
     let _ = yontem_orig_heading;
 }
+
+/// 27. v3.2.4 Ctrl+P Yazdır Penceresi + Serbest Görsel 'Biçim' Butonunun Açık Kalması Testi!
+#[test]
+fn test_v324_ctrl_p_opens_print_modal_and_bicim_button_opens_image_menu() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    // 1. Ctrl+P tuşuna basınca anında Yazdır (Önizleme + Yazıcı Seçimi) penceresi açılmalı!
+    let ctrl_p = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+        modifiers: egui::Modifiers::CTRL,
+        events: vec![egui::Event::Key {
+            key: egui::Key::P,
+            physical_key: Some(egui::Key::P),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL,
+        }],
+        ..Default::default()
+    };
+    let _ = ctx.run(ctrl_p, |c| app.render_frame(c));
+    assert!(app.show_print_modal, "Ctrl+P Yazdır penceresini açmalıydı!");
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    assert!(
+        app.telemetry.last_modal_rect.is_some(),
+        "Yazdır penceresi ekranda çizilmeliydi"
+    );
+    app.show_print_modal = false;
+
+    // 2. Serbest görselin 'Biçim' butonuna sol tıklanınca menü aynı karede kendi kendini kapatmamalı!
+    let rgba = vec![140u8; 24 * 16 * 4];
+    assert!(app.insert_image_from_rgba(24, 16, rgba, "bicim_btn_test"));
+    let img_idx = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, anvilwrite_core::Block::Image(_)))
+        .expect("Görsel eklenmeliydi");
+    if let Some(im) = app.doc.blocks[img_idx].as_image_mut() {
+        im.position_mode = anvilwrite_core::ImagePositionMode::FreeFloating;
+        im.pos_x_pt = 110.0;
+        im.pos_y_pt = 160.0;
+    }
+    app.active_block = img_idx;
+    // Simüle: Biçim butonuna sol tıklandığında `context_menu_just_opened = true` set edilir ve aynı karede primary_clicked dışarıda olsa bile kapanmaz!
+    app.context_menu_block = img_idx;
+    app.context_menu_pos = Some(Pos2::new(500.0, 320.0));
+    app.context_menu_just_opened = true;
+    let same_frame_click = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+        events: vec![
+            egui::Event::PointerMoved(Pos2::new(480.0, 290.0)),
+            egui::Event::PointerButton {
+                pos: Pos2::new(480.0, 290.0),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: Pos2::new(480.0, 290.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        ..Default::default()
+    };
+    let _ = ctx.run(same_frame_click, |c| app.render_frame(c));
+    assert!(
+        app.context_menu_pos.is_some(),
+        "Biçim butonuna sol tıklandığında menü aynı karede kapanmamalı!"
+    );
+    assert!(
+        app.telemetry.context_menu_rect.is_some(),
+        "Biçim menüsü ekranda görünür olmalı!"
+    );
+}
