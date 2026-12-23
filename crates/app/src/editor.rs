@@ -693,11 +693,36 @@ pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                         }
                                     }
 
-                                    // ── DOĞRUDAN TIKLANABİLİR ALTBİLGİ + SAYFA NUMARASI ALANI ──
+                                    // ── TÜM BOŞ A4 KAĞIT ALANI TIKLANABİLİR + SAĞ TIK MENÜSÜ (MS Word Davranışı!) ──
                                     let used_h = (ui.cursor().min.y - ui.min_rect().min.y).max(0.0);
                                     let footer_reserve = if app.editing_footer { 42.0 } else { 28.0 };
                                     let spacer = (min_body_h - used_h - footer_reserve).max(20.0);
-                                    ui.add_space(spacer);
+                                    let (_blank_r, blank_resp) = ui.allocate_exact_size(
+                                        Vec2::new(base_content_w, spacer),
+                                        Sense::click(),
+                                    );
+                                    if blank_resp.hovered() {
+                                        ctx.set_cursor_icon(egui::CursorIcon::Text);
+                                    }
+                                    let page_last_block = slice
+                                        .block_indices
+                                        .last()
+                                        .copied()
+                                        .unwrap_or(app.doc.blocks.len().saturating_sub(1));
+                                    if blank_resp.clicked() {
+                                        app.editing_header = false;
+                                        app.editing_footer = false;
+                                        app.context_menu_pos = None;
+                                        app.active_block = page_last_block;
+                                        app.focus_block = Some(page_last_block);
+                                    }
+                                    if blank_resp.secondary_clicked() {
+                                        app.editing_header = false;
+                                        app.editing_footer = false;
+                                        app.active_block = page_last_block;
+                                        app.context_menu_block = page_last_block;
+                                        app.context_menu_pos = blank_resp.interact_pointer_pos();
+                                    }
 
                                     let f_rect = draw_inline_footer_zone(
                                         app,

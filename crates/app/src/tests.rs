@@ -806,3 +806,84 @@ fn test_image_drag_and_drop_and_clipboard_rgba_paste() {
     assert_eq!(img_count_after_paste, 3, "Pano RGBA görseli PNG'ye çevrilip gömülmeli!");
     run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
 }
+
+/// 23. Boş A4 Kağıdının Herhangi Bir Yerine Tıklama (odaklama + sağ tık menüsü) ve Odaksız `Ctrl+V` (`Event::Paste`) Testi.
+#[test]
+fn test_blank_a4_paper_click_anywhere_and_unfocused_ctrl_v_paste() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+
+    // Önce odağı temizle ve kağıdın ortasına (Yazmaya başlayın satırının 240px altına) tıkla!
+    app.focus_block = None;
+    let blocks_r = app.telemetry.page_blocks_rect.expect("Blok dikdörtgeni ölçülmeli");
+    let mid_paper = Pos2::new(blocks_r.center().x, blocks_r.max.y + 240.0);
+
+    // Sol tık: aktif bloğu odaklamalı!
+    let mut click_down = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+        events: vec![
+            egui::Event::PointerMoved(mid_paper),
+            egui::Event::PointerButton {
+                pos: mid_paper,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        ..Default::default()
+    };
+    let _ = ctx.run(click_down.clone(), |c| app.render_frame(c));
+    click_down.events = vec![egui::Event::PointerButton {
+        pos: mid_paper,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    }];
+    let _ = ctx.run(click_down, |c| app.render_frame(c));
+    assert_eq!(app.active_block, 0);
+    assert_eq!(app.focus_block, Some(0), "Boş A4 kağıdın ortasına tıklamak düzenleyiciyi odaklamalı!");
+
+    // Sağ tık: boş A4 kağıdın ortasında sağ tık menüsü açılmalı!
+    let mut rclick = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+        events: vec![
+            egui::Event::PointerMoved(mid_paper),
+            egui::Event::PointerButton {
+                pos: mid_paper,
+                button: egui::PointerButton::Secondary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        ..Default::default()
+    };
+    let _ = ctx.run(rclick.clone(), |c| app.render_frame(c));
+    rclick.events = vec![egui::Event::PointerButton {
+        pos: mid_paper,
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    }];
+    let _ = ctx.run(rclick, |c| app.render_frame(c));
+    assert!(
+        app.context_menu_pos.is_some(),
+        "Boş A4 kağıdın ortasında sağ tık menüsü açılmalı!"
+    );
+    app.context_menu_pos = None;
+
+    // Odak dışındayken `Event::Paste` (`Ctrl+V`) doğrudan belgeye yapıştırmalı!
+    let ctx2 = egui::Context::default();
+    let mut app2 = AnvilWriteApp::new(&ctx2, None);
+    app2.focus_block = None;
+    let paste_in = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+        events: vec![egui::Event::Paste("AnvilWrite Ctrl+V Test Metni".to_string())],
+        ..Default::default()
+    };
+    let _ = ctx2.run(paste_in, |c| app2.render_frame(c));
+    assert!(
+        app2.doc.to_plain_text().contains("AnvilWrite Ctrl+V Test Metni"),
+        "Odak dışındayken Ctrl+V (Event::Paste) belgeye yapıştırmalı!"
+    );
+}

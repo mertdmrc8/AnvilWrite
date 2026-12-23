@@ -293,6 +293,8 @@ pub struct AnvilWriteApp {
     pub split_view: bool,
     pub pending_recovery: Option<Document>,
     pub last_autorecover: Instant,
+    pub prev_ctrl_v_down: bool,
+    pub ctrl_v_handled: bool,
 
     // Canlı durum & RAM
     pub status_message: String,
@@ -425,6 +427,8 @@ impl AnvilWriteApp {
             split_view: false,
             pending_recovery: None,
             last_autorecover: Instant::now(),
+            prev_ctrl_v_down: false,
+            ctrl_v_handled: false,
             status_message: "Hazır — Yazmaya başlayın veya Ctrl+O ile .docx / .rtf / .md / .txt açın."
                 .to_string(),
             ram_mb: read_rss_mb(),
@@ -617,41 +621,61 @@ impl AnvilWriteApp {
         }
     }
 
-    /// Diskten PNG/JPG görsel seçip belgeye gömer.
+    /// Diskten PNG/JPG/BMP görsel seçip belgeye gömer.
     pub fn insert_image_dialog(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
             .set_title("Görsel Ekle")
-            .add_filter("Görseller (PNG, JPG)", &["png", "jpg", "jpeg"])
+            .add_filter("Görseller (PNG, JPG, BMP)", &["png", "jpg", "jpeg", "jfif", "bmp"])
             .pick_file()
         {
             self.insert_image_from_path(&path);
         }
     }
 
-    /// Disk yolundan PNG/JPG görseli okuyup aktif bloğun hemen arkasına gömer (sürükle-bırak ve dosya seçici).
+    /// Disk yolundan PNG/JPG/BMP görseli okuyup aktif bloğun hemen arkasına gömer (sürükle-bırak ve dosya seçici).
     pub fn insert_image_from_path(&mut self, path: &std::path::Path) -> bool {
         let Ok(bytes) = std::fs::read(path) else {
             self.status_message = format!("Görsel dosyası okunamadı: {}", path.display());
             return false;
         };
-        let mime = path
+        let ext_low = path
             .extension()
             .and_then(|e| e.to_str())
-            .map(|e| {
-                if e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg") {
-                    "image/jpeg"
-                } else {
-                    "image/png"
-                }
-            })
-            .unwrap_or("image/png")
-            .to_string();
+            .unwrap_or("")
+            .to_ascii_lowercase();
         let filename = path
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("gorsel.png")
             .to_string();
-        self.insert_image_from_bytes(filename, mime, bytes)
+        // BMP vb. formatları DOCX/PDF tam uyumu için otomatik PNG'ye çevir
+        if matches!(ext_low.as_str(), "jpg" | "jpeg" | "jfif") {
+            self.insert_image_from_bytes(filename, "image/jpeg".to_string(), bytes)
+        } else if ext_low == "png" {
+            self.insert_image_from_bytes(filename, "image/png".to_string(), bytes)
+        } else if let Ok(decoded) = image::load_from_memory(&bytes) {
+            let mut png_bytes = Vec::with_capacity(bytes.len().min(512 * 1024));
+            if decoded
+                .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+                .is_ok()
+            {
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("gorsel");
+                self.insert_image_from_bytes(
+                    format!("{}.png", stem),
+                    "image/png".to_string(),
+                    png_bytes,
+                )
+            } else {
+                self.status_message = format!("Görsel dönüştürülemedi: {}", filename);
+                false
+            }
+        } else {
+            self.status_message = format!("Desteklenmeyen görsel biçimi: {}", filename);
+            false
+        }
     }
 
     /// Bellek içi PNG/JPG baytlarını belgeye gömer ve Geri Al (Ctrl+Z) yığınına kaydeder.
@@ -1316,7 +1340,23 @@ impl AnvilWriteApp {
         let Ok(text) = cb.get_text() else {
             return;
         };
+        self.paste_text_into_active(&text);
+    }
+
+    /// Metni (veya yapıştırılan bir yerel görsel dosya yolunu) aktif paragrafa yapıştırır.
+    pub fn paste_text_into_active(&mut self, text: &str) {
         if text.is_empty() {
+            return;
+        }
+        if self.doc.read_only {
+            self.status_message =
+                "Belge Salt Okunur modda! Yapıştırmak için korumayı kaldırın.".to_string();
+            return;
+        }
+        let trimmed = text.trim().trim_matches('"');
+        let maybe_img = std::path::Path::new(trimmed);
+        if is_supported_image_path(maybe_img) && maybe_img.is_file() {
+            self.insert_image_from_path(maybe_img);
             return;
         }
         self.snapshot_before_edit();
@@ -1332,6 +1372,12 @@ impl AnvilWriteApp {
                 let mut cur = p.plain_text();
                 cur.push_str(first);
                 p.set_plain_text_preserving_style(cur);
+            } else {
+                let next = self.doc.insert_paragraph_after(self.active_block, false);
+                if let Some(p) = self.doc.blocks[next].as_paragraph_mut() {
+                    p.set_plain_text_preserving_style((*first).to_string());
+                }
+                self.active_block = next;
             }
         }
         let mut cursor = self.active_block;
@@ -1342,6 +1388,7 @@ impl AnvilWriteApp {
             }
         }
         self.active_block = cursor;
+        self.focus_block = Some(cursor);
         self.status_message = "Pano içeriği yapıştırıldı.".to_string();
     }
 
@@ -1424,6 +1471,62 @@ impl AnvilWriteApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // KRİTİK (`egui-winit` davranışı): `egui-winit` Ctrl+V tuş basımını yakalayıp
+        // panoda metin varsa `Event::Paste(text)` üretir, panoda GÖRSEL varsa olayı yutar!
+        // Bu yüzden:
+        // 1) `Event::Paste(text)` geldiğinde odak bir TextEdit'te değilse metni (veya görsel yolunu) yapıştırıyoruz.
+        // 2) Windows'ta `GetAsyncKeyState(Ctrl+V)` yükselen kenarıyla (ve `Key::V` bırakma yedeğiyle)
+        //    panodaki ekran görüntüsü / resim / kopyalanmış görsel dosyasını ANINDA yakalayıp gömüyoruz!
+        let mut paste_texts: Vec<String> = Vec::new();
+        let mut ctrl_v_released = false;
+        ctx.input(|i| {
+            for ev in &i.events {
+                match ev {
+                    egui::Event::Paste(s) => paste_texts.push(s.clone()),
+                    egui::Event::Key {
+                        key: Key::V,
+                        pressed: false,
+                        modifiers,
+                        ..
+                    } if modifiers.ctrl && !modifiers.alt => {
+                        ctrl_v_released = true;
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let saw_paste_event = !paste_texts.is_empty();
+        if saw_paste_event {
+            self.ctrl_v_handled = true;
+            if !ctx.wants_keyboard_input() {
+                for txt in paste_texts {
+                    self.paste_text_into_active(&txt);
+                }
+            }
+        }
+
+        let win_focused = ctx.input(|i| i.focused);
+        let ctrl_v_hw_down = !cfg!(test) && win_focused && is_windows_ctrl_v_down();
+        let ctrl_v_edge = ctrl_v_hw_down && !self.prev_ctrl_v_down;
+        self.prev_ctrl_v_down = ctrl_v_hw_down;
+
+        if ctrl_v_edge && !saw_paste_event {
+            self.ctrl_v_handled = true;
+            if !self.try_paste_clipboard_image() && !ctx.wants_keyboard_input() {
+                self.paste_from_clipboard();
+            }
+        } else if ctrl_v_released {
+            // Çok hızlı bas-bırak (veya Windows dışı) durumları için yedek yakalama
+            if !saw_paste_event && !self.ctrl_v_handled {
+                if !self.try_paste_clipboard_image() && !ctx.wants_keyboard_input() {
+                    self.paste_from_clipboard();
+                }
+            }
+            self.ctrl_v_handled = false;
+        } else if !ctrl_v_hw_down && !saw_paste_event {
+            self.ctrl_v_handled = false;
+        }
+
         let ctrl = ctx.input(|i| i.modifiers.ctrl && !i.modifiers.alt);
         let ctrl_alt = ctx.input(|i| i.modifiers.ctrl && i.modifiers.alt);
         let shift = ctx.input(|i| i.modifiers.shift);
@@ -2140,8 +2243,35 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 fn is_supported_image_path(path: &std::path::Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .map(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg"))
+        .map(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "jfif" | "bmp"
+            )
+        })
         .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn is_windows_ctrl_v_down() -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetAsyncKeyState(vkey: i32) -> i16;
+    }
+    const VK_CONTROL: i32 = 0x11;
+    const VK_MENU: i32 = 0x12;
+    const VK_V: i32 = 0x56;
+    unsafe {
+        let ctrl_down = (GetAsyncKeyState(VK_CONTROL) as u16 & 0x8000) != 0;
+        let alt_down = (GetAsyncKeyState(VK_MENU) as u16 & 0x8000) != 0;
+        let v_down = (GetAsyncKeyState(VK_V) as u16 & 0x8000) != 0;
+        ctrl_down && !alt_down && v_down
+    }
+}
+
+#[cfg(not(windows))]
+fn is_windows_ctrl_v_down() -> bool {
+    false
 }
 
 fn detect_image_mime_from_bytes(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
