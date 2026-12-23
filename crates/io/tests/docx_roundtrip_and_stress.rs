@@ -1004,9 +1004,9 @@ fn test_v321_faculty_90plus_academic_article_and_ms_word_audit() {
     }
     doc.blocks.push(Block::PageBreak);
 
-    // ── SAYFA 3: OTOMATİK İÇİNDEKİLER (En sonda iki geçişle güncellenecek!) ──
-    let toc_placeholder_marker = doc.blocks.len();
-    let _ = toc_placeholder_marker;
+    // ── SAYFA 3: OTOMATİK İÇİNDEKİLER (En sonda iki geçişle bu sayfada güncellenecek!) ──
+    doc.push_paragraph("İÇİNDEKİLER", ParagraphStyle::Heading1);
+    doc.blocks.push(Block::PageBreak);
 
     // ── BÖLÜM 1: GİRİŞ ──
     doc.push_paragraph("Giriş", ParagraphStyle::Heading1);

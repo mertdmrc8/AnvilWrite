@@ -2049,7 +2049,10 @@ impl Document {
         let mut insert_pos: Option<usize> = None;
         if let Some(toc_start) = self.blocks.iter().position(|b| {
             b.as_paragraph()
-                .map(|p| p.plain_text().trim().eq_ignore_ascii_case("İÇİNDEKİLER"))
+                .map(|p| {
+                    let norm = p.plain_text().trim().to_lowercase().replace("i\u{307}", "i");
+                    norm == "içindekiler" || norm == "table of contents"
+                })
                 .unwrap_or(false)
         }) {
             insert_pos = Some(toc_start);
@@ -2066,21 +2069,20 @@ impl Document {
             self.blocks.drain(toc_start..end);
         }
 
-        // İlk blokta Kapak Sayfası (Title + PageBreak) varsa İçindekiler'i ilk PageBreak sonrasına yerleştir
+        // Kapak Sayfası (ilk PageBreak öncesinde Title varsa) İçindekiler'i Kapak sonrasına yerleştir
         let pos = insert_pos.unwrap_or_else(|| {
-            let has_cover_title = self
+            if let Some(pb) = self
                 .blocks
-                .first()
-                .and_then(|b| b.as_paragraph())
-                .map(|p| p.style == ParagraphStyle::Title)
-                .unwrap_or(false);
-            if has_cover_title {
-                if let Some(pb) = self
-                    .blocks
-                    .iter()
-                    .take(8)
-                    .position(|b| matches!(b, Block::PageBreak))
-                {
+                .iter()
+                .take(10)
+                .position(|b| matches!(b, Block::PageBreak))
+            {
+                let has_cover_title = self.blocks[..pb].iter().any(|b| {
+                    b.as_paragraph()
+                        .map(|p| p.style == ParagraphStyle::Title)
+                        .unwrap_or(false)
+                });
+                if has_cover_title {
                     return (pb + 1).min(self.blocks.len());
                 }
             }
