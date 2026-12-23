@@ -21,7 +21,7 @@ pub use review::{
 };
 pub use style::{
     to_lower_tr, to_upper_tr, transform_text_tr, Alignment, CaseTransform, ColorRgb, ListKind,
-    ParagraphStyle, TextStyle,
+    ParagraphStyle, StyleDefinition, TextStyle,
 };
 
 #[cfg(test)]
@@ -276,5 +276,53 @@ mod tests {
         let bib_count = doc.insert_or_update_bibliography();
         assert_eq!(bib_count, 3);
         assert!(doc.to_plain_text().contains("[3] Demirci, M., \"AnvilWrite Belge Motoru,\""));
+    }
+
+    #[test]
+    fn test_16_styles_heading_1_to_6_and_live_editable_style_definitions() {
+        assert_eq!(ParagraphStyle::ALL.len(), 16);
+        assert_eq!(ParagraphStyle::HEADINGS.len(), 6);
+
+        let mut doc = Document::new_blank("Stil Testi", "Times New Roman", 12.0);
+        doc.auto_number_headings = true;
+        doc.blocks.clear();
+
+        let h1 = doc.push_paragraph("Ana Bölüm", ParagraphStyle::Heading1);
+        let h2 = doc.push_paragraph("Alt Bölüm", ParagraphStyle::Heading2);
+        let h5 = doc.push_paragraph("Derin Alt Başlık", ParagraphStyle::Heading5);
+        let h6 = doc.push_paragraph("En Alt Başlık", ParagraphStyle::Heading6);
+        let h1_b = doc.push_paragraph("İkinci Ana Bölüm", ParagraphStyle::Heading1);
+
+        assert_eq!(doc.heading_number_prefix(h1), "1. ");
+        assert_eq!(doc.heading_number_prefix(h2), "1.1. ");
+        assert!(doc.heading_number_prefix(h5).ends_with(".1. "));
+        assert!(doc.heading_number_prefix(h6).ends_with(".1.1. "));
+        assert_eq!(doc.heading_number_prefix(h1_b), "2. ");
+
+        // MS Word "Stili Değiştir": Heading1'i kırmızı, 22pt, ortalı ve TÜMÜ BÜYÜK yap -> her iki Heading1 anında güncellenmeli!
+        let mut custom_h1 = doc.resolve_style_def(ParagraphStyle::Heading1);
+        custom_h1.font_size = 22.0;
+        custom_h1.color = Some(ColorRgb::new(153, 27, 27));
+        custom_h1.alignment = Alignment::Center;
+        custom_h1.all_caps = true;
+        custom_h1.border_bottom = true;
+
+        let updated = doc.update_style_definition(ParagraphStyle::Heading1, custom_h1, true);
+        assert_eq!(updated, 2);
+
+        let p1 = doc.blocks[h1].as_paragraph().unwrap();
+        assert_eq!(p1.plain_text(), "ANA BÖLÜM");
+        assert_eq!(p1.alignment, Alignment::Center);
+        assert!(p1.border_bottom);
+        assert_eq!(p1.primary_style().color, Some(ColorRgb::new(153, 27, 27)));
+        assert!((p1.primary_style().font_size - 22.0).abs() < 0.01);
+
+        // Varsayılana sıfırlama her iki Heading1'i geri almalı
+        let reset_cnt = doc.reset_style_definition(ParagraphStyle::Heading1, true);
+        assert_eq!(reset_cnt, 2);
+        assert_eq!(
+            doc.blocks[h1].as_paragraph().unwrap().primary_style().color,
+            ParagraphStyle::Heading1.default_color()
+        );
     }
 }

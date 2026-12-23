@@ -7,8 +7,8 @@ use std::time::Instant;
 
 use anvilwrite_core::{
     Alignment, Block, CaseTransform, ChangeKind, DiffLine, Document, DocumentStats,
-    DocumentTemplate, FindReplaceOptions, ListKind, ParagraphStyle, SearchMatch, TextStyle,
-    UndoHistory,
+    DocumentTemplate, FindReplaceOptions, ListKind, ParagraphStyle, SearchMatch, StyleDefinition,
+    TextStyle, UndoHistory,
 };
 use anvilwrite_io::{open_document, save_document};
 use egui::{Color32, CornerRadius, Key, Pos2, Rect, Stroke, Vec2};
@@ -108,6 +108,7 @@ pub enum ActivePopup {
     DocFontSetPicker,
     DocSpacingPicker,
     ZoomPicker,
+    StylesGalleryPicker,
 }
 
 /// Çoklu sekmede bekleyen arka plan belgesi durumu.
@@ -197,6 +198,10 @@ pub struct AnvilWriteApp {
     pub cite_title: String,
     pub cite_publisher: String,
     pub cite_url: String,
+    pub show_style_editor: bool,
+    pub editing_style_kind: ParagraphStyle,
+    pub editing_style_draft: StyleDefinition,
+    pub style_editor_update_existing: bool,
     pub show_hyperlink: bool,
     pub show_templates: bool,
     pub show_review_panel: bool,
@@ -305,6 +310,10 @@ impl AnvilWriteApp {
             cite_title: String::new(),
             cite_publisher: String::new(),
             cite_url: String::new(),
+            show_style_editor: false,
+            editing_style_kind: ParagraphStyle::Heading1,
+            editing_style_draft: StyleDefinition::default_for(ParagraphStyle::Heading1),
+            style_editor_update_existing: true,
             show_hyperlink: false,
             show_templates: false,
             show_review_panel: false,
@@ -702,12 +711,18 @@ impl AnvilWriteApp {
     pub fn apply_paragraph_named_style(&mut self, p_style: ParagraphStyle) {
         if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
             self.snapshot_before_edit();
-            let def_font = self.doc.default_font.clone();
-            if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {
-                p.apply_paragraph_style(p_style, &def_font);
-            }
+            self.doc.apply_named_style_to_block(self.active_block, p_style);
             self.status_message = format!("Stil uygulandı: {}", p_style.label_tr());
         }
+    }
+
+    /// MS Word "Stili Değiştir" penceresini seçilen stil için açar.
+    pub fn open_style_editor(&mut self, p_style: ParagraphStyle) {
+        self.editing_style_kind = p_style;
+        self.editing_style_draft = self.doc.resolve_style_def(p_style);
+        self.style_editor_update_existing = true;
+        self.show_style_editor = true;
+        self.active_popup = ActivePopup::None;
     }
 
     pub fn transform_active_case(&mut self, mode: CaseTransform) {
@@ -1083,7 +1098,7 @@ impl AnvilWriteApp {
         let ctrl_alt = ctx.input(|i| i.modifiers.ctrl && i.modifiers.alt);
         let shift = ctx.input(|i| i.modifiers.shift);
 
-        // Ctrl+Alt+... MS Word kısayolları (Başlık 1–3 ve Yeni Yorum)
+        // Ctrl+Alt+... MS Word kısayolları (Başlık 1–6 ve Yeni Yorum)
         if ctrl_alt {
             if ctx.input(|i| i.key_pressed(Key::Num1)) {
                 self.apply_paragraph_named_style(ParagraphStyle::Heading1);
@@ -1091,6 +1106,12 @@ impl AnvilWriteApp {
                 self.apply_paragraph_named_style(ParagraphStyle::Heading2);
             } else if ctx.input(|i| i.key_pressed(Key::Num3)) {
                 self.apply_paragraph_named_style(ParagraphStyle::Heading3);
+            } else if ctx.input(|i| i.key_pressed(Key::Num4)) {
+                self.apply_paragraph_named_style(ParagraphStyle::Heading4);
+            } else if ctx.input(|i| i.key_pressed(Key::Num5)) {
+                self.apply_paragraph_named_style(ParagraphStyle::Heading5);
+            } else if ctx.input(|i| i.key_pressed(Key::Num6)) {
+                self.apply_paragraph_named_style(ParagraphStyle::Heading6);
             } else if ctx.input(|i| i.key_pressed(Key::M)) {
                 self.comment_draft.clear();
                 self.show_comment_modal = true;

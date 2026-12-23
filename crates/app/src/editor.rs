@@ -1107,8 +1107,8 @@ fn draw_document_blocks(
             });
 
         let row_resp = para_frame.show(ui, |ui| {
-            // Alıntı (Quote) sol vurgu çizgisi
-            let quote_pad = if p_clone.style == ParagraphStyle::Quote {
+            // Alıntı / Yoğun Alıntı sol vurgu çizgisi
+            let quote_pad = if matches!(p_clone.style, ParagraphStyle::Quote | ParagraphStyle::IntenseQuote) {
                 12.0 * zoom
             } else {
                 0.0
@@ -1329,11 +1329,18 @@ fn draw_document_blocks(
             });
         });
 
-        if p_clone.style == ParagraphStyle::Quote {
+        if matches!(p_clone.style, ParagraphStyle::Quote | ParagraphStyle::IntenseQuote) {
             let r = row_resp.response.rect;
             ui.painter().line_segment(
                 [Pos2::new(r.min.x + 3.0, r.min.y + 2.0), Pos2::new(r.min.x + 3.0, r.max.y - 2.0)],
                 Stroke::new(3.0_f32, pal.word_blue),
+            );
+        }
+        if p_clone.border_bottom {
+            let r = row_resp.response.rect;
+            ui.painter().line_segment(
+                [Pos2::new(r.min.x, r.max.y + 1.0), Pos2::new(r.max.x, r.max.y + 1.0)],
+                Stroke::new(1.2_f32, pal.word_blue_bright),
             );
         }
 

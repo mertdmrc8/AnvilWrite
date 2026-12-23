@@ -83,7 +83,11 @@ pub fn read_markdown(path: &Path) -> Result<Document, IoError> {
             continue;
         }
 
-        let (p_style, list_kind, content) = if let Some(rest) = trimmed.strip_prefix("#### ") {
+        let (p_style, list_kind, content) = if let Some(rest) = trimmed.strip_prefix("###### ") {
+            (ParagraphStyle::Heading6, ListKind::None, rest)
+        } else if let Some(rest) = trimmed.strip_prefix("##### ") {
+            (ParagraphStyle::Heading5, ListKind::None, rest)
+        } else if let Some(rest) = trimmed.strip_prefix("#### ") {
             (ParagraphStyle::Heading4, ListKind::None, rest)
         } else if let Some(rest) = trimmed.strip_prefix("### ") {
             (ParagraphStyle::Heading3, ListKind::None, rest)
@@ -210,7 +214,9 @@ pub fn write_markdown(doc: &Document, path: &Path) -> Result<(), IoError> {
                     ParagraphStyle::Heading2 => "## ".to_string(),
                     ParagraphStyle::Heading3 => "### ".to_string(),
                     ParagraphStyle::Heading4 => "#### ".to_string(),
-                    ParagraphStyle::Quote => "> ".to_string(),
+                    ParagraphStyle::Heading5 => "##### ".to_string(),
+                    ParagraphStyle::Heading6 => "###### ".to_string(),
+                    ParagraphStyle::Quote | ParagraphStyle::IntenseQuote => "> ".to_string(),
                     _ => match p.list_kind {
                         ListKind::Bullet => format!("{}- ", "  ".repeat(p.list_level as usize)),
                         ListKind::Numbered => {
@@ -403,7 +409,9 @@ pub fn write_printable_html(doc: &Document, path: &Path) -> Result<(), IoError> 
                     ParagraphStyle::Heading2 => "h2",
                     ParagraphStyle::Heading3 => "h3",
                     ParagraphStyle::Heading4 => "h4",
-                    ParagraphStyle::Quote => "blockquote",
+                    ParagraphStyle::Heading5 => "h5",
+                    ParagraphStyle::Heading6 => "h6",
+                    ParagraphStyle::Quote | ParagraphStyle::IntenseQuote => "blockquote",
                     ParagraphStyle::Code => "pre",
                     _ => "p",
                 };

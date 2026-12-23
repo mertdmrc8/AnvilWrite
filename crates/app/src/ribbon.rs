@@ -3,7 +3,7 @@
 
 use anvilwrite_core::{
     Alignment, Block, CaseTransform, CitationStyle, ListKind, Orientation, PageBorderStyle,
-    PageMargins, PageSize, ParagraphStyle,
+    PageMargins, PageSize, ParagraphStyle, StyleDefinition,
 };
 use egui::{
     Align2, Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, Response, Sense, Stroke, Ui,
@@ -675,35 +675,67 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
         });
     });
 
-    // Stiller grubu (MS Word Stiller galerisi — 2 satır × 4 sütun)
+    // Stiller grubu (MS Word 365 canlı AaBbCc önizleme kartları + 16 Stilli Galeri + Sağ Tıkla Düzenle!)
     ribbon_group(ui, pal, "Stiller", &mut rec, |ui| {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(4.0, 0.0);
-                for &ps in &[
-                    ParagraphStyle::Normal,
-                    ParagraphStyle::Title,
-                    ParagraphStyle::Heading1,
-                    ParagraphStyle::Heading2,
-                ] {
-                    if style_pill_btn(ui, pal, ps, cur_p_style == ps).clicked() {
-                        app.apply_paragraph_named_style(ps);
-                    }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 0.0);
+            let mut apply_style = None;
+            let mut edit_style = None;
+            for &ps in &[
+                ParagraphStyle::Normal,
+                ParagraphStyle::Heading1,
+                ParagraphStyle::Heading2,
+                ParagraphStyle::Heading3,
+                ParagraphStyle::Title,
+            ] {
+                let def = app.doc.resolve_style_def(ps);
+                let customized = app.doc.style_overrides.contains_key(&ps);
+                let resp = style_preview_card(
+                    ui,
+                    pal,
+                    ps,
+                    &def,
+                    cur_p_style == ps,
+                    customized,
+                    Vec2::new(72.0, 58.0),
+                );
+                if resp.clicked() {
+                    apply_style = Some(ps);
                 }
-            });
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(4.0, 0.0);
-                for &ps in &[
-                    ParagraphStyle::Heading3,
-                    ParagraphStyle::Subtitle,
-                    ParagraphStyle::Quote,
-                    ParagraphStyle::Code,
-                ] {
-                    if style_pill_btn(ui, pal, ps, cur_p_style == ps).clicked() {
-                        app.apply_paragraph_named_style(ps);
-                    }
+                if resp.secondary_clicked() {
+                    edit_style = Some(ps);
+                }
+            }
+            if let Some(ps) = apply_style {
+                app.apply_paragraph_named_style(ps);
+            }
+            if let Some(ps) = edit_style {
+                app.open_style_editor(ps);
+            }
+
+            // Sağ kenar: Tüm 16 Stil Galerisi (▼) + Aktif Stili Değiştir (✎)
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(0.0, 4.0);
+                let gal_resp = style_strip_ctrl_btn(
+                    ui,
+                    pal,
+                    "▼",
+                    app.active_popup == ActivePopup::StylesGalleryPicker,
+                    "Tüm Stiller Galerisi (16 Stil, Başlık 1–6 canlı önizleme)",
+                );
+                if gal_resp.clicked() {
+                    toggle_popup(app, ActivePopup::StylesGalleryPicker, gal_resp.rect);
+                }
+                if style_strip_ctrl_btn(
+                    ui,
+                    pal,
+                    "✎",
+                    app.show_style_editor,
+                    "Seçili Stili Değiştir (MS Word gibi yazı tipi, renk, boyut, aralık düzenle)",
+                )
+                .clicked()
+                {
+                    app.open_style_editor(cur_p_style);
                 }
             });
         });
@@ -1184,7 +1216,14 @@ fn draw_references_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalett
             app.status_message = format!("Atıf stili değiştirildi: {}", app.doc.citation_style.label_tr());
         }
     });
-    ribbon_group(ui, pal, "Başlıklar ve Yer İşareti", &mut rec, |ui| {
+    ribbon_group(ui, pal, "Başlık Stilleri (Önizlemeli) ve Yer İşareti", &mut rec, |ui| {
+        let cur_p_style = app
+            .doc
+            .blocks
+            .get(app.active_block)
+            .and_then(|b| b.as_paragraph())
+            .map(|p| p.style)
+            .unwrap_or(ParagraphStyle::Normal);
         if big_btn(
             ui,
             pal,
@@ -1199,28 +1238,49 @@ fn draw_references_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalett
             app.bookmark_draft.clear();
             app.show_bookmark_modal = true;
         }
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
-            for &ps in &[
-                ParagraphStyle::Heading1,
-                ParagraphStyle::Heading2,
-                ParagraphStyle::Heading3,
-            ] {
-                if small_row_btn(
-                    ui,
-                    pal,
-                    IconKind::NewDoc,
-                    ps.label_tr(),
-                    false,
-                    96.0,
-                    "Aktif paragrafa başlık stili uygula",
-                )
-                .clicked()
-                {
-                    app.apply_paragraph_named_style(ps);
-                }
+        let mut apply_h = None;
+        let mut edit_h = None;
+        for &ps in &[
+            ParagraphStyle::Heading1,
+            ParagraphStyle::Heading2,
+            ParagraphStyle::Heading3,
+        ] {
+            let def = app.doc.resolve_style_def(ps);
+            let customized = app.doc.style_overrides.contains_key(&ps);
+            let resp = style_preview_card(
+                ui,
+                pal,
+                ps,
+                &def,
+                cur_p_style == ps,
+                customized,
+                Vec2::new(72.0, 58.0),
+            );
+            if resp.clicked() {
+                apply_h = Some(ps);
             }
-        });
+            if resp.secondary_clicked() {
+                edit_h = Some(ps);
+            }
+        }
+        if let Some(ps) = apply_h {
+            app.apply_paragraph_named_style(ps);
+        }
+        if let Some(ps) = edit_h {
+            app.open_style_editor(ps);
+        }
+        let all_h_resp = big_btn(
+            ui,
+            pal,
+            IconKind::Template,
+            "Başlıklar",
+            "1–6 & Düzenle",
+            app.active_popup == ActivePopup::StylesGalleryPicker,
+            "Başlık 1–6 ve tüm 16 stilin canlı önizleme galerisini aç veya stilleri düzenle",
+        );
+        if all_h_resp.clicked() {
+            toggle_popup(app, ActivePopup::StylesGalleryPicker, all_h_resp.rect);
+        }
     });
     app.telemetry.ribbon_group_rects.extend(rec);
 }
@@ -1831,6 +1891,96 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             }
                         }
                     }
+                    ActivePopup::StylesGalleryPicker => {
+                        ui.set_width(476.0);
+                        let cur_p_style = app
+                            .doc
+                            .blocks
+                            .get(app.active_block)
+                            .and_then(|b| b.as_paragraph())
+                            .map(|p| p.style)
+                            .unwrap_or(ParagraphStyle::Normal);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("Stiller Galerisi (16 Stil — Başlık 1–6)")
+                                    .font(bold_font(12.0))
+                                    .color(pal.text_primary),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(
+                                    egui::RichText::new("Sol tık: Uygula  •  Sağ tık: Düzenle")
+                                        .font(regular_font(10.0))
+                                        .color(pal.text_muted),
+                                );
+                            });
+                        });
+                        ui.add_space(6.0);
+
+                        let mut apply_ps = None;
+                        let mut edit_ps = None;
+                        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                            for row in ParagraphStyle::ALL.chunks(4) {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                                    for &ps in row {
+                                        let def = app.doc.resolve_style_def(ps);
+                                        let customized = app.doc.style_overrides.contains_key(&ps);
+                                        let resp = style_preview_card(
+                                            ui,
+                                            &pal,
+                                            ps,
+                                            &def,
+                                            cur_p_style == ps,
+                                            customized,
+                                            Vec2::new(112.0, 62.0),
+                                        );
+                                        if resp.clicked() {
+                                            apply_ps = Some(ps);
+                                        }
+                                        if resp.secondary_clicked() {
+                                            edit_ps = Some(ps);
+                                        }
+                                    }
+                                });
+                                ui.add_space(5.0);
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if crate::theme::fluent_primary_btn(
+                                ui,
+                                &pal,
+                                &format!("✎ '{}' Stilini Değiştir...", cur_p_style.label_tr()),
+                            )
+                            .clicked()
+                            {
+                                edit_ps = Some(cur_p_style);
+                            }
+                            if crate::theme::fluent_secondary_btn(ui, &pal, "Biçimlendirmeyi Temizle")
+                                .clicked()
+                            {
+                                if let Some(Block::Paragraph(_)) = app.doc.blocks.get(app.active_block) {
+                                    app.snapshot_before_edit();
+                                    let df = app.doc.default_font.clone();
+                                    let ds = app.doc.default_font_size;
+                                    if let Some(p) = app.doc.blocks[app.active_block].as_paragraph_mut() {
+                                        p.clear_formatting(&df, ds);
+                                    }
+                                }
+                                close_now = true;
+                            }
+                        });
+                        if let Some(ps) = apply_ps {
+                            app.apply_paragraph_named_style(ps);
+                            close_now = true;
+                        }
+                        if let Some(ps) = edit_ps {
+                            app.open_style_editor(ps);
+                            close_now = true;
+                        }
+                    }
                     ActivePopup::None => {}
                 });
         });
@@ -2288,14 +2438,163 @@ fn color_swatch_btn(
     resp.on_hover_text(tooltip)
 }
 
-fn style_pill_btn(
+/// MS Word 365 tarzı canlı `AaBbCc` görsel stil önizleme kartı (Sol tık: Uygula, Sağ tık: Stili Değiştir).
+fn style_preview_card(
     ui: &mut Ui,
     pal: &WordPalette,
     ps: ParagraphStyle,
+    def: &StyleDefinition,
     active: bool,
+    customized: bool,
+    size: Vec2,
 ) -> Response {
-    // Sabit 78×24 px genişlik: 2×4 Stiller galerisi jilet gibi hizalı durur!
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(78.0, 24.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let painter = ui.painter();
+
+    // Kart arka planı: MS Word'deki gibi açık/koyu tema uyumlu temiz önizleme yüzeyi
+    let card_bg = if let Some(shd) = def.shading {
+        if pal.dark {
+            Color32::from_rgb(
+                (shd.r as u16 / 6 + 22) as u8,
+                (shd.g as u16 / 6 + 26) as u8,
+                (shd.b as u16 / 6 + 34) as u8,
+            )
+        } else {
+            rgb_to_c32(shd)
+        }
+    } else if active {
+        pal.btn_active_bg
+    } else if resp.hovered() {
+        pal.btn_hover_bg
+    } else {
+        pal.input_bg
+    };
+
+    painter.rect_filled(rect, CornerRadius::same(5), card_bg);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(5),
+        Stroke::new(
+            if active { 1.6_f32 } else { 1.0_f32 },
+            if active {
+                pal.word_blue_bright
+            } else if resp.hovered() {
+                hover_border_color(pal)
+            } else {
+                pal.ribbon_border
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+
+    // Alıntı / Yoğun Alıntı için sol dikey vurgu çizgisi
+    if matches!(ps, ParagraphStyle::Quote | ParagraphStyle::IntenseQuote) {
+        let bar = Rect::from_min_max(
+            Pos2::new(rect.min.x + 5.0, rect.min.y + 7.0),
+            Pos2::new(rect.min.x + 7.5, rect.max.y - 22.0),
+        );
+        painter.rect_filled(bar, CornerRadius::same(1), pal.word_blue_bright);
+    }
+
+    // Canlı "AaBbCc" önizleme metni (gerçek renk, boyut ölçeği, kalın/italik/altı çizili/büyük harf!)
+    let preview_str = if def.all_caps { "AABBCC" } else { "AaBbCc" };
+    let preview_px = (def.font_size * 0.72 + 4.0).clamp(10.5, 16.5);
+    let preview_font = if ps == ParagraphStyle::Code || def.font_family.eq_ignore_ascii_case("Consolas") {
+        FontId::monospace(preview_px.min(13.0))
+    } else if def.bold {
+        bold_font(preview_px)
+    } else {
+        regular_font(preview_px)
+    };
+    let preview_col = if let Some(c) = def.color {
+        let c32 = rgb_to_c32(c);
+        // Koyu temada koyu renkli yazı görünmez olmasın diye okunabilir tona yükselt
+        if pal.dark && (c.r as u16 + c.g as u16 + c.b as u16) < 260 {
+            Color32::from_rgb(
+                c.r.saturating_add(75),
+                c.g.saturating_add(95),
+                c.b.saturating_add(115),
+            )
+        } else {
+            c32
+        }
+    } else {
+        pal.text_primary
+    };
+
+    let sample_y = (rect.min.y + (size.y - 18.0) * 0.5).round();
+    let sample_g = painter.layout_no_wrap(preview_str.to_string(), preview_font, preview_col);
+    let sample_pos = Pos2::new(
+        (rect.center().x - sample_g.size().x * 0.5).round(),
+        (sample_y - sample_g.size().y * 0.5).round(),
+    );
+    let sample_w = sample_g.size().x;
+    let sample_h = sample_g.size().y;
+    painter.galley(sample_pos, sample_g, preview_col);
+
+    if def.underline {
+        let uy = (sample_pos.y + sample_h - 1.0).round();
+        painter.line_segment(
+            [Pos2::new(sample_pos.x, uy), Pos2::new(sample_pos.x + sample_w, uy)],
+            Stroke::new(1.0_f32, preview_col),
+        );
+    }
+    if def.border_bottom {
+        let by = (rect.max.y - 20.0).round();
+        painter.line_segment(
+            [Pos2::new(rect.min.x + 8.0, by), Pos2::new(rect.max.x - 8.0, by)],
+            Stroke::new(1.0_f32, pal.word_blue_bright),
+        );
+    }
+
+    // Alt şerit: stil adı + özelleştirildi göstergesi
+    let footer_sep_y = (rect.max.y - 17.0).round();
+    painter.line_segment(
+        [
+            Pos2::new(rect.min.x + 4.0, footer_sep_y),
+            Pos2::new(rect.max.x - 4.0, footer_sep_y),
+        ],
+        Stroke::new(0.6_f32, pal.ribbon_divider),
+    );
+    let max_lbl_chars = if size.x >= 100.0 { 16 } else { 11 };
+    let lbl = truncate_label(ps.label_tr(), max_lbl_chars);
+    painter.text(
+        Pos2::new(rect.center().x.round(), (rect.max.y - 8.5).round()),
+        Align2::CENTER_CENTER,
+        lbl,
+        if active { bold_font(9.5) } else { regular_font(9.5) },
+        if active { pal.word_blue_bright } else { pal.text_muted },
+    );
+
+    if customized {
+        painter.circle_filled(
+            Pos2::new(rect.max.x - 6.0, rect.min.y + 6.0),
+            2.5,
+            pal.word_blue_bright,
+        );
+    }
+
+    let custom_note = if customized { " (Özelleştirildi)" } else { "" };
+    resp.on_hover_text(format!(
+        "{}{} — {:.0} pt{}\nSol tık: Paragrafa uygula\nSağ tık: Stili Değiştir (MS Word gibi düzenle)",
+        ps.label_tr(),
+        custom_note,
+        def.font_size,
+        if def.italic { " • İtalik" } else { "" }
+    ))
+}
+
+fn style_strip_ctrl_btn(
+    ui: &mut Ui,
+    pal: &WordPalette,
+    symbol: &str,
+    active: bool,
+    tooltip: &str,
+) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(24.0, 27.0), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -2313,23 +2612,14 @@ fn style_pill_btn(
             egui::StrokeKind::Inside,
         );
     }
-    let txt_col = ps
-        .default_color()
-        .map(rgb_to_c32)
-        .unwrap_or(pal.text_primary);
-    let font = if ps.default_bold() {
-        bold_font(11.0)
-    } else {
-        regular_font(11.0)
-    };
     painter.text(
         Pos2::new(rect.center().x.round(), rect.center().y.round()),
         Align2::CENTER_CENTER,
-        ps.label_tr(),
-        font,
-        txt_col,
+        symbol,
+        bold_font(11.0),
+        pal.text_primary,
     );
-    resp.on_hover_text(format!("{} stilini uygula", ps.label_tr()))
+    resp.on_hover_text(tooltip)
 }
 
 fn toggle_popup(app: &mut AnvilWriteApp, kind: ActivePopup, trigger_rect: Rect) {

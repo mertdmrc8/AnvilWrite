@@ -378,6 +378,14 @@ fn test_full_academic_article_end_to_end_and_ms_word_com() {
         "Akademik Bilişim Yayınları",
         "https://doi.org/10.5555/anvil.2026",
     );
+    // v1.5.0: Başlık 5, Başlık 6, Yoğun Alıntı ve özelleştirilmiş Başlık 1 (styles.xml) doğrulaması!
+    let mut custom_h2 = doc.resolve_style_def(ParagraphStyle::Heading2);
+    custom_h2.color = Some(ColorRgb::new(15, 118, 110));
+    custom_h2.border_bottom = true;
+    doc.update_style_definition(ParagraphStyle::Heading2, custom_h2, true);
+    doc.push_paragraph("Derin Alt Başlık (Seviye 5)", ParagraphStyle::Heading5);
+    doc.push_paragraph("En Alt Başlık (Seviye 6)", ParagraphStyle::Heading6);
+    doc.push_paragraph("Yoğun Alıntı Vurgusu", ParagraphStyle::IntenseQuote);
     let sonuc_para = doc
         .blocks
         .iter()

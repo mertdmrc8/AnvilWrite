@@ -1,7 +1,8 @@
 //! AnvilWrite Modalları: Bul & Değiştir, Sözcük Sayımı, Üst/Alt Bilgi, Köprü, Ayarlar (Ctrl+,), Güncelleme ve Kapanış Onayı.
 
 use anvilwrite_core::{
-    Block, CitationStyle, DiffLine, DocumentTemplate, PageSize, TextRun, TextStyle, Watermark,
+    Alignment, Block, CitationStyle, ColorRgb, DiffLine, DocumentTemplate, PageSize,
+    ParagraphStyle, TextRun, TextStyle, Watermark,
 };
 use egui::{Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, Sense, Stroke, Vec2};
 
@@ -23,6 +24,7 @@ pub fn draw_all_modals(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     draw_comment_modal(app, ctx);
     draw_footnote_modal(app, ctx);
     draw_citation_modal(app, ctx);
+    draw_style_editor_modal(app, ctx);
     draw_bookmark_modal(app, ctx);
     draw_diff_modal(app, ctx);
     draw_settings_modal(app, ctx);
@@ -707,6 +709,379 @@ fn draw_citation_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     }
     if !open {
         app.show_citation_modal = false;
+    }
+}
+
+/// MS Word "Stili Değiştir..." (Modify Style) modalı — canlı WYSIWYG önizlemeli ve tüm belgeye anında yansır!
+fn draw_style_editor_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_style_editor {
+        return;
+    }
+    let pal = app.palette();
+    let mut open = true;
+    let mut save_clicked = false;
+    let mut reset_clicked = false;
+
+    let resp = egui::Window::new(format!(
+        "Stili Değiştir — {} (MS Word Uyumlu)",
+        app.editing_style_kind.label_tr()
+    ))
+    .open(&mut open)
+    .collapsible(false)
+    .resizable(false)
+    .auto_sized()
+    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+    .show(ctx, |ui| {
+        ui.set_width(530.0);
+
+        // 1. Düzenlenecek stili hızlıca değiştirme seçicisi (16 stil)
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Düzenlenen Stil:").font(bold_font(11.5)));
+            let mut next_kind = app.editing_style_kind;
+            egui::ComboBox::from_id_salt("anvilwrite_style_editor_kind")
+                .width(190.0)
+                .selected_text(app.editing_style_kind.label_tr())
+                .show_ui(ui, |ui| {
+                    for &ps in ParagraphStyle::ALL {
+                        let tag = if app.doc.style_overrides.contains_key(&ps) {
+                            format!("{} (Özel)", ps.label_tr())
+                        } else {
+                            ps.label_tr().to_string()
+                        };
+                        if ui.selectable_label(app.editing_style_kind == ps, tag).clicked() {
+                            next_kind = ps;
+                        }
+                    }
+                });
+            if next_kind != app.editing_style_kind {
+                app.editing_style_kind = next_kind;
+                app.editing_style_draft = app.doc.resolve_style_def(next_kind);
+            }
+            ui.label(
+                egui::RichText::new(format!("OOXML: {}", app.editing_style_kind.ooxml_style_id()))
+                    .font(regular_font(10.5))
+                    .color(pal.text_muted),
+            );
+        });
+
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(4.0);
+
+        // 2. Yazı Tipi, Boyut ve Karakter Biçimlendirme Satırı
+        ui.label(
+            egui::RichText::new("Biçimlendirme")
+                .font(bold_font(11.5))
+                .color(pal.word_blue_bright),
+        );
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label("Yazı Tipi:");
+            let font_label = if app.editing_style_draft.font_family.trim().is_empty() {
+                format!("Belge Varsayılanı ({})", app.doc.default_font)
+            } else {
+                app.editing_style_draft.font_family.clone()
+            };
+            egui::ComboBox::from_id_salt("anvilwrite_style_font_combo")
+                .width(175.0)
+                .selected_text(font_label)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(
+                            app.editing_style_draft.font_family.is_empty(),
+                            format!("Belge Varsayılanı ({})", app.doc.default_font),
+                        )
+                        .clicked()
+                    {
+                        app.editing_style_draft.font_family.clear();
+                    }
+                    for f in [
+                        "Aptos",
+                        "Calibri",
+                        "Times New Roman",
+                        "Segoe UI",
+                        "Georgia",
+                        "Arial",
+                        "Cambria",
+                        "Consolas",
+                    ] {
+                        if ui
+                            .selectable_label(
+                                app.editing_style_draft.font_family.eq_ignore_ascii_case(f),
+                                f,
+                            )
+                            .clicked()
+                        {
+                            app.editing_style_draft.font_family = f.to_string();
+                        }
+                    }
+                });
+
+            ui.label("Boyut:");
+            ui.add(
+                egui::DragValue::new(&mut app.editing_style_draft.font_size)
+                    .range(8.0..=72.0)
+                    .speed(0.5)
+                    .suffix(" pt"),
+            );
+
+            ui.toggle_value(&mut app.editing_style_draft.bold, egui::RichText::new("K").font(bold_font(12.0)));
+            ui.toggle_value(&mut app.editing_style_draft.italic, egui::RichText::new("İ").italics());
+            ui.toggle_value(&mut app.editing_style_draft.underline, egui::RichText::new("A_").underline());
+            ui.toggle_value(&mut app.editing_style_draft.all_caps, "BÜYÜK")
+                .on_hover_text("Başlığı otomatik TÜMÜ BÜYÜK HARF yap (YÖK / APA 7)");
+        });
+
+        ui.add_space(6.0);
+
+        // 3. Yazı Rengi & Hizalama
+        ui.horizontal(|ui| {
+            ui.label("Renk:");
+            if ui
+                .selectable_label(app.editing_style_draft.color.is_none(), "Otomatik")
+                .clicked()
+            {
+                app.editing_style_draft.color = None;
+            }
+            for &col in &[
+                ColorRgb::BLACK,
+                ColorRgb::HEADING_BLUE,
+                ColorRgb::WORD_BLUE,
+                ColorRgb::new(31, 55, 99),
+                ColorRgb::MUTED_GRAY,
+                ColorRgb::new(15, 118, 110),
+                ColorRgb::new(153, 27, 27),
+                ColorRgb::new(107, 33, 168),
+            ] {
+                let is_sel = app.editing_style_draft.color == Some(col);
+                let (r, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+                ui.painter().rect_filled(r, CornerRadius::same(3), crate::theme::rgb_to_c32(col));
+                ui.painter().rect_stroke(
+                    r,
+                    CornerRadius::same(3),
+                    Stroke::new(
+                        if is_sel { 2.0_f32 } else { 1.0_f32 },
+                        if is_sel { pal.word_blue_bright } else { pal.ribbon_border },
+                    ),
+                    egui::StrokeKind::Inside,
+                );
+                if resp.clicked() {
+                    app.editing_style_draft.color = Some(col);
+                }
+            }
+        });
+
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label("Hizalama:");
+            for (lbl, al) in [
+                ("Sola", Alignment::Left),
+                ("Ortala", Alignment::Center),
+                ("Sağa", Alignment::Right),
+                ("İki Yana", Alignment::Justify),
+            ] {
+                if ui
+                    .selectable_label(app.editing_style_draft.alignment == al, lbl)
+                    .clicked()
+                {
+                    app.editing_style_draft.alignment = al;
+                }
+            }
+        });
+
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label("Satır Aralığı:");
+            for &(lbl, sp) in &[("1.0", 1.0_f32), ("1.15", 1.15_f32), ("1.5", 1.5_f32), ("2.0", 2.0_f32)] {
+                if ui
+                    .selectable_label((app.editing_style_draft.line_spacing - sp).abs() < 0.04, lbl)
+                    .clicked()
+                {
+                    app.editing_style_draft.line_spacing = sp;
+                }
+            }
+            ui.add_space(8.0);
+            ui.label("Önce:");
+            ui.add(
+                egui::DragValue::new(&mut app.editing_style_draft.space_before_pt)
+                    .range(0.0..=72.0)
+                    .speed(1.0)
+                    .suffix(" pt"),
+            );
+            ui.label("Sonra:");
+            ui.add(
+                egui::DragValue::new(&mut app.editing_style_draft.space_after_pt)
+                    .range(0.0..=72.0)
+                    .speed(1.0)
+                    .suffix(" pt"),
+            );
+        });
+
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut app.editing_style_draft.border_bottom, "Alt Çizgi (Kenarlık)");
+            ui.add_space(8.0);
+            ui.label("Arka Plan Dolgusu:");
+            for (lbl, shd) in [
+                ("Yok", None),
+                ("Açık Mavi", Some(ColorRgb::new(236, 243, 252))),
+                ("Açık Gri", Some(ColorRgb::new(244, 246, 249))),
+                ("Krem", Some(ColorRgb::new(254, 249, 231))),
+            ] {
+                if ui
+                    .selectable_label(app.editing_style_draft.shading == shd, lbl)
+                    .clicked()
+                {
+                    app.editing_style_draft.shading = shd;
+                }
+            }
+        });
+
+        ui.add_space(8.0);
+
+        // 4. CANLI WYSIWYG KAĞIT ÖNİZLEME KUTUSU (MS Word Stili Değiştir Önizleme Alanı!)
+        ui.label(
+            egui::RichText::new("Canlı Kağıt Önizlemesi")
+                .font(bold_font(11.0))
+                .color(pal.word_blue_bright),
+        );
+        let prev_bg = app
+            .editing_style_draft
+            .shading
+            .map(crate::theme::rgb_to_c32)
+            .unwrap_or(Color32::WHITE);
+        Frame::new()
+            .fill(Color32::WHITE)
+            .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(14, 12))
+            .show(ui, |ui| {
+                ui.set_width(484.0);
+                let sample_raw = if let Some(lvl) = app.editing_style_kind.heading_level() {
+                    format!(
+                        "{} Örnek {} Metni — AaBbCcÇçĞğİıÖöŞşÜü",
+                        if lvl == 1 {
+                            "1."
+                        } else if lvl == 2 {
+                            "1.1."
+                        } else {
+                            "1.1.1."
+                        },
+                        app.editing_style_kind.label_tr()
+                    )
+                } else {
+                    format!(
+                        "{} — Örnek belge paragrafı önizlemesi (AaBbCcÇçĞğİıÖöŞşÜü).",
+                        app.editing_style_kind.label_tr()
+                    )
+                };
+                let sample = if app.editing_style_draft.all_caps {
+                    anvilwrite_core::transform_text_tr(&sample_raw, anvilwrite_core::CaseTransform::Uppercase)
+                } else {
+                    sample_raw
+                };
+                let prev_col = app
+                    .editing_style_draft
+                    .color
+                    .map(crate::theme::rgb_to_c32)
+                    .unwrap_or(Color32::from_rgb(24, 28, 34));
+                let prev_sz = app.editing_style_draft.font_size.clamp(9.0, 28.0);
+                let mut rt = egui::RichText::new(sample)
+                    .font(if app.editing_style_draft.bold {
+                        bold_font(prev_sz)
+                    } else {
+                        regular_font(prev_sz)
+                    })
+                    .color(prev_col);
+                if app.editing_style_draft.italic {
+                    rt = rt.italics();
+                }
+                if app.editing_style_draft.underline {
+                    rt = rt.underline();
+                }
+
+                Frame::new()
+                    .fill(prev_bg)
+                    .corner_radius(CornerRadius::same(4))
+                    .inner_margin(Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        ui.set_width(464.0);
+                        match app.editing_style_draft.alignment {
+                            Alignment::Center => {
+                                ui.vertical_centered(|ui| {
+                                    ui.label(rt);
+                                });
+                            }
+                            Alignment::Right => {
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(rt);
+                                });
+                            }
+                            Alignment::Left | Alignment::Justify => {
+                                ui.label(rt);
+                            }
+                        }
+                        if app.editing_style_draft.border_bottom {
+                            let (lr, _) = ui.allocate_exact_size(Vec2::new(460.0, 4.0), Sense::hover());
+                            ui.painter().line_segment(
+                                [Pos2::new(lr.min.x, lr.center().y), Pos2::new(lr.max.x, lr.center().y)],
+                                Stroke::new(1.5_f32, pal.word_blue_bright),
+                            );
+                        }
+                    });
+            });
+
+        ui.add_space(6.0);
+        ui.checkbox(
+            &mut app.style_editor_update_existing,
+            "Belgedeki bu stile sahip tüm paragrafları anında güncelle (MS Word Otomatik Güncelle)",
+        );
+
+        ui.add_space(8.0);
+        modal_footer_row(ui, |ui| {
+            if fluent_primary_btn(ui, &pal, "Uygula ve Kaydet").clicked() {
+                save_clicked = true;
+            }
+            if fluent_secondary_btn(ui, &pal, "İptal").clicked() {
+                app.show_style_editor = false;
+            }
+            if fluent_danger_btn(ui, &pal, "Varsayılana Sıfırla").clicked() {
+                reset_clicked = true;
+            }
+        });
+    });
+
+    if save_clicked {
+        app.snapshot_before_edit();
+        let kind = app.editing_style_kind;
+        let draft = app.editing_style_draft.clone();
+        let upd = app.style_editor_update_existing;
+        let count = app.doc.update_style_definition(kind, draft, upd);
+        app.status_message = format!(
+            "'{}' stili güncellendi ({} paragrafa anında yansıtıldı).",
+            kind.label_tr(),
+            count
+        );
+        app.show_style_editor = false;
+    } else if reset_clicked {
+        app.snapshot_before_edit();
+        let kind = app.editing_style_kind;
+        let count = app
+            .doc
+            .reset_style_definition(kind, app.style_editor_update_existing);
+        app.editing_style_draft = app.doc.resolve_style_def(kind);
+        app.status_message = format!(
+            "'{}' stili MS Word varsayılanına sıfırlandı ({} paragraf güncellendi).",
+            kind.label_tr(),
+            count
+        );
+    }
+
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
+    if !open {
+        app.show_style_editor = false;
     }
 }
 

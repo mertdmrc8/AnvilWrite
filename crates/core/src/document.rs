@@ -1,5 +1,7 @@
 //! AnvilWrite belge modeli: Run-bazlı paragraflar, bloklar, arama/değiştirme, istatistik ve Geri Al/Yinele.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::page::PageSetup;
@@ -7,7 +9,8 @@ use crate::review::{
     Bookmark, ChangeKind, CitationSource, CitationStyle, DocumentComment, Footnote, TrackedChange,
 };
 use crate::style::{
-    transform_text_tr, Alignment, CaseTransform, ColorRgb, ListKind, ParagraphStyle, TextStyle,
+    transform_text_tr, Alignment, CaseTransform, ColorRgb, ListKind, ParagraphStyle,
+    StyleDefinition, TextStyle,
 };
 
 /// Tek bir stil grubuna sahip metin parçası (OOXML `w:r`).
@@ -206,31 +209,47 @@ impl Paragraph {
         self.runs = merged;
     }
 
-    /// Named paragraf stilini uygular (Başlık 1–4, Normal, Alıntı, Kod vb.).
+    /// Named paragraf stilini fabrika varsayılanlarıyla uygular (Başlık 1–6, Normal, Alıntı, Kod vb.).
     pub fn apply_paragraph_style(&mut self, style: ParagraphStyle, default_font: &str) {
+        let def = StyleDefinition::default_for(style);
+        self.apply_style_definition(style, &def, default_font);
+    }
+
+    /// Kullanıcı tarafından özelleştirilmiş `StyleDefinition` tanımını paragrafa uygular (MS Word Stili Değiştir).
+    pub fn apply_style_definition(
+        &mut self,
+        style: ParagraphStyle,
+        def: &StyleDefinition,
+        default_font: &str,
+    ) {
         self.style = style;
-        self.space_before_pt = style.default_space_before_pt();
-        self.space_after_pt = style.default_space_after_pt();
-        self.shading = match style {
-            ParagraphStyle::Code => Some(ColorRgb::new(244, 246, 249)),
-            ParagraphStyle::Quote => Some(ColorRgb::new(248, 250, 253)),
-            _ => None,
+        self.alignment = def.alignment;
+        self.line_spacing = def.line_spacing.clamp(0.8, 3.0);
+        self.space_before_pt = def.space_before_pt.clamp(0.0, 144.0);
+        self.space_after_pt = def.space_after_pt.clamp(0.0, 144.0);
+        self.shading = def.shading;
+        self.border_bottom = def.border_bottom;
+        let font = if def.font_family.trim().is_empty() {
+            default_font.to_string()
+        } else {
+            def.font_family.clone()
         };
-        let font = match style {
-            ParagraphStyle::Code => "Consolas".to_string(),
-            _ => default_font.to_string(),
-        };
-        let sz = style.default_font_size();
-        let bold = style.default_bold();
-        let italic = style.default_italic();
-        let color = style.default_color();
+        let sz = def.font_size.clamp(6.0, 96.0);
+        let bold = def.bold;
+        let italic = def.italic;
+        let underline = def.underline;
+        let color = def.color;
         self.apply_style_all(|st| {
             st.font_family = font.clone();
             st.font_size = sz;
             st.bold = bold;
             st.italic = italic;
+            st.underline = underline;
             st.color = color;
         });
+        if def.all_caps {
+            self.transform_case(CaseTransform::Uppercase);
+        }
     }
 
     /// Paragrafın tüm biçimlendirmesini temizleyip `Normal` stile döndürür.
@@ -547,6 +566,9 @@ pub struct Document {
     pub citation_style: CitationStyle,
     #[serde(default)]
     pub sources: Vec<CitationSource>,
+    /// Belgeye özel düzenlenmiş stil tanımları (MS Word "Stili Değiştir" — `styles.xml` ile uyumlu).
+    #[serde(default)]
+    pub style_overrides: BTreeMap<ParagraphStyle, StyleDefinition>,
     next_id: u64,
 }
 
@@ -581,8 +603,74 @@ impl Document {
             auto_number_headings: false,
             citation_style: CitationStyle::Apa7,
             sources: Vec::new(),
+            style_overrides: BTreeMap::new(),
             next_id: 2,
         }
+    }
+
+    /// Belge için geçerli stil tanımını döndürür (özelleştirilmişse onu, değilse MS Word varsayılanını).
+    pub fn resolve_style_def(&self, style: ParagraphStyle) -> StyleDefinition {
+        self.style_overrides
+            .get(&style)
+            .cloned()
+            .unwrap_or_else(|| StyleDefinition::default_for(style))
+    }
+
+    /// Belirli bir bloktaki paragrafa belgenin güncel (özelleştirilebilir) stil tanımını uygular.
+    pub fn apply_named_style_to_block(&mut self, block_idx: usize, style: ParagraphStyle) {
+        let def = self.resolve_style_def(style);
+        let df = self.default_font.clone();
+        if let Some(p) = self.blocks.get_mut(block_idx).and_then(|b| b.as_paragraph_mut()) {
+            p.apply_style_definition(style, &def, &df);
+        }
+    }
+
+    /// Bir stili MS Word "Stili Değiştir" mantığıyla günceller; istenirse belgedeki tüm ilgili paragrafları anında yeniler!
+    pub fn update_style_definition(
+        &mut self,
+        style: ParagraphStyle,
+        def: StyleDefinition,
+        update_existing_paragraphs: bool,
+    ) -> usize {
+        self.style_overrides.insert(style, def.clone());
+        if !update_existing_paragraphs {
+            return 0;
+        }
+        let df = self.default_font.clone();
+        let mut updated = 0usize;
+        for b in &mut self.blocks {
+            if let Block::Paragraph(p) = b {
+                if p.style == style {
+                    p.apply_style_definition(style, &def, &df);
+                    updated += 1;
+                }
+            }
+        }
+        updated
+    }
+
+    /// Özelleştirilmiş stili MS Word fabrika varsayılanına sıfırlar.
+    pub fn reset_style_definition(
+        &mut self,
+        style: ParagraphStyle,
+        update_existing_paragraphs: bool,
+    ) -> usize {
+        self.style_overrides.remove(&style);
+        if !update_existing_paragraphs {
+            return 0;
+        }
+        let def = StyleDefinition::default_for(style);
+        let df = self.default_font.clone();
+        let mut updated = 0usize;
+        for b in &mut self.blocks {
+            if let Block::Paragraph(p) = b {
+                if p.style == style {
+                    p.apply_style_definition(style, &def, &df);
+                    updated += 1;
+                }
+            }
+        }
+        updated
     }
 
     pub fn alloc_id(&mut self) -> u64 {
@@ -609,8 +697,9 @@ impl Document {
             text,
             TextStyle::with_defaults(self.default_font.clone(), self.default_font_size),
         );
-        if p_style != ParagraphStyle::Normal {
-            p.apply_paragraph_style(p_style, &self.default_font);
+        if p_style != ParagraphStyle::Normal || self.style_overrides.contains_key(&p_style) {
+            let def = self.resolve_style_def(p_style);
+            p.apply_style_definition(p_style, &def, &self.default_font);
         }
         self.blocks.push(Block::Paragraph(p));
         self.blocks.len() - 1
@@ -859,7 +948,7 @@ impl Document {
         if !self.auto_number_headings {
             return String::new();
         }
-        let mut c = [0usize; 4];
+        let mut c = [0usize; 6];
         for (idx, block) in self.blocks.iter().enumerate() {
             if let Block::Paragraph(p) = block {
                 if let Some(lvl) = p.style.heading_level() {
@@ -876,18 +965,18 @@ impl Document {
                         }
                         continue;
                     }
-                    let l = (lvl as usize).saturating_sub(1).min(3);
+                    let l = (lvl as usize).saturating_sub(1).min(5);
                     c[l] += 1;
                     for sub in c.iter_mut().skip(l + 1) {
                         *sub = 0;
                     }
                     if idx == target_idx {
-                        return match lvl {
-                            1 => format!("{}. ", c[0]),
-                            2 => format!("{}.{}. ", c[0], c[1]),
-                            3 => format!("{}.{}.{}. ", c[0], c[1], c[2]),
-                            _ => format!("{}.{}.{}.{}. ", c[0], c[1], c[2], c[3]),
-                        };
+                        let mut out = String::new();
+                        for &num in &c[..=l] {
+                            out.push_str(&format!("{}.", num));
+                        }
+                        out.push(' ');
+                        return out;
                     }
                 }
             }

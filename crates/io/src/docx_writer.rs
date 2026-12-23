@@ -249,6 +249,7 @@ fn build_styles_xml(doc: &Document) -> String {
 
     for &ps in ParagraphStyle::ALL {
         let id = ps.ooxml_style_id();
+        let def = doc.resolve_style_def(ps);
         let default_attr = if ps == ParagraphStyle::Normal {
             r#" w:default="1""#
         } else {
@@ -263,27 +264,52 @@ fn build_styles_xml(doc: &Document) -> String {
         }
         s.push_str("<w:pPr>");
         s.push_str(&format!(
-            r#"<w:spacing w:before="{}" w:after="{}"/>"#,
-            (ps.default_space_before_pt() * 20.0).round() as u32,
-            (ps.default_space_after_pt() * 20.0).round() as u32
+            r#"<w:spacing w:before="{}" w:after="{}" w:line="{}" w:lineRule="auto"/>"#,
+            (def.space_before_pt * 20.0).round() as u32,
+            (def.space_after_pt * 20.0).round() as u32,
+            (def.line_spacing * 240.0).round() as u32
         ));
+        if def.alignment != Alignment::Left {
+            s.push_str(&format!(r#"<w:jc w:val="{}"/>"#, def.alignment.ooxml_val()));
+        }
+        if let Some(shd) = def.shading {
+            s.push_str(&format!(
+                r#"<w:shd w:val="clear" w:color="auto" w:fill="{}"/>"#,
+                shd.to_hex()
+            ));
+        }
+        if def.border_bottom {
+            s.push_str(r#"<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="4" w:color="2F5496"/></w:pBdr>"#);
+        }
         if let Some(lvl) = ps.heading_level() {
             s.push_str(&format!(r#"<w:outlineLvl w:val="{}"/>"#, lvl - 1));
         }
         s.push_str("</w:pPr><w:rPr>");
-        if ps == ParagraphStyle::Code {
-            s.push_str(r#"<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/>"#);
+        if !def.font_family.trim().is_empty() {
+            s.push_str(r#"<w:rFonts w:ascii=""#);
+            push_xml_escaped(&mut s, def.font_family.trim());
+            s.push_str(r#"" w:hAnsi=""#);
+            push_xml_escaped(&mut s, def.font_family.trim());
+            s.push_str(r#"" w:cs=""#);
+            push_xml_escaped(&mut s, def.font_family.trim());
+            s.push_str(r#""/>"#);
         }
-        if ps.default_bold() {
+        if def.bold {
             s.push_str("<w:b/>");
         }
-        if ps.default_italic() {
+        if def.italic {
             s.push_str("<w:i/>");
         }
-        if let Some(c) = ps.default_color() {
+        if def.underline {
+            s.push_str(r#"<w:u w:val="single"/>"#);
+        }
+        if def.all_caps {
+            s.push_str("<w:caps/>");
+        }
+        if let Some(c) = def.color {
             s.push_str(&format!(r#"<w:color w:val="{}"/>"#, c.to_hex()));
         }
-        let sh = (ps.default_font_size() * 2.0).round() as u32;
+        let sh = (def.font_size * 2.0).round().max(12.0) as u32;
         s.push_str(&format!(r#"<w:sz w:val="{}"/><w:szCs w:val="{}"/>"#, sh, sh));
         s.push_str("</w:rPr></w:style>");
     }

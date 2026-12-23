@@ -522,4 +522,34 @@ fn test_inline_header_footer_click_multipage_academic_article_and_citation_modal
         "Kaynakça modalı gereksiz uzun! height={:.1}",
         cite_r.height()
     );
+    app.show_citation_modal = false;
+
+    // 6. v1.5.0: 16 Stilli Canlı AaBbCc Stiller Galerisi + MS Word "Stili Değiştir" Modalı doğrulaması!
+    app.active_popup = crate::app::ActivePopup::StylesGalleryPicker;
+    app.popup_anchor = Pos2::new(120.0, 130.0);
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    app.active_popup = crate::app::ActivePopup::None;
+
+    app.open_style_editor(ParagraphStyle::Heading1);
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    let style_r = app
+        .telemetry
+        .last_modal_rect
+        .expect("Stili Değiştir modalı ölçülmeliydi");
+    assert!(
+        style_r.height() <= 540.0,
+        "Stili Değiştir modalı gereksiz uzun! height={:.1}",
+        style_r.height()
+    );
+
+    // Başlık 1 stilini düzenleyip tüm belgeye yansıttığımızda anında uygulanmalı
+    app.editing_style_draft.font_size = 20.0;
+    app.editing_style_draft.color = Some(anvilwrite_core::ColorRgb::new(153, 27, 27));
+    let updated = app.doc.update_style_definition(
+        ParagraphStyle::Heading1,
+        app.editing_style_draft.clone(),
+        true,
+    );
+    assert!(updated >= 1, "Akademik makalede en az 1 Heading1 güncellenmeliydi");
 }

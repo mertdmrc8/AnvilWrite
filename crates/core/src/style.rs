@@ -121,44 +121,130 @@ impl TextStyle {
     }
 }
 
-/// MS Word yerleşik paragraf stilleri.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+/// MS Word 365 yerleşik paragraf ve başlık stilleri (16 zengin stil, Başlık 1–6 dahil).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
 pub enum ParagraphStyle {
     #[default]
     Normal,
-    Title,
-    Subtitle,
+    NoSpacing,
     Heading1,
     Heading2,
     Heading3,
     Heading4,
+    Heading5,
+    Heading6,
+    Title,
+    Subtitle,
+    SubtleEmphasis,
+    IntenseEmphasis,
     Quote,
+    IntenseQuote,
+    Caption,
     Code,
+}
+
+/// MS Word "Stili Değiştir" penceresiyle kullanıcı tarafından düzenlenebilir stil tanımı.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StyleDefinition {
+    /// Boş dize (`""`) ise belgenin varsayılan yazı tipi kullanılır.
+    pub font_family: String,
+    pub font_size: f32,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub color: Option<ColorRgb>,
+    pub alignment: Alignment,
+    pub line_spacing: f32,
+    pub space_before_pt: f32,
+    pub space_after_pt: f32,
+    pub shading: Option<ColorRgb>,
+    pub border_bottom: bool,
+    #[serde(default)]
+    pub all_caps: bool,
+}
+
+impl StyleDefinition {
+    /// Seçilen yerleşik stil için MS Word 365 fabrika varsayılan tanımını döndürür.
+    pub fn default_for(ps: ParagraphStyle) -> Self {
+        Self {
+            font_family: if ps == ParagraphStyle::Code {
+                "Consolas".to_string()
+            } else {
+                String::new()
+            },
+            font_size: ps.default_font_size(),
+            bold: ps.default_bold(),
+            italic: ps.default_italic(),
+            underline: false,
+            color: ps.default_color(),
+            alignment: ps.default_alignment(),
+            line_spacing: ps.default_line_spacing(),
+            space_before_pt: ps.default_space_before_pt(),
+            space_after_pt: ps.default_space_after_pt(),
+            shading: ps.default_shading(),
+            border_bottom: ps.default_border_bottom(),
+            all_caps: false,
+        }
+    }
 }
 
 impl ParagraphStyle {
     pub const ALL: &'static [ParagraphStyle] = &[
         ParagraphStyle::Normal,
-        ParagraphStyle::Title,
-        ParagraphStyle::Subtitle,
+        ParagraphStyle::NoSpacing,
         ParagraphStyle::Heading1,
         ParagraphStyle::Heading2,
         ParagraphStyle::Heading3,
         ParagraphStyle::Heading4,
+        ParagraphStyle::Heading5,
+        ParagraphStyle::Heading6,
+        ParagraphStyle::Title,
+        ParagraphStyle::Subtitle,
+        ParagraphStyle::SubtleEmphasis,
+        ParagraphStyle::IntenseEmphasis,
         ParagraphStyle::Quote,
+        ParagraphStyle::IntenseQuote,
+        ParagraphStyle::Caption,
         ParagraphStyle::Code,
+    ];
+
+    /// Tüm 6 akademik/belge başlık seviyesi (`Başlık 1` – `Başlık 6`).
+    pub const HEADINGS: &'static [ParagraphStyle] = &[
+        ParagraphStyle::Heading1,
+        ParagraphStyle::Heading2,
+        ParagraphStyle::Heading3,
+        ParagraphStyle::Heading4,
+        ParagraphStyle::Heading5,
+        ParagraphStyle::Heading6,
+    ];
+
+    /// Giriş → Stiller şeridinde canlı `AaBbCc` kartı olarak doğrudan görünen ana stiller.
+    pub const RIBBON_PREVIEW: &'static [ParagraphStyle] = &[
+        ParagraphStyle::Normal,
+        ParagraphStyle::NoSpacing,
+        ParagraphStyle::Heading1,
+        ParagraphStyle::Heading2,
+        ParagraphStyle::Heading3,
+        ParagraphStyle::Title,
     ];
 
     pub fn label_tr(self) -> &'static str {
         match self {
             Self::Normal => "Normal",
-            Self::Title => "Konu Başlığı",
-            Self::Subtitle => "Alt Başlık",
+            Self::NoSpacing => "Aralık Yok",
             Self::Heading1 => "Başlık 1",
             Self::Heading2 => "Başlık 2",
             Self::Heading3 => "Başlık 3",
             Self::Heading4 => "Başlık 4",
+            Self::Heading5 => "Başlık 5",
+            Self::Heading6 => "Başlık 6",
+            Self::Title => "Konu Başlığı",
+            Self::Subtitle => "Alt Başlık",
+            Self::SubtleEmphasis => "Hafif Vurgu",
+            Self::IntenseEmphasis => "Yoğun Vurgu",
             Self::Quote => "Alıntı",
+            Self::IntenseQuote => "Yoğun Alıntı",
+            Self::Caption => "Resim Yazısı",
             Self::Code => "Kod Bloğu",
         }
     }
@@ -167,13 +253,20 @@ impl ParagraphStyle {
     pub fn ooxml_style_id(self) -> &'static str {
         match self {
             Self::Normal => "Normal",
-            Self::Title => "Title",
-            Self::Subtitle => "Subtitle",
+            Self::NoSpacing => "NoSpacing",
             Self::Heading1 => "Heading1",
             Self::Heading2 => "Heading2",
             Self::Heading3 => "Heading3",
             Self::Heading4 => "Heading4",
+            Self::Heading5 => "Heading5",
+            Self::Heading6 => "Heading6",
+            Self::Title => "Title",
+            Self::Subtitle => "Subtitle",
+            Self::SubtleEmphasis => "SubtleEmphasis",
+            Self::IntenseEmphasis => "IntenseEmphasis",
             Self::Quote => "Quote",
+            Self::IntenseQuote => "IntenseQuote",
+            Self::Caption => "Caption",
             Self::Code => "Code",
         }
     }
@@ -182,39 +275,52 @@ impl ParagraphStyle {
     pub fn from_ooxml_style_id(id: &str) -> Self {
         let low = id.trim().to_ascii_lowercase();
         match low.as_str() {
+            "nospacing" | "aralikyok" | "aralık yok" => Self::NoSpacing,
             "title" | "konubasligi" => Self::Title,
             "subtitle" | "altbaslik" => Self::Subtitle,
             "heading1" | "heading 1" | "1" | "baslik1" | "başlık 1" => Self::Heading1,
             "heading2" | "heading 2" | "2" | "baslik2" | "başlık 2" => Self::Heading2,
             "heading3" | "heading 3" | "3" | "baslik3" | "başlık 3" => Self::Heading3,
             "heading4" | "heading 4" | "4" | "baslik4" | "başlık 4" => Self::Heading4,
-            "quote" | "intensequote" | "alinti" => Self::Quote,
+            "heading5" | "heading 5" | "5" | "baslik5" | "başlık 5" => Self::Heading5,
+            "heading6" | "heading 6" | "6" | "baslik6" | "başlık 6" => Self::Heading6,
+            "subtleemphasis" | "hafifvurgu" => Self::SubtleEmphasis,
+            "intenseemphasis" | "yogunvurgu" => Self::IntenseEmphasis,
+            "quote" | "alinti" => Self::Quote,
+            "intensequote" | "yogunalinti" => Self::IntenseQuote,
+            "caption" | "resimyazisi" => Self::Caption,
             "code" | "codeblock" | "htmlpre" => Self::Code,
             _ => Self::Normal,
         }
     }
 
-    /// Gezinti bölmesi ve İçindekiler (TOC) için başlık seviyesi (`1..=4`).
+    /// Gezinti bölmesi ve İçindekiler (TOC) için başlık seviyesi (`1..=6`).
     pub fn heading_level(self) -> Option<u8> {
         match self {
             Self::Heading1 => Some(1),
             Self::Heading2 => Some(2),
             Self::Heading3 => Some(3),
             Self::Heading4 => Some(4),
+            Self::Heading5 => Some(5),
+            Self::Heading6 => Some(6),
             _ => None,
         }
     }
 
     pub fn default_font_size(self) -> f32 {
         match self {
-            Self::Normal => 11.0,
+            Self::Normal | Self::NoSpacing => 11.0,
             Self::Title => 26.0,
-            Self::Subtitle => 15.0,
+            Self::Subtitle => 14.5,
             Self::Heading1 => 18.0,
             Self::Heading2 => 15.0,
             Self::Heading3 => 13.0,
             Self::Heading4 => 11.5,
-            Self::Quote => 11.0,
+            Self::Heading5 => 11.0,
+            Self::Heading6 => 10.5,
+            Self::SubtleEmphasis | Self::IntenseEmphasis | Self::Quote => 11.0,
+            Self::IntenseQuote => 11.5,
+            Self::Caption => 9.5,
             Self::Code => 10.0,
         }
     }
@@ -222,49 +328,102 @@ impl ParagraphStyle {
     pub fn default_bold(self) -> bool {
         matches!(
             self,
-            Self::Title | Self::Heading1 | Self::Heading2 | Self::Heading3 | Self::Heading4
+            Self::Title
+                | Self::Heading1
+                | Self::Heading2
+                | Self::Heading3
+                | Self::Heading4
+                | Self::Heading5
+                | Self::Heading6
+                | Self::IntenseEmphasis
+                | Self::IntenseQuote
+                | Self::Caption
         )
     }
 
     pub fn default_italic(self) -> bool {
-        matches!(self, Self::Subtitle | Self::Quote | Self::Heading4)
+        matches!(
+            self,
+            Self::Subtitle
+                | Self::Heading4
+                | Self::Heading6
+                | Self::SubtleEmphasis
+                | Self::IntenseEmphasis
+                | Self::Quote
+                | Self::IntenseQuote
+                | Self::Caption
+        )
     }
 
     pub fn default_color(self) -> Option<ColorRgb> {
         match self {
-            Self::Heading1 | Self::Heading2 | Self::Heading3 | Self::Heading4 => {
+            Self::Heading1 | Self::Heading2 | Self::Heading4 | Self::Heading5 => {
                 Some(ColorRgb::HEADING_BLUE)
             }
-            Self::Subtitle | Self::Quote => Some(ColorRgb::MUTED_GRAY),
+            Self::Heading3 => Some(ColorRgb::new(31, 55, 99)),
+            Self::Heading6 | Self::Subtitle | Self::SubtleEmphasis | Self::Quote => {
+                Some(ColorRgb::MUTED_GRAY)
+            }
+            Self::IntenseEmphasis | Self::IntenseQuote => Some(ColorRgb::WORD_BLUE),
+            Self::Caption => Some(ColorRgb::new(68, 84, 106)),
             _ => None,
         }
     }
 
+    pub fn default_alignment(self) -> Alignment {
+        match self {
+            Self::IntenseQuote => Alignment::Center,
+            _ => Alignment::Left,
+        }
+    }
+
+    pub fn default_line_spacing(self) -> f32 {
+        match self {
+            Self::NoSpacing | Self::Code => 1.0,
+            _ => 1.15,
+        }
+    }
+
+    pub fn default_shading(self) -> Option<ColorRgb> {
+        match self {
+            Self::Code => Some(ColorRgb::new(244, 246, 249)),
+            Self::Quote => Some(ColorRgb::new(248, 250, 253)),
+            Self::IntenseQuote => Some(ColorRgb::new(236, 243, 252)),
+            _ => None,
+        }
+    }
+
+    pub fn default_border_bottom(self) -> bool {
+        matches!(self, Self::IntenseQuote)
+    }
+
     pub fn default_space_before_pt(self) -> f32 {
         match self {
-            Self::Normal => 0.0,
-            Self::Title => 0.0,
-            Self::Subtitle => 2.0,
+            Self::Normal | Self::NoSpacing | Self::Title => 0.0,
+            Self::Subtitle | Self::SubtleEmphasis | Self::IntenseEmphasis => 2.0,
             Self::Heading1 => 14.0,
             Self::Heading2 => 10.0,
             Self::Heading3 => 8.0,
             Self::Heading4 => 6.0,
-            Self::Quote => 6.0,
-            Self::Code => 6.0,
+            Self::Heading5 | Self::Heading6 => 4.0,
+            Self::Quote | Self::Code => 6.0,
+            Self::IntenseQuote => 10.0,
+            Self::Caption => 4.0,
         }
     }
 
     pub fn default_space_after_pt(self) -> f32 {
         match self {
-            Self::Normal => 8.0,
+            Self::NoSpacing => 0.0,
+            Self::Normal | Self::SubtleEmphasis | Self::IntenseEmphasis => 8.0,
             Self::Title => 4.0,
             Self::Subtitle => 10.0,
             Self::Heading1 => 4.0,
             Self::Heading2 => 3.0,
-            Self::Heading3 => 2.0,
-            Self::Heading4 => 2.0,
-            Self::Quote => 8.0,
-            Self::Code => 8.0,
+            Self::Heading3 | Self::Heading4 | Self::Heading5 | Self::Heading6 => 2.0,
+            Self::Quote | Self::Code => 8.0,
+            Self::IntenseQuote => 10.0,
+            Self::Caption => 6.0,
         }
     }
 }
