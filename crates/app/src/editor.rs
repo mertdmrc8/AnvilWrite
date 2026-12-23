@@ -511,10 +511,73 @@ pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
 
             let mut pending_remove_break: Option<usize> = None;
 
-            egui::ScrollArea::both()
+            // Fare basılıyken sayfa sonuna/başına yaklaşınca otomatik kaydırma (MS Word akıcılığı!)
+            let scroll_vp = ui.available_rect_before_wrap();
+            let content_hit_vp = Rect::from_min_max(
+                scroll_vp.min,
+                Pos2::new(
+                    (scroll_vp.max.x - 16.0).max(scroll_vp.min.x + 1.0),
+                    (scroll_vp.max.y - 16.0).max(scroll_vp.min.y + 1.0),
+                ),
+            );
+            let modal_blocking = app.show_print_modal
+                || app.show_settings
+                || app.show_templates
+                || app.show_find_replace
+                || app.show_style_editor
+                || app.context_menu_pos.is_some()
+                || app.active_popup != crate::app::ActivePopup::None;
+            let (p_pressed, p_down, p_pos) = ctx.input(|i| {
+                (
+                    i.pointer.primary_pressed(),
+                    i.pointer.primary_down(),
+                    i.pointer.interact_pos(),
+                )
+            });
+            if !p_down || modal_blocking {
+                app.canvas_drag_active = false;
+            } else if p_pressed {
+                if let Some(pos) = p_pos {
+                    if content_hit_vp.contains(pos) {
+                        app.canvas_drag_active = true;
+                    }
+                }
+            }
+            app.telemetry.last_auto_scroll_delta = 0.0;
+
+            let scroll_out = egui::ScrollArea::both()
                 .id_salt("anvilwrite_page_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    if app.canvas_drag_active && p_down {
+                        if let Some(pos) = p_pos {
+                            let edge_y = 44.0_f32;
+                            let edge_x = 36.0_f32;
+                            let mut dy = 0.0_f32;
+                            let mut dx = 0.0_f32;
+                            if pos.y > scroll_vp.max.y - edge_y {
+                                let depth = (pos.y - (scroll_vp.max.y - edge_y)).max(0.0);
+                                dy = -((depth * 0.45 + 6.0).clamp(5.0, 48.0));
+                            } else if pos.y < scroll_vp.min.y + edge_y {
+                                let depth = ((scroll_vp.min.y + edge_y) - pos.y).max(0.0);
+                                dy = (depth * 0.45 + 6.0).clamp(5.0, 48.0);
+                            }
+                            if app.zoom > 1.0 {
+                                if pos.x > scroll_vp.max.x - edge_x {
+                                    let depth = (pos.x - (scroll_vp.max.x - edge_x)).max(0.0);
+                                    dx = -((depth * 0.45 + 6.0).clamp(5.0, 40.0));
+                                } else if pos.x < scroll_vp.min.x + edge_x {
+                                    let depth = ((scroll_vp.min.x + edge_x) - pos.x).max(0.0);
+                                    dx = (depth * 0.45 + 6.0).clamp(5.0, 40.0);
+                                }
+                            }
+                            if dx.abs() > 0.01 || dy.abs() > 0.01 {
+                                ui.scroll_with_delta(Vec2::new(dx, dy));
+                                app.telemetry.last_auto_scroll_delta = dy;
+                                ctx.request_repaint();
+                            }
+                        }
+                    }
                     ui.add_space(18.0);
                     let avail_w = ui.available_width();
                     let side_space = ((avail_w - page_w) * 0.5).max(20.0);
@@ -838,6 +901,7 @@ pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
 
                     ui.add_space(28.0);
                 });
+            app.telemetry.last_scroll_offset_y = scroll_out.state.offset.y;
         });
 
     // 3. Sıfır-Çakışmalı Sağ Tık Menüsü + Mini Biçimlendirme Çubuğu (Tek dikey yığın!)

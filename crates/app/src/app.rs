@@ -175,6 +175,8 @@ pub struct LayoutTelemetry {
     pub last_modal_rect: Option<Rect>,
     pub last_print_stage_rect: Option<Rect>,
     pub last_print_paper_rect: Option<Rect>,
+    pub last_scroll_offset_y: f32,
+    pub last_auto_scroll_delta: f32,
     pub context_menu_rect: Option<Rect>,
     pub mini_toolbar_rect: Option<Rect>,
     pub last_cursor_icon: Option<egui::CursorIcon>,
@@ -307,6 +309,7 @@ pub struct AnvilWriteApp {
     pub last_autorecover: Instant,
     pub prev_ctrl_v_down: bool,
     pub ctrl_v_handled: bool,
+    pub canvas_drag_active: bool,
 
     // Canlı durum & RAM
     pub status_message: String,
@@ -449,6 +452,7 @@ impl AnvilWriteApp {
             last_autorecover: Instant::now(),
             prev_ctrl_v_down: false,
             ctrl_v_handled: false,
+            canvas_drag_active: false,
             status_message: "Hazır — Yazmaya başlayın veya Ctrl+O ile .docx / .rtf / .md / .txt açın."
                 .to_string(),
             ram_mb: read_rss_mb(),

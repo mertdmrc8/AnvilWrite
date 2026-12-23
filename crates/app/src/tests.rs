@@ -1360,3 +1360,123 @@ fn test_v326_print_preview_centered_and_multipage_filtering() {
     assert!(html2.contains("BELGE_SAYFA_2_ICERIK"), "Yalnızca Sayfa 2 basılmalı");
     assert!(!html2.contains("BELGE_SAYFA_3_ICERIK"), "Sayfa 3 dışlanmalı");
 }
+
+#[test]
+fn test_v327_edge_autoscroll_and_full_ui_consistency_audit() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    // 1. 4 sayfalık belge oluştur
+    app.doc.blocks.clear();
+    for p in 1..=4 {
+        if p > 1 {
+            app.doc.blocks.push(anvilwrite_core::Block::PageBreak);
+        }
+        for line in 0..8 {
+            app.doc.blocks.push(anvilwrite_core::Block::Paragraph(
+                anvilwrite_core::Paragraph::with_text(
+                    (p * 100 + line) as u64,
+                    format!("Sayfa {} satır {} — otomatik kaydırma testi metni.", p, line + 1),
+                    anvilwrite_core::TextStyle::default(),
+                ),
+            ));
+        }
+    }
+    let vp_size = Vec2::new(1360.0, 820.0);
+    run_frame_at(&mut app, &ctx, vp_size);
+    run_frame_at(&mut app, &ctx, vp_size);
+    let initial_scroll = app.telemetry.last_scroll_offset_y;
+
+    // 2. Sayfa içinde sol tuşa basıp alt kenara (sayfa sonuna) yaklaşınca otomatik aşağı kaymalı!
+    let start_pos = Pos2::new(680.0, 320.0);
+    let bottom_edge = Pos2::new(680.0, 770.0); // durum çubuğunun hemen üstü (alt kenar bölgesi)
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp_size)),
+            events: vec![
+                egui::Event::PointerMoved(start_pos),
+                egui::Event::PointerButton {
+                    pos: start_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+        |c| app.render_frame(c),
+    );
+    for _ in 0..5 {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp_size)),
+                events: vec![egui::Event::PointerMoved(bottom_edge)],
+                ..Default::default()
+            },
+            |c| app.render_frame(c),
+        );
+    }
+    assert!(
+        app.telemetry.last_auto_scroll_delta < 0.0,
+        "Alt kenara gelince aşağı otomatik kaydırma tetiklenmeli! delta={}",
+        app.telemetry.last_auto_scroll_delta
+    );
+    assert!(
+        app.telemetry.last_scroll_offset_y > initial_scroll,
+        "ScrollArea gerçekten aşağı kaymalı! before={}, after={}",
+        initial_scroll,
+        app.telemetry.last_scroll_offset_y
+    );
+
+    // 3. Üst kenara gelince yukarı otomatik kaydırma tetiklenmeli!
+    let top_edge = Pos2::new(680.0, 178.0);
+    for _ in 0..3 {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp_size)),
+                events: vec![egui::Event::PointerMoved(top_edge)],
+                ..Default::default()
+            },
+            |c| app.render_frame(c),
+        );
+    }
+    assert!(
+        app.telemetry.last_auto_scroll_delta > 0.0,
+        "Üst kenara gelince yukarı otomatik kaydırma tetiklenmeli! delta={}",
+        app.telemetry.last_auto_scroll_delta
+    );
+
+    // Bırakınca otomatik kaydırma durmalı
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp_size)),
+            events: vec![egui::Event::PointerButton {
+                pos: top_edge,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+        |c| app.render_frame(c),
+    );
+    assert!(!app.canvas_drag_active);
+
+    // 4. Açık ve Koyu tema + Yazdır penceresi (Dikey & Yatay) uçtan uca UI/UX uyumluluk denetimi
+    app.open_print_modal();
+    for tm in [ThemeMode::Dark, ThemeMode::Light] {
+        app.settings.theme = tm;
+        for orient in [
+            anvilwrite_core::Orientation::Portrait,
+            anvilwrite_core::Orientation::Landscape,
+        ] {
+            app.doc.page_setup.orientation = orient;
+            run_frame_at(&mut app, &ctx, vp_size);
+            run_frame_at(&mut app, &ctx, vp_size);
+            let stage = app.telemetry.last_print_stage_rect.expect("stage");
+            let paper = app.telemetry.last_print_paper_rect.expect("paper");
+            assert!(stage.contains_rect(paper));
+            assert!((paper.center().x - stage.center().x).abs() <= 1.5);
+        }
+    }
+}

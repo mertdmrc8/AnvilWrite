@@ -3347,6 +3347,12 @@ fn draw_print_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                     .color(pal.word_blue_bright),
                             );
                             ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new("Baskı Sayfaları:")
+                                    .font(bold_font(10.5))
+                                    .color(pal.text_muted),
+                            );
+                            ui.add_space(2.0);
                             ui.horizontal(|ui| {
                                 if print_seg_btn(ui, &pal, "Tüm Sayfalar", app.print_range_mode == 0)
                                     .clicked()
