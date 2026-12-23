@@ -255,7 +255,7 @@ impl DocumentTemplate {
                 );
                 doc.push_paragraph("1. Gündem Maddeleri", ParagraphStyle::Heading2);
                 for g in [
-                    "Anvil Office Suite yol haritasının gözden geçirilmesi",
+                    "Anvil Forge yol haritasının gözden geçirilmesi",
                     "Performans ve RAM kıyaslama sonuçlarının değerlendirilmesi",
                     "Sonraki sürüm önceliklerinin belirlenmesi",
                 ] {
@@ -277,7 +277,7 @@ impl DocumentTemplate {
                 doc.blocks.push(Block::Table(tbl));
             }
             Self::CorporateReport => {
-                doc.page_setup.header_text = "Anvil Office Suite — Kurumsal Rapor".to_string();
+                doc.page_setup.header_text = "Anvil Forge — Kurumsal Rapor".to_string();
                 doc.page_setup.footer_text = "Gizli / Kurum İçi Kullanım".to_string();
                 doc.page_setup.show_page_numbers = true;
 

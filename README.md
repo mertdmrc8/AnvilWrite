@@ -1,4 +1,4 @@
-# AnvilWrite — Anvil Office Suite
+# AnvilWrite — Anvil Forge
 
 Saf Rust (`eframe`/`egui`/`glow`) ile geliştirilmiş, standart OOXML (`.docx`) uyumlu, WebView içermeyen, ultra düşük RAM tüketimli yerel kelime işlemci.
 
@@ -19,7 +19,7 @@ Saf Rust (`eframe`/`egui`/`glow`) ile geliştirilmiş, standart OOXML (`.docx`) 
 - **Doğrudan Native `.pdf` & `.rtf` + `.md` / `.txt` / `.html`**: Harici tarayıcı veya eklenti gerektirmeden Türkçe (`Ğ ğ Ş ş İ ı Ç ç Ö ö Ü ü`) destekli çok sayfalı PDF 1.4 üretimi ve RTF okuma/yazma.
 - **AnvilGrid ile Birebir Ribbon, Tema Uyumlu Windows Başlık Çubuğu & Ayarlar**: 8 temiz ve tutarlı Ribbon sekmesi (`Dosya · Giriş · Ekle · Tasarım · Düzen · Başvurular · Gözden Geçir · Görünüm`), tek pencerede çoklu belge sekmesi (`Ctrl+T`/`Ctrl+W`), 6 hazır Türkçe belge şablonu, özel simgeler (`₺ € © ® ± →` vb.), santimetre cetveli, sayfa numaralı Gezinti Bölmesi.
 - **Tasarım, Başvurular & Gözden Geçir**: Filigran (TASLAK/GİZLİ/ÖRNEK/özel), Sayfa Rengi, Sayfa Kenarlığı, 1–3 Sütun, Kapak Sayfası, Dipnotlar, Yer İşaretleri, Yorumlar Paneli, Değişiklikleri İzle (Kabul/Reddet), Belge Karşılaştırma (Diff), Türkçe uyumlu harf dönüştürücü (`Shift+F3`) ve Bul & Değiştir (`Ctrl+H`).
-- **Üretkenlik & Anvil Suite Uyumu**: Odak Modu (`F11`), Bölünmüş Görünüm, Otomatik Kurtarma (Auto-Recover), 177+ sistem fontu tembel yükleme, `AnvilGrid` ile birebir 5 ortak tema (`Koyu`, `Koyu Gri`, `Renkli (Anvil Mavisi)`, `Beyaz`, `Gece Mavisi`), kalıcı ayarlar (`%LOCALAPPDATA%\AnvilWrite\settings.json`).
+- **Üretkenlik & Anvil Forge Uyumu**: Odak Modu (`F11`), Bölünmüş Görünüm, Otomatik Kurtarma (Auto-Recover), 177+ sistem fontu tembel yükleme, `AnvilGrid` ile birebir 5 ortak tema (`Koyu`, `Koyu Gri`, `Renkli (Anvil Mavisi)`, `Beyaz`, `Gece Mavisi`), kalıcı ayarlar (`%LOCALAPPDATA%\AnvilWrite\settings.json`).
 - **Kurulum & Otomatik Güncelleme**: Inno Setup 6 Türkçe kurulum (`C:\Program Files\AnvilWrite`, Program Ekle/Kaldır, sağ tık menüsü) + API kota sınırı olmayan GitHub Releases otomatik güncelleyici.
 
 ## Derleme ve Test

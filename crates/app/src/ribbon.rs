@@ -996,7 +996,7 @@ fn draw_insert_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             let title = app.doc.title.clone();
             let author = app.settings.author_name.clone();
             app.doc
-                .insert_cover_page(&title, "Anvil Office Suite Belgesi", &author);
+                .insert_cover_page(&title, "AnvilWrite Belgesi", &author);
             app.active_block = 0;
             app.scroll_to_block = Some(0);
             app.status_message = "Kapak sayfası belge başına eklendi.".to_string();
@@ -1097,7 +1097,7 @@ fn draw_design_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             "Temalar",
             app.settings.theme.short_label_tr(),
             app.active_popup == ActivePopup::DocThemePicker,
-            "Anvil Office Suite arayüz temasını seç (5 ortak tema)",
+            "Anvil Forge arayüz temasını seç (5 ortak tema)",
         );
         if th_resp.clicked() {
             toggle_popup(app, ActivePopup::DocThemePicker, th_resp.rect);
@@ -1177,7 +1177,7 @@ fn draw_design_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             let title = app.doc.title.clone();
             let author = app.settings.author_name.clone();
             app.doc
-                .insert_cover_page(&title, "Anvil Office Suite Belgesi", &author);
+                .insert_cover_page(&title, "AnvilWrite Belgesi", &author);
             app.active_block = 0;
             app.scroll_to_block = Some(0);
             app.status_message = "Kapak sayfası belge başına eklendi.".to_string();
@@ -2050,7 +2050,7 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     }
                     ActivePopup::DocThemePicker => {
                         ui.set_width(236.0);
-                        ui.label(egui::RichText::new("Ofis Teması (Anvil Suite)").font(bold_font(11.5)));
+                        ui.label(egui::RichText::new("Arayüz Teması (Anvil Forge)").font(bold_font(11.5)));
                         ui.add_space(4.0);
                         for &mode in crate::theme::ThemeMode::ALL {
                             let active = app.settings.theme == mode;

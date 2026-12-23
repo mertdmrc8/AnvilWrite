@@ -217,7 +217,7 @@ fn draw_header_footer_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
             changed |= ui
                 .add(
                     egui::TextEdit::singleline(&mut app.doc.page_setup.header_text)
-                        .hint_text("Ör: Anvil Office Suite — Kurumsal Rapor")
+                        .hint_text("Ör: Anvil Forge — Kurumsal Rapor")
                         .desired_width(360.0),
                 )
                 .changed();
@@ -2296,7 +2296,7 @@ fn draw_tell_me_palette(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 app.snapshot_before_edit();
                 let t = app.doc.title.clone();
                 let a = app.settings.author_name.clone();
-                app.doc.insert_cover_page(&t, "Anvil Office Suite Belgesi", &a);
+                app.doc.insert_cover_page(&t, "AnvilWrite Belgesi", &a);
             }
             "page_break" => {
                 app.snapshot_before_edit();
@@ -2645,10 +2645,10 @@ fn draw_settings_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             ui.set_width(content_w - 8.0);
                             match app.settings_cat {
                                 SettingsCategory::General => {
-                                    settings_heading(ui, &pal, "Ofis Teması (Anvil Office Suite)");
+                                    settings_heading(ui, &pal, "Arayüz Teması (Anvil Forge)");
                                     ui.label(
                                         egui::RichText::new(
-                                            "AnvilWrite arayüzü için AnvilGrid ile birebir uyumlu 5 Anvil Suite temasından birini seçin:",
+                                            "AnvilWrite arayüzü için AnvilGrid ile birebir uyumlu 5 Anvil temasından birini seçin:",
                                         )
                                         .font(regular_font(11.5))
                                         .color(pal.text_muted),
@@ -2926,7 +2926,7 @@ fn draw_settings_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                     );
                                 }
                                 SettingsCategory::About => {
-                                    settings_heading(ui, &pal, "AnvilWrite — Anvil Office Suite");
+                                    settings_heading(ui, &pal, "AnvilWrite — Anvil Forge");
                                     ui.label(
                                         egui::RichText::new(format!(
                                             "Sürüm: v{}",

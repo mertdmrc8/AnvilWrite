@@ -1,4 +1,4 @@
-//! AnvilWrite — Kraliyet Mavisi aksanlı 5 Anvil Office Suite teması ve Fluent Design düğmeleri.
+//! AnvilWrite — Kraliyet Mavisi aksanlı 5 Anvil Forge teması ve Fluent Design düğmeleri.
 
 use anvilwrite_core::ColorRgb;
 use egui::{
@@ -7,7 +7,7 @@ use egui::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Anvil Office Suite ortak 5 tema seçeneği (AnvilGrid ve gelecekteki Anvil Forge ile birebir uyumlu).
+/// Anvil Forge ortak 5 tema seçeneği (AnvilGrid ile birebir uyumlu).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThemeMode {
     #[default]
