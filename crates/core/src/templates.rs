@@ -5,6 +5,7 @@ use crate::{Alignment, Block, ColorRgb, Document, ListKind, ParagraphStyle, Tabl
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentTemplate {
     Blank,
+    AcademicArticle,
     Petition,
     Resume,
     MeetingMinutes,
@@ -14,6 +15,7 @@ pub enum DocumentTemplate {
 impl DocumentTemplate {
     pub const ALL: &'static [DocumentTemplate] = &[
         DocumentTemplate::Blank,
+        DocumentTemplate::AcademicArticle,
         DocumentTemplate::Petition,
         DocumentTemplate::Resume,
         DocumentTemplate::MeetingMinutes,
@@ -23,6 +25,7 @@ impl DocumentTemplate {
     pub fn label_tr(self) -> &'static str {
         match self {
             Self::Blank => "Boş Belge",
+            Self::AcademicArticle => "Akademik Makale (APA 7 / YÖK)",
             Self::Petition => "Resmi Dilekçe",
             Self::Resume => "Özgeçmiş (CV)",
             Self::MeetingMinutes => "Toplantı Tutanağı",
@@ -33,6 +36,7 @@ impl DocumentTemplate {
     pub fn desc_tr(self) -> &'static str {
         match self {
             Self::Blank => "Temiz A4 sayfası ile sıfırdan başlayın",
+            Self::AcademicArticle => "Kapak, Özet, otomatik İçindekiler, numaralı başlıklar, dipnot, atıf ve APA 7 Kaynakça",
             Self::Petition => "Resmi kurum başvuruları için standart dilekçe düzeni",
             Self::Resume => "Modern, düzenli ve kolay okunur özgeçmiş şablonu",
             Self::MeetingMinutes => "Gündem, katılımcılar ve karar tablosu hazır tutanak",
@@ -52,6 +56,122 @@ impl DocumentTemplate {
 
         match self {
             Self::Blank => unreachable!(),
+            Self::AcademicArticle => {
+                doc.default_font = "Times New Roman".to_string();
+                doc.default_font_size = 12.0;
+                doc.auto_number_headings = true;
+                doc.citation_style = crate::CitationStyle::Apa7;
+                doc.page_setup.header_text = "AKADEMİK ARAŞTIRMA MAKALESİ".to_string();
+                doc.page_setup.footer_text = format!("{} — 2026", author);
+                doc.page_setup.show_page_numbers = true;
+                doc.page_setup.different_first_page = true;
+
+                // Sayfa 1: Kapak Sayfası
+                doc.insert_cover_page(
+                    "YÜKSEK PERFORMANSLI YEREL OFİS YAZILIMLARINDA BELLEK MİMARİSİ",
+                    "Bilgisayar Mühendisliği Araştırma Makalesi",
+                    author,
+                );
+
+                // Sayfa 2: Özet + Anahtar Kelimeler (İçindekiler hemen ardından üretilir)
+                doc.push_paragraph("ÖZET", ParagraphStyle::Heading1);
+                let ozet = doc.push_paragraph(
+                    "Bu çalışma, büyük ölçekli ofis belgelerinin işlenmesinde saf Rust tabanlı bellek düzeninin bellek ayak izi ve işlem gecikmesi üzerindeki etkilerini deneysel olarak incelemektedir. Elde edilen bulgular, geleneksel WebView ve yönetimli bellek ortamlarına kıyasla %85'in üzerinde RAM tasarrufu sağlandığını göstermektedir.",
+                    ParagraphStyle::Normal,
+                );
+                if let Some(p) = doc.blocks[ozet].as_paragraph_mut() {
+                    p.alignment = Alignment::Justify;
+                    p.line_spacing = 1.5;
+                }
+                doc.push_paragraph(
+                    "Anahtar Kelimeler: Yerel ofis yazılımları, Rust, OOXML, bellek optimizasyonu, akademik dizgi.",
+                    ParagraphStyle::Quote,
+                );
+                doc.blocks.push(Block::PageBreak);
+
+                // Sayfa 3: Numaralı Akademik Bölümler
+                let s1 = doc.add_source(
+                    "Demirci, M.",
+                    "2026",
+                    "Modern Masaüstü Uygulamalarında Sıfır Kopyalı Belge Motorları",
+                    "Anvil Teknik Yayınları",
+                    "https://github.com/mertdmrc8/AnvilWrite",
+                );
+                let s2 = doc.add_source(
+                    "Kaya, A. & Yılmaz, E.",
+                    "2025",
+                    "OOXML Dosya Biçimlerinde Yüksek Hızlı Ayrıştırma Yöntemleri",
+                    "Türkiye Bilgisayar Mühendisliği Dergisi, 14(2), 45-62",
+                    "",
+                );
+
+                doc.push_paragraph("Giriş", ParagraphStyle::Heading1);
+                let p_giris = doc.push_paragraph(
+                    "Günümüzde kurumsal ve akademik yazım süreçlerinde belge boyutlarının büyümesiyle birlikte kelime işlemcilerin bellek ve işlemci tüketimi kritik bir mühendislik problemine dönüşmüştür.",
+                    ParagraphStyle::Normal,
+                );
+                if let Some(p) = doc.blocks[p_giris].as_paragraph_mut() {
+                    p.alignment = Alignment::Justify;
+                    p.line_spacing = 1.5;
+                    p.first_line_indent_pt = 28.0;
+                }
+                doc.insert_citation(p_giris, s2);
+                let giris_pid = doc.blocks[p_giris].as_paragraph().unwrap().id;
+                doc.add_footnote(
+                    giris_pid,
+                    "Bu makale AnvilWrite v1.4 akademik yazım kuralları şablonu kullanılarak hazırlanmıştır.".into(),
+                );
+
+                doc.push_paragraph("Yöntem", ParagraphStyle::Heading1);
+                doc.push_paragraph("Veri Seti ve Ölçüm Düzeneği", ParagraphStyle::Heading2);
+                let p_yontem = doc.push_paragraph(
+                    "Deneylerde 150.000 sözcüklü (yaklaşık 379 sayfalık) standart Türkçe OOXML belgeleri üzerinde okuma, yazma, arama ve fiziksel bellek (RSS) ölçümleri tekrarlı olarak gerçekleştirilmiştir.",
+                    ParagraphStyle::Normal,
+                );
+                if let Some(p) = doc.blocks[p_yontem].as_paragraph_mut() {
+                    p.alignment = Alignment::Justify;
+                    p.line_spacing = 1.5;
+                    p.first_line_indent_pt = 28.0;
+                }
+                doc.insert_citation(p_yontem, s1);
+
+                doc.blocks.push(Block::PageBreak);
+
+                // Sayfa 4: Bulgular ve Numaralı Tablo
+                doc.push_paragraph("Bulgular", ParagraphStyle::Heading1);
+                let tid = doc.alloc_id();
+                let mut tbl = TableBlock::new(tid, 4, 3);
+                tbl.caption = "Tablo 1: 379 Sayfalık Belgede Performans ve Bellek Ölçümleri".to_string();
+                tbl.rows[0][0].text = "Ölçüm Kalemi".into();
+                tbl.rows[0][1].text = "AnvilWrite (Rust)".into();
+                tbl.rows[0][2].text = "Referans Hedef".into();
+                tbl.rows[1][0].text = "DOCX Yazma Süresi".into();
+                tbl.rows[1][1].text = "31 – 55 ms".into();
+                tbl.rows[1][2].text = "< 500 ms".into();
+                tbl.rows[2][0].text = "DOCX Okuma Süresi".into();
+                tbl.rows[2][1].text = "69 – 144 ms".into();
+                tbl.rows[2][2].text = "< 500 ms".into();
+                tbl.rows[3][0].text = "Fiziksel RAM (RSS)".into();
+                tbl.rows[3][1].text = "13.6 MB".into();
+                tbl.rows[3][2].text = "< 150 MB".into();
+                doc.blocks.push(Block::Table(tbl));
+
+                doc.push_paragraph("Tartışma ve Sonuç", ParagraphStyle::Heading1);
+                let p_sonuc = doc.push_paragraph(
+                    "Sonuç olarak saf Rust ve yerel GPU tuval mimarisi, gerçek MS Word uyumluluğundan ödün vermeden akademik makale ve tez yazımında yüksek kararlılık ve düşük kaynak kullanımı sunmaktadır.",
+                    ParagraphStyle::Normal,
+                );
+                if let Some(p) = doc.blocks[p_sonuc].as_paragraph_mut() {
+                    p.alignment = Alignment::Justify;
+                    p.line_spacing = 1.5;
+                    p.first_line_indent_pt = 28.0;
+                }
+
+                // Sayfa 5: Otomatik APA 7 Kaynakça + Otomatik Gerçek Sayfa Numaralı İçindekiler
+                doc.blocks.push(Block::PageBreak);
+                doc.insert_or_update_bibliography();
+                doc.insert_or_update_toc();
+            }
             Self::Petition => {
                 let d_idx = doc.push_paragraph("22.12.2026", ParagraphStyle::Normal);
                 doc.blocks[d_idx].as_paragraph_mut().unwrap().alignment = Alignment::Right;

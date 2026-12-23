@@ -399,3 +399,127 @@ fn test_small_modals_compact_and_page_footer_horizontal_below_blocks() {
         close_r.height()
     );
 }
+
+#[test]
+fn test_inline_header_footer_click_multipage_academic_article_and_citation_modal() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    // 1. Akademik Makale (APA 7 / YÖK) şablonu gerçek çoklu A4 yaprakları olarak çizilmeli!
+    app.open_template_tab(anvilwrite_core::DocumentTemplate::AcademicArticle);
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    assert!(
+        app.telemetry.rendered_page_count >= 4,
+        "Akademik makale en az 4 ayrı A4 yaprağı çizmeliydi, çizilen: {}",
+        app.telemetry.rendered_page_count
+    );
+
+    // 2. Sayfa üstbilgi alanına doğrudan fare tıklaması -> inline Üstbilgi düzenleme modunu açmalı!
+    let hdr_r = app
+        .telemetry
+        .page_header_rect
+        .expect("Üstbilgi tıklama bölgesi ölçülmeliydi");
+    let click_hdr = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+        events: vec![
+            egui::Event::PointerMoved(hdr_r.center()),
+            egui::Event::PointerButton {
+                pos: hdr_r.center(),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: hdr_r.center(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        ..Default::default()
+    };
+    let _ = ctx.run(click_hdr, |c| app.render_frame(c));
+    assert!(
+        app.editing_header && !app.editing_footer,
+        "Üstbilgiye tıklayınca doğrudan inline düzenleme açılmalıydı!"
+    );
+    // Inline üstbilgi aktifken de hatasız çizilmeli
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+
+    // 3. Altbilgi alanına doğrudan fare tıklaması -> inline Altbilgi düzenleme moduna geçmeli!
+    // (1 sayfalık boş belgede altbilgi görünür ekranda olacak şekilde bağımsız Context ile test edelim)
+    let ctx_s = egui::Context::default();
+    let mut app_s = AnvilWriteApp::new(&ctx_s, None);
+    run_frame_at(&mut app_s, &ctx_s, Vec2::new(1360.0, 1280.0));
+    run_frame_at(&mut app_s, &ctx_s, Vec2::new(1360.0, 1280.0));
+    let ftr_r = app_s
+        .telemetry
+        .page_footer_rect
+        .expect("Altbilgi tıklama bölgesi ölçülmeliydi");
+    let click_ftr = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 1280.0))),
+        events: vec![
+            egui::Event::PointerMoved(ftr_r.center()),
+            egui::Event::PointerButton {
+                pos: ftr_r.center(),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: ftr_r.center(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        ..Default::default()
+    };
+    let _ = ctx_s.run(click_ftr, |c| app_s.render_frame(c));
+    assert!(
+        app_s.editing_footer && !app_s.editing_header,
+        "Altbilgiye tıklayınca doğrudan inline düzenleme açılmalıydı!"
+    );
+    run_frame_at(&mut app_s, &ctx_s, Vec2::new(1360.0, 1280.0));
+
+    // 4. Hiçbir Ribbon sekmesinde tekrarlanan çirkin 'Paragraf Aralığı' grubu olmamalı!
+    for &tab in RibbonTab::ALL {
+        app.active_tab = tab;
+        run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+        assert!(
+            !app.telemetry
+                .ribbon_group_rects
+                .iter()
+                .any(|(name, _)| name == "Paragraf Aralığı"),
+            "{:?} sekmesinde tekrarlanan 'Paragraf Aralığı' kutu grubu olmamalı!",
+            tab
+        );
+    }
+
+    // 5. Yeni Tasarım / Görünüm açılır menüleri ve Akademik Alıntı & Kaynakça modalı hatasız ve kompakt çizilmeli
+    for popup in [
+        crate::app::ActivePopup::DocThemePicker,
+        crate::app::ActivePopup::DocFontSetPicker,
+        crate::app::ActivePopup::DocSpacingPicker,
+        crate::app::ActivePopup::ZoomPicker,
+    ] {
+        app.active_popup = popup;
+        app.popup_anchor = Pos2::new(120.0, 130.0);
+        run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    }
+    app.active_popup = crate::app::ActivePopup::None;
+
+    app.show_citation_modal = true;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    let cite_r = app
+        .telemetry
+        .last_modal_rect
+        .expect("Akademik Alıntı & Kaynakça modalı ölçülmeliydi");
+    assert!(
+        cite_r.height() <= 560.0,
+        "Kaynakça modalı gereksiz uzun! height={:.1}",
+        cite_r.height()
+    );
+}

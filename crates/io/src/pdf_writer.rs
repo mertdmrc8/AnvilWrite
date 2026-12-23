@@ -32,7 +32,7 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
     let mut cur_stream = String::with_capacity(8192);
     let mut y = page_h - mt;
 
-    let start_page = |stream: &mut String, doc: &Document| {
+    let start_page = |stream: &mut String, doc: &Document, is_first_page: bool| {
         stream.clear();
         // 1. Özel sayfa arka plan rengi
         if let Some(bg) = doc.page_setup.page_color {
@@ -90,8 +90,10 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
                 cx, cy, enc
             ));
         }
-        // 4. Üstbilgi
-        if !doc.page_setup.header_text.trim().is_empty() {
+        // 4. Üstbilgi (İlk Sayfa Farklı aktifken kapak sayfasında gizle)
+        if !(is_first_page && doc.page_setup.different_first_page)
+            && !doc.page_setup.header_text.trim().is_empty()
+        {
             let hdr = encode_pdf_tr_bytes(doc.page_setup.header_text.trim());
             stream.push_str(&format!(
                 "q 0.48 0.48 0.48 rg BT /F1 9 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
@@ -102,11 +104,11 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
         }
     };
 
-    start_page(&mut cur_stream, doc);
+    start_page(&mut cur_stream, doc, true);
 
     let finish_and_new_page = |pages: &mut Vec<String>, stream: &mut String, y: &mut f32| {
         pages.push(std::mem::take(stream));
-        start_page(stream, doc);
+        start_page(stream, doc, false);
         *y = page_h - mt;
     };
 
@@ -162,7 +164,16 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
                     } else {
                         0.0
                     };
-                let full_text = format!("{}{}", num_prefix, p.plain_text());
+                let heading_prefix = doc.heading_number_prefix(b_idx);
+                let plain = p.plain_text();
+                let body_text = if !heading_prefix.is_empty()
+                    && !plain.trim_start().starts_with(heading_prefix.trim())
+                {
+                    format!("{}{}", heading_prefix, plain)
+                } else {
+                    plain
+                };
+                let full_text = format!("{}{}", num_prefix, body_text);
                 let max_chars =
                     (((content_w - indent).max(60.0)) / (font_sz * 0.50)).floor().max(10.0) as usize;
                 let wrapped = wrap_text_words(&full_text, max_chars);
@@ -192,6 +203,18 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
                 let col_w = content_w / cols as f32;
                 let row_h = 22.0;
                 y -= 6.0;
+                if !tbl.caption.trim().is_empty() {
+                    if y - 16.0 < mb {
+                        finish_and_new_page(&mut pages, &mut cur_stream, &mut y);
+                    }
+                    y -= 12.0;
+                    let enc = encode_pdf_tr_bytes(tbl.caption.trim());
+                    cur_stream.push_str(&format!(
+                        "q 0.22 0.28 0.36 rg BT /F3 9.5 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                        ml, y, enc
+                    ));
+                    y -= 6.0;
+                }
                 for (r_idx, row) in tbl.rows.iter().enumerate() {
                     if y - row_h < mb {
                         finish_and_new_page(&mut pages, &mut cur_stream, &mut y);
@@ -285,9 +308,12 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
 
     pages.push(cur_stream);
 
-    // Tüm sayfalara gerçek "Sayfa X / Y" altbilgisi ekle
+    // Tüm sayfalara gerçek "Sayfa X / Y" altbilgisi ekle (İlk Sayfa Farklı ise 1. sayfada gizle)
     let total_pages = pages.len();
     for (p_idx, stream) in pages.iter_mut().enumerate() {
+        if p_idx == 0 && doc.page_setup.different_first_page {
+            continue;
+        }
         let footer = match (
             doc.page_setup.footer_text.trim().is_empty(),
             doc.page_setup.show_page_numbers,

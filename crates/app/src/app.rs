@@ -104,6 +104,10 @@ pub enum ActivePopup {
     SymbolPicker,
     PageColorPicker,
     PageBorderPicker,
+    DocThemePicker,
+    DocFontSetPicker,
+    DocSpacingPicker,
+    ZoomPicker,
 }
 
 /// Çoklu sekmede bekleyen arka plan belgesi durumu.
@@ -140,8 +144,10 @@ pub struct LayoutTelemetry {
     pub status_left_end_x: f32,
     pub status_right_start_x: f32,
     pub ribbon_group_rects: Vec<(String, Rect)>,
+    pub page_header_rect: Option<Rect>,
     pub page_blocks_rect: Option<Rect>,
     pub page_footer_rect: Option<Rect>,
+    pub rendered_page_count: usize,
     pub last_modal_rect: Option<Rect>,
     pub context_menu_rect: Option<Rect>,
     pub mini_toolbar_rect: Option<Rect>,
@@ -183,6 +189,14 @@ pub struct AnvilWriteApp {
 
     pub show_word_count: bool,
     pub show_header_footer: bool,
+    pub editing_header: bool,
+    pub editing_footer: bool,
+    pub show_citation_modal: bool,
+    pub cite_author: String,
+    pub cite_year: String,
+    pub cite_title: String,
+    pub cite_publisher: String,
+    pub cite_url: String,
     pub show_hyperlink: bool,
     pub show_templates: bool,
     pub show_review_panel: bool,
@@ -283,6 +297,14 @@ impl AnvilWriteApp {
             active_match_idx: 0,
             show_word_count: false,
             show_header_footer: false,
+            editing_header: false,
+            editing_footer: false,
+            show_citation_modal: false,
+            cite_author: String::new(),
+            cite_year: "2026".to_string(),
+            cite_title: String::new(),
+            cite_publisher: String::new(),
+            cite_url: String::new(),
             show_hyperlink: false,
             show_templates: false,
             show_review_panel: false,
@@ -1101,6 +1123,8 @@ impl AnvilWriteApp {
                 self.active_popup = ActivePopup::None;
                 self.context_menu_pos = None;
                 self.format_painter = None;
+                self.editing_header = false;
+                self.editing_footer = false;
                 if self.focus_mode {
                     self.focus_mode = false;
                 }
@@ -1466,14 +1490,18 @@ impl AnvilWriteApp {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
 
-                    let est_cur_page = ((self.active_block + 1) * self.stats.estimated_pages)
-                        .div_ceil(self.doc.blocks.len().max(1))
-                        .clamp(1, self.stats.estimated_pages);
+                    let (page_map, total_pages) = self.doc.compute_block_page_map();
+                    let cur_page = page_map
+                        .get(self.active_block)
+                        .copied()
+                        .unwrap_or(1)
+                        .clamp(1, total_pages.max(1));
 
                     ui.label(
                         egui::RichText::new(format!(
                             "Sayfa {} / {}",
-                            est_cur_page, self.stats.estimated_pages
+                            cur_page,
+                            total_pages.max(1)
                         ))
                         .font(regular_font(11.0))
                         .color(pal.text_primary),

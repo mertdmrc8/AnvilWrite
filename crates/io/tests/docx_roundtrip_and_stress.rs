@@ -335,3 +335,135 @@ fn test_phase4_native_pdf_and_rtf_roundtrip() {
     );
     assert!(plain.contains("YILLIK PERFORMANS"));
 }
+
+#[test]
+fn test_full_academic_article_end_to_end_and_ms_word_com() {
+    let dir = tempfile::tempdir().unwrap();
+    let docx_path = dir.path().join("akademik_makale_v140.docx");
+    let pdf_path = dir.path().join("akademik_makale_v140.pdf");
+    let html_path = dir.path().join("akademik_makale_v140.html");
+
+    // 1. Akademik Makale (APA 7 / YÖK) şablonu oluştur + Şekil 1 + Ek Kaynak + Atıf + Kaynakça + 2-Geçişli İçindekiler
+    let mut doc = anvilwrite_core::DocumentTemplate::AcademicArticle
+        .build("Times New Roman", "Dr. Mert Demirci");
+
+    let tiny_png: Vec<u8> = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0x60,
+        0x60, 0xF8, 0x0F, 0x00, 0x01, 0x04, 0x01, 0x00, 0x05, 0xFE, 0x02, 0xFE, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let tbl_pos = doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, Block::Table(_)))
+        .expect("Akademik makalede Tablo 1 bulunmalı");
+    let img_idx = doc.insert_image_after(
+        tbl_pos,
+        "mimari.png".to_string(),
+        "image/png".to_string(),
+        tiny_png,
+        180.0,
+        90.0,
+    );
+    if let Some(im) = doc.blocks[img_idx].as_image_mut() {
+        im.caption = "Şekil 1: AnvilWrite Sıfır-Şişme Bellek Mimarisi".to_string();
+    }
+
+    let s_new = doc.add_source(
+        "Öztürk, S.",
+        "2026",
+        "Türkçe Bilimsel Yayıncılıkta APA 7 Standartları",
+        "Akademik Bilişim Yayınları",
+        "https://doi.org/10.5555/anvil.2026",
+    );
+    let sonuc_para = doc
+        .blocks
+        .iter()
+        .position(|b| {
+            b.as_paragraph()
+                .map(|p| p.plain_text().contains("saf Rust ve yerel GPU tuval mimarisi"))
+                .unwrap_or(false)
+        })
+        .expect("Sonuç paragrafı bulunmalı");
+    let cite = doc.insert_citation(sonuc_para, s_new).unwrap();
+    assert_eq!(cite, "(Öztürk, 2026)");
+
+    let bib_n = doc.insert_or_update_bibliography();
+    assert_eq!(bib_n, 3);
+    let toc_n = doc.insert_or_update_toc();
+    assert!(toc_n >= 6, "TOC başlık sayısı: {}", toc_n);
+
+    // 2. DOCX + PDF + HTML çıktılarının tümünü üret ve doğrula
+    save_document(&doc, &docx_path).expect("Akademik DOCX yazımı başarısız");
+    save_document(&doc, &pdf_path).expect("Akademik PDF yazımı başarısız");
+    save_document(&doc, &html_path).expect("Akademik HTML yazımı başarısız");
+
+    let reloaded = open_document(&docx_path).expect("Akademik DOCX okuma başarısız");
+    assert!(reloaded.page_setup.different_first_page);
+    let reloaded_txt = reloaded.to_plain_text();
+    assert!(reloaded_txt.contains("İÇİNDEKİLER"));
+    assert!(reloaded_txt.contains("1. Giriş"));
+    assert!(reloaded_txt.contains("Tablo 1:"));
+    assert!(reloaded_txt.contains("Şekil 1:"));
+    assert!(reloaded_txt.contains("KAYNAKÇA"));
+    assert!(reloaded_txt.contains("Öztürk, S. (2026)"));
+
+    let pdf_str = String::from_utf8_lossy(&std::fs::read(&pdf_path).unwrap()).into_owned();
+    assert!(pdf_str.starts_with("%PDF-1.4"));
+    assert!(
+        pdf_str.contains("/Count 5") || pdf_str.contains("/Count 6") || pdf_str.contains("/Count 4"),
+        "Çok sayfalı akademik PDF üretilmeliydi"
+    );
+
+    let html_str = std::fs::read_to_string(&html_path).unwrap();
+    assert!(html_str.contains("İÇİNDEKİLER") && html_str.contains("1. Giriş") && html_str.contains("Tablo 1:") && html_str.contains("KAYNAKÇA"));
+
+    // 3. Gerçek Microsoft Word 365 COM ile Akademik Makale doğrulaması
+    if cfg!(not(windows)) {
+        return;
+    }
+    let escaped = docx_path.display().to_string().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference='Stop'; \
+         if (-not [Type]::GetTypeFromProgID('Word.Application')) {{ Write-Output 'SKIP_NO_WORD'; exit 0 }}; \
+         $w = New-Object -ComObject Word.Application; \
+         $w.Visible = $false; \
+         $w.DisplayAlerts = 0; \
+         try {{ \
+             $d = $w.Documents.Open('{p}', $false, $true); \
+             $pages = $d.ComputeStatistics(2); \
+             $tbls = $d.Tables.Count; \
+             $imgs = $d.InlineShapes.Count; \
+             $txt = $d.Content.Text; \
+             $noSave = 0; $d.Close([ref]$noSave); \
+             Write-Output \"OK|PAGES=$pages|TABLES=$tbls|IMAGES=$imgs|HAS_TOC=$($txt.Contains('İÇİNDEKİLER'))|HAS_H1=$($txt.Contains('1. Giriş'))|HAS_TBLCAP=$($txt.Contains('Tablo 1:'))|HAS_FIGCAP=$($txt.Contains('Şekil 1:'))|HAS_BIB=$($txt.Contains('KAYNAKÇA'))|HAS_CITE=$($txt.Contains('(Öztürk, 2026)'))\"; \
+         }} finally {{ $noSave = 0; $w.Quit([ref]$noSave); [System.Runtime.Interopservices.Marshal]::ReleaseComObject($w) | Out-Null }}",
+        p = escaped
+    );
+    let out = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+        .output()
+        .expect("PowerShell çalıştırılamadı");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    println!("MS WORD ACADEMIC ARTICLE VERIFY: stdout={} stderr={}", stdout.trim(), stderr.trim());
+    if stdout.contains("SKIP_NO_WORD") {
+        return;
+    }
+    assert!(out.status.success(), "MS Word akademik makale COM hatası: {}", stderr);
+    assert!(
+        stdout.contains("OK|")
+            && stdout.contains("TABLES=1")
+            && stdout.contains("IMAGES=1")
+            && stdout.contains("HAS_TOC=True")
+            && stdout.contains("HAS_H1=True")
+            && stdout.contains("HAS_TBLCAP=True")
+            && stdout.contains("HAS_FIGCAP=True")
+            && stdout.contains("HAS_BIB=True")
+            && stdout.contains("HAS_CITE=True"),
+        "MS Word akademik makale doğrulaması başarısız: {}",
+        stdout
+    );
+}

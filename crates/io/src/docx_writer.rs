@@ -379,7 +379,8 @@ fn write_document_xml<W: Write>(
                     .filter(|(_, c)| c.paragraph_id == p.id)
                     .map(|(i, _)| i + 1)
                     .collect();
-                write_paragraph_xml(&mut chunk, p, hyperlinks, &c_ids);
+                let heading_prefix = doc.heading_number_prefix(b_idx);
+                write_paragraph_xml(&mut chunk, p, hyperlinks, &c_ids, &heading_prefix);
             }
             Block::PageBreak => {
                 chunk.push_str(r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#);
@@ -466,6 +467,7 @@ fn write_paragraph_xml(
     p: &Paragraph,
     hyperlinks: &[(String, String)],
     comment_ids: &[usize],
+    heading_prefix: &str,
 ) {
     let mut ibuf = itoa::Buffer::new();
     out.push_str("<w:p><w:pPr>");
@@ -535,6 +537,10 @@ fn write_paragraph_xml(
     for &cid in comment_ids {
         out.push_str(&format!(r#"<w:commentRangeStart w:id="{}"/>"#, cid));
     }
+    if !heading_prefix.is_empty() && !p.plain_text().trim_start().starts_with(heading_prefix.trim()) {
+        let prefix_run = TextRun::new(heading_prefix.to_string(), p.primary_style());
+        write_run_xml(out, &prefix_run, false);
+    }
     for run in &p.runs {
         if run.text.is_empty() {
             continue;
@@ -565,6 +571,11 @@ fn write_paragraph_xml(
 }
 
 fn write_table_xml(out: &mut String, tbl: &TableBlock) {
+    if !tbl.caption.trim().is_empty() {
+        out.push_str(r#"<w:p><w:pPr><w:spacing w:before="120" w:after="40"/></w:pPr><w:r><w:rPr><w:i/><w:b/><w:color w:val="334155"/><w:sz w:val="20"/></w:rPr><w:t xml:space="preserve">"#);
+        push_xml_escaped(out, tbl.caption.trim());
+        out.push_str("</w:t></w:r></w:p>");
+    }
     let cols = tbl.col_count().max(1);
     let col_w_twips = 9000usize / cols;
     out.push_str("<w:tbl><w:tblPr><w:tblW w:w=\"5000\" w:type=\"pct\"/>");

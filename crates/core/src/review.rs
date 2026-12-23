@@ -23,6 +23,83 @@ pub struct Footnote {
     pub text: String,
 }
 
+/// Akademik atıf ve kaynakça biçimi (MS Word Başvurular → Stil).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CitationStyle {
+    #[default]
+    Apa7,
+    Ieee,
+}
+
+impl CitationStyle {
+    pub fn label_tr(self) -> &'static str {
+        match self {
+            Self::Apa7 => "APA 7 (Yazar, Yıl)",
+            Self::Ieee => "IEEE ([1])",
+        }
+    }
+}
+
+/// Akademik kaynakça öğesi (Kitap, Makale, Web kaynağı).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CitationSource {
+    pub id: u64,
+    pub author: String,
+    pub year: String,
+    pub title: String,
+    pub publisher: String,
+    pub url: String,
+}
+
+impl CitationSource {
+    /// Metin içi atıf biçimini döndürür: APA `(Demirci, 2026)` veya IEEE `[1]`.
+    pub fn format_in_text(&self, style: CitationStyle, index_1based: usize) -> String {
+        match style {
+            CitationStyle::Apa7 => {
+                let surname = self
+                    .author
+                    .split(',')
+                    .next()
+                    .unwrap_or(&self.author)
+                    .split_whitespace()
+                    .last()
+                    .unwrap_or(&self.author)
+                    .trim();
+                format!("({}, {})", surname, self.year.trim())
+            }
+            CitationStyle::Ieee => format!("[{}]", index_1based),
+        }
+    }
+
+    /// Kaynakça satırını seçilen akademik kurala göre biçimlendirir.
+    pub fn format_bibliography_entry(&self, style: CitationStyle, index_1based: usize) -> String {
+        let url_part = if self.url.trim().is_empty() {
+            String::new()
+        } else {
+            format!(" {}", self.url.trim())
+        };
+        match style {
+            CitationStyle::Apa7 => format!(
+                "{} ({}). {}. {}.{}",
+                self.author.trim(),
+                self.year.trim(),
+                self.title.trim(),
+                self.publisher.trim(),
+                url_part
+            ),
+            CitationStyle::Ieee => format!(
+                "[{}] {}, \"{},\" {}, {}.{}",
+                index_1based,
+                self.author.trim(),
+                self.title.trim(),
+                self.publisher.trim(),
+                self.year.trim(),
+                url_part
+            ),
+        }
+    }
+}
+
 /// Belge içi yer işareti (Bookmark).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bookmark {

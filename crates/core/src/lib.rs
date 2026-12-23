@@ -16,7 +16,8 @@ pub use page::{
     PX_PER_PT, TWIPS_PER_PT,
 };
 pub use review::{
-    diff_documents, Bookmark, ChangeKind, DiffLine, DocumentComment, Footnote, TrackedChange,
+    diff_documents, Bookmark, ChangeKind, CitationSource, CitationStyle, DiffLine,
+    DocumentComment, Footnote, TrackedChange,
 };
 pub use style::{
     to_lower_tr, to_upper_tr, transform_text_tr, Alignment, CaseTransform, ColorRgb, ListKind,
@@ -204,5 +205,76 @@ mod tests {
         doc_b.push_paragraph("Eklenen yeni satır", ParagraphStyle::Normal);
         let diff = diff_documents(&doc, &doc_b);
         assert!(diff.iter().any(|d| matches!(d, DiffLine::Added(s) if s == "Eklenen yeni satır")));
+    }
+
+    #[test]
+    fn test_academic_article_auto_numbering_two_pass_toc_and_apa_ieee_citations() {
+        let mut doc = DocumentTemplate::AcademicArticle.build("Times New Roman", "Dr. Mert Demirci");
+        assert!(doc.page_setup.different_first_page);
+        assert!(doc.auto_number_headings);
+        assert!(doc.sources.len() >= 2);
+
+        let (_pmap, total_pages) = doc.compute_block_page_map();
+        assert!(
+            total_pages >= 4,
+            "Akademik makale şablonu en az 4 sayfa olmalı, mevcut: {}",
+            total_pages
+        );
+
+        let outline = doc.heading_outline();
+        assert!(
+            outline.iter().any(|h| h.text.starts_with("1. Giriş")),
+            "Otomatik 1. Giriş numaralandırması eksik: {:?}",
+            outline
+        );
+        assert!(
+            outline.iter().any(|h| h.text.starts_with("2.1. Veri Seti")),
+            "Otomatik 2.1. alt başlık numaralandırması eksik: {:?}",
+            outline
+        );
+        // ÖZET ve KAYNAKÇA numara almamalı
+        assert!(
+            outline.iter().any(|h| h.text == "ÖZET"),
+            "ÖZET başlığı numarasız korunmalı: {:?}",
+            outline
+        );
+        assert!(
+            outline.iter().any(|h| h.text == "KAYNAKÇA"),
+            "KAYNAKÇA başlığı numarasız korunmalı: {:?}",
+            outline
+        );
+
+        // İki geçişli TOC her başlığın gerçek sayfa numarasını içermeli!
+        let plain = doc.to_plain_text();
+        assert!(plain.contains("İÇİNDEKİLER"));
+        for h in &outline {
+            let expected_tail = format!(" {}", h.page_number);
+            assert!(
+                plain.lines().any(|l| l.contains(&h.text) && l.ends_with(&expected_tail)),
+                "İçindekiler satırı gerçek sayfa numarasını ({}) içermiyor: başlık='{}'",
+                h.page_number,
+                h.text
+            );
+        }
+
+        // Yeni kaynak ekle + metin içi APA 7 atıf + IEEE geçişi + Kaynakça güncelleme
+        let sid = doc.add_source(
+            "Demirci, M.",
+            "2026",
+            "AnvilWrite Belge Motoru",
+            "Anvil Yayınları",
+            "https://github.com/mertdmrc8/AnvilWrite",
+        );
+        let target_idx = doc.push_paragraph("Bu çalışmada bellek yönetimi incelenmiştir", ParagraphStyle::Normal);
+        let apa_cite = doc.insert_citation(target_idx, sid).unwrap();
+        assert_eq!(apa_cite, "(Demirci, 2026)");
+
+        doc.citation_style = CitationStyle::Ieee;
+        let ieee_cite = doc.insert_citation(target_idx, sid).unwrap();
+        assert_eq!(ieee_cite, "[3]");
+
+        let bib_count = doc.insert_or_update_bibliography();
+        assert_eq!(bib_count, 3);
+        assert!(doc.to_plain_text().contains("[3] Demirci, M., \"AnvilWrite Belge Motoru,\""));
     }
 }

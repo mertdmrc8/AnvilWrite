@@ -3,7 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::page::PageSetup;
-use crate::review::{Bookmark, ChangeKind, DocumentComment, Footnote, TrackedChange};
+use crate::review::{
+    Bookmark, ChangeKind, CitationSource, CitationStyle, DocumentComment, Footnote, TrackedChange,
+};
 use crate::style::{
     transform_text_tr, Alignment, CaseTransform, ColorRgb, ListKind, ParagraphStyle, TextStyle,
 };
@@ -313,6 +315,8 @@ pub struct TableBlock {
     pub rows: Vec<Vec<TableCell>>,
     pub header_row: bool,
     pub show_borders: bool,
+    #[serde(default)]
+    pub caption: String,
 }
 
 impl TableBlock {
@@ -337,6 +341,7 @@ impl TableBlock {
             rows,
             header_row: true,
             show_borders: true,
+            caption: String::new(),
         }
     }
 
@@ -487,6 +492,7 @@ pub struct HeadingOutlineItem {
     pub paragraph_id: u64,
     pub level: u8,
     pub text: String,
+    pub page_number: usize,
 }
 
 /// Canlı belge istatistikleri (Durum çubuğu + Sözcük Sayımı penceresi).
@@ -535,6 +541,12 @@ pub struct Document {
     pub track_changes_enabled: bool,
     #[serde(default)]
     pub tracked_changes: Vec<TrackedChange>,
+    #[serde(default)]
+    pub auto_number_headings: bool,
+    #[serde(default)]
+    pub citation_style: CitationStyle,
+    #[serde(default)]
+    pub sources: Vec<CitationSource>,
     next_id: u64,
 }
 
@@ -566,6 +578,9 @@ impl Document {
             bookmarks: Vec::new(),
             track_changes_enabled: false,
             tracked_changes: Vec::new(),
+            auto_number_headings: false,
+            citation_style: CitationStyle::Apa7,
+            sources: Vec::new(),
             next_id: 2,
         }
     }
@@ -764,23 +779,148 @@ impl Document {
         count
     }
 
-    /// Gezinti bölmesi ve İçindekiler için tüm başlıkları (Heading 1–4) toplar.
+    /// Her bloğun gerçek 1-tabanlı sayfa numarasını ve toplam sayfa sayısını kesin hesaplar.
+    pub fn compute_block_page_map(&self) -> (Vec<usize>, usize) {
+        let (page_w_px, page_h_px) = self.page_setup.dimensions_px();
+        let (ml, mr, mt, mb) = self.page_setup.margins_px();
+        let usable_w = (page_w_px - ml - mr).max(160.0);
+        let usable_h = (page_h_px - mt - mb - 44.0).max(200.0);
+
+        let mut page_map = Vec::with_capacity(self.blocks.len());
+        let mut page = 1usize;
+        let mut y_acc = 0.0f32;
+
+        for block in &self.blocks {
+            match block {
+                Block::PageBreak => {
+                    page_map.push(page);
+                    page += 1;
+                    y_acc = 0.0;
+                }
+                Block::HorizontalRule => {
+                    if y_acc > 1.0 && y_acc + 18.0 > usable_h {
+                        page += 1;
+                        y_acc = 0.0;
+                    }
+                    page_map.push(page);
+                    y_acc += 18.0;
+                }
+                Block::Table(t) => {
+                    let block_h = (t.rows.len() as f32) * 32.0
+                        + if t.caption.is_empty() { 16.0 } else { 36.0 };
+                    if y_acc > 1.0 && y_acc + block_h > usable_h {
+                        page += 1;
+                        y_acc = 0.0;
+                    }
+                    page_map.push(page);
+                    y_acc += block_h;
+                }
+                Block::Image(im) => {
+                    let block_h = im.height_pt * 1.33 + 28.0;
+                    if y_acc > 1.0 && y_acc + block_h > usable_h {
+                        page += 1;
+                        y_acc = 0.0;
+                    }
+                    page_map.push(page);
+                    y_acc += block_h;
+                }
+                Block::Paragraph(p) => {
+                    if p.page_break_before && y_acc > 1.0 {
+                        page += 1;
+                        y_acc = 0.0;
+                    }
+                    let chars = p.char_count();
+                    let font_px = p
+                        .runs
+                        .iter()
+                        .map(|r| r.style.font_size)
+                        .fold(self.default_font_size, f32::max)
+                        * (96.0 / 72.0);
+                    let chars_per_line =
+                        ((usable_w - p.indent_left_pt * 1.33).max(80.0) / (font_px * 0.52))
+                            .max(8.0);
+                    let lines = ((chars.max(1) as f32) / chars_per_line).ceil().max(1.0);
+                    let block_h = (p.space_before_pt + p.space_after_pt) * 1.33
+                        + lines * font_px * p.line_spacing.max(1.0);
+                    if y_acc > 1.0 && y_acc + block_h > usable_h {
+                        page += 1;
+                        y_acc = 0.0;
+                    }
+                    page_map.push(page);
+                    y_acc += block_h;
+                }
+            }
+        }
+        (page_map, page.max(1))
+    }
+
+    /// Otomatik Bölüm Numaralandırma (`1.`, `1.1.`, `1.1.1.`) ön ekini hesaplar.
+    pub fn heading_number_prefix(&self, target_idx: usize) -> String {
+        if !self.auto_number_headings {
+            return String::new();
+        }
+        let mut c = [0usize; 4];
+        for (idx, block) in self.blocks.iter().enumerate() {
+            if let Block::Paragraph(p) = block {
+                if let Some(lvl) = p.style.heading_level() {
+                    let plain = p.plain_text();
+                    let t = plain.trim();
+                    // İçindekiler, Özet ve Kaynakça başlıkları akademik kural gereği numaralanmaz
+                    if t.eq_ignore_ascii_case("İÇİNDEKİLER")
+                        || t.eq_ignore_ascii_case("KAYNAKÇA")
+                        || t.eq_ignore_ascii_case("ÖZET")
+                        || t.eq_ignore_ascii_case("ABSTRACT")
+                    {
+                        if idx == target_idx {
+                            return String::new();
+                        }
+                        continue;
+                    }
+                    let l = (lvl as usize).saturating_sub(1).min(3);
+                    c[l] += 1;
+                    for sub in c.iter_mut().skip(l + 1) {
+                        *sub = 0;
+                    }
+                    if idx == target_idx {
+                        return match lvl {
+                            1 => format!("{}. ", c[0]),
+                            2 => format!("{}.{}. ", c[0], c[1]),
+                            3 => format!("{}.{}.{}. ", c[0], c[1], c[2]),
+                            _ => format!("{}.{}.{}.{}. ", c[0], c[1], c[2], c[3]),
+                        };
+                    }
+                }
+            }
+        }
+        String::new()
+    }
+
+    /// Gezinti bölmesi ve İçindekiler için tüm başlıkları (Heading 1–4) gerçek sayfa numaralarıyla toplar.
     pub fn heading_outline(&self) -> Vec<HeadingOutlineItem> {
+        let (page_map, _) = self.compute_block_page_map();
         let mut items = Vec::new();
         for (idx, block) in self.blocks.iter().enumerate() {
             if let Block::Paragraph(p) = block {
                 if let Some(level) = p.style.heading_level() {
                     let txt = p.plain_text();
-                    let label = if txt.trim().is_empty() {
-                        format!("({})", p.style.label_tr())
+                    let trimmed = txt.trim();
+                    if trimmed.eq_ignore_ascii_case("İÇİNDEKİLER") {
+                        continue;
+                    }
+                    let prefix = self.heading_number_prefix(idx);
+                    let label = if trimmed.is_empty() {
+                        format!("{}({})", prefix, p.style.label_tr())
+                    } else if !prefix.is_empty() && !trimmed.starts_with(&prefix) {
+                        format!("{}{}", prefix, trimmed)
                     } else {
-                        txt.trim().to_string()
+                        trimmed.to_string()
                     };
                     items.push(HeadingOutlineItem {
                         block_index: idx,
                         paragraph_id: p.id,
                         level,
                         text: label,
+                        page_number: page_map.get(idx).copied().unwrap_or(1),
                     });
                 }
             }
@@ -832,18 +972,17 @@ impl Document {
         }
     }
 
-    /// Başlık 1–4 yapısından tahmini sayfa numaralı Otomatik İçindekiler Tablosu (TOC) üretir / günceller.
+    /// Başlık 1–4 yapısından GERÇEK iki-geçişli sayfa numaralı Otomatik İçindekiler Tablosu (TOC) üretir / günceller.
+    /// Kapak sayfası varsa İçindekiler'i otomatik olarak kapak sayfasının hemen sonrasına yerleştirir!
     pub fn insert_or_update_toc(&mut self) -> usize {
-        let outline = self.heading_outline();
-        let total_blocks = self.blocks.len().max(1);
-        let total_pages = self.compute_stats().estimated_pages.max(1);
-
-        // Eski TOC bloğu varsa temizle ("İÇİNDEKİLER" işaretli)
+        // 1. Varsa eski TOC bloğunu kaldır ("İÇİNDEKİLER" işaretli) ve eski konumunu hatırla
+        let mut insert_pos: Option<usize> = None;
         if let Some(toc_start) = self.blocks.iter().position(|b| {
             b.as_paragraph()
-                .map(|p| p.plain_text().trim() == "İÇİNDEKİLER")
+                .map(|p| p.plain_text().trim().eq_ignore_ascii_case("İÇİNDEKİLER"))
                 .unwrap_or(false)
         }) {
+            insert_pos = Some(toc_start);
             let mut end = toc_start + 1;
             while end < self.blocks.len() {
                 if let Some(p) = self.blocks[end].as_paragraph() {
@@ -857,54 +996,163 @@ impl Document {
             self.blocks.drain(toc_start..end);
         }
 
-        let mut toc_blocks = Vec::new();
-        let hdr_id = self.alloc_id();
-        let mut hdr = Paragraph::with_text(
-            hdr_id,
-            "İÇİNDEKİLER",
-            TextStyle::with_defaults(self.default_font.clone(), 14.0),
-        );
-        hdr.apply_paragraph_style(ParagraphStyle::Heading2, &self.default_font);
-        hdr.shading = Some(ColorRgb::new(244, 247, 252));
-        toc_blocks.push(Block::Paragraph(hdr));
-
-        let mut entries_added = 0usize;
-        for item in outline {
-            if item.text.trim() == "İÇİNDEKİLER" {
-                continue;
+        // İlk blokta Kapak Sayfası (Title + PageBreak) varsa İçindekiler'i ilk PageBreak sonrasına yerleştir
+        let pos = insert_pos.unwrap_or_else(|| {
+            let has_cover_title = self
+                .blocks
+                .first()
+                .and_then(|b| b.as_paragraph())
+                .map(|p| p.style == ParagraphStyle::Title)
+                .unwrap_or(false);
+            if has_cover_title {
+                if let Some(pb) = self
+                    .blocks
+                    .iter()
+                    .take(8)
+                    .position(|b| matches!(b, Block::PageBreak))
+                {
+                    return (pb + 1).min(self.blocks.len());
+                }
             }
-            let est_page = ((item.block_index + 1) * total_pages)
-                .div_ceil(total_blocks)
-                .clamp(1, total_pages);
-            let indent_spaces = "    ".repeat(item.level.saturating_sub(1) as usize);
-            let line = format!("{}{}  ··········  Sayfa {}", indent_spaces, item.text, est_page);
+            0
+        });
+
+        // 2. İki geçişli yerleştirme: önce iskeleti ekle, sonra gerçek sayfa numaralarını hesaplayıp güncelle
+        let heading_count = self.heading_outline().len();
+        let placeholder_count = heading_count.max(1) + 1;
+        for i in 0..placeholder_count {
             let id = self.alloc_id();
             let mut p = Paragraph::with_text(
                 id,
-                line,
+                if i == 0 { "İÇİNDEKİLER" } else { "" },
                 TextStyle::with_defaults(self.default_font.clone(), 10.5),
             );
-            p.space_before_pt = 1.0;
-            p.space_after_pt = 2.0;
+            if i == 0 {
+                p.apply_paragraph_style(ParagraphStyle::Heading2, &self.default_font);
+            } else {
+                p.space_before_pt = 1.5;
+                p.space_after_pt = 2.5;
+            }
             p.shading = Some(ColorRgb::new(244, 247, 252));
-            toc_blocks.push(Block::Paragraph(p));
-            entries_added += 1;
-        }
-        if entries_added == 0 {
-            let id = self.alloc_id();
-            let mut p = Paragraph::with_text(
-                id,
-                "(Belgede henüz Başlık 1–4 stili uygulanmış satır bulunmuyor.)",
-                TextStyle::with_defaults(self.default_font.clone(), 10.0),
-            );
-            p.shading = Some(ColorRgb::new(244, 247, 252));
-            toc_blocks.push(Block::Paragraph(p));
+            self.blocks.insert(pos + i, Block::Paragraph(p));
         }
 
-        for (i, b) in toc_blocks.into_iter().enumerate() {
-            self.blocks.insert(i, b);
+        // 3. Artık TOC yerini aldığına göre TÜM başlıkların gerçek sayfa numaralarını hesapla!
+        let outline = self.heading_outline();
+        if outline.is_empty() {
+            if let Some(p) = self.blocks.get_mut(pos + 1).and_then(|b| b.as_paragraph_mut()) {
+                p.set_plain_text_preserving_style(
+                    "(Belgede henüz Başlık 1–4 stili uygulanmış satır bulunmuyor.)".to_string(),
+                );
+            }
+            return 0;
         }
-        entries_added
+
+        for (i, item) in outline.iter().enumerate() {
+            if let Some(p) = self
+                .blocks
+                .get_mut(pos + 1 + i)
+                .and_then(|b| b.as_paragraph_mut())
+            {
+                let indent_pt = (item.level.saturating_sub(1) as f32) * 16.0;
+                p.indent_left_pt = indent_pt;
+                let line = format!("{}  ············  Sayfa {}", item.text, item.page_number);
+                p.set_plain_text_preserving_style(line);
+                if item.level == 1 {
+                    p.apply_style_all(|st| st.bold = true);
+                }
+            }
+        }
+        outline.len()
+    }
+
+    /// Yeni akademik kaynak ekler (APA 7 / IEEE kaynakça veritabanı).
+    pub fn add_source(
+        &mut self,
+        author: impl Into<String>,
+        year: impl Into<String>,
+        title: impl Into<String>,
+        publisher: impl Into<String>,
+        url: impl Into<String>,
+    ) -> u64 {
+        let id = self.alloc_id();
+        self.sources.push(CitationSource {
+            id,
+            author: author.into(),
+            year: year.into(),
+            title: title.into(),
+            publisher: publisher.into(),
+            url: url.into(),
+        });
+        id
+    }
+
+    /// Aktif paragraf sonuna seçilen akademik kaynağa metin içi atıf ekler (`(Demirci, 2026)` veya `[1]`).
+    pub fn insert_citation(&mut self, block_idx: usize, source_id: u64) -> Option<String> {
+        let pos_idx = self.sources.iter().position(|s| s.id == source_id)?;
+        let cite_txt = self.sources[pos_idx].format_in_text(self.citation_style, pos_idx + 1);
+        if let Some(p) = self
+            .blocks
+            .get_mut(block_idx)
+            .and_then(|b| b.as_paragraph_mut())
+        {
+            let mut st = p.primary_style();
+            st.color = Some(ColorRgb::WORD_BLUE);
+            let lead = if p.is_empty() || p.plain_text().ends_with(' ') {
+                String::new()
+            } else {
+                " ".to_string()
+            };
+            p.runs.push(TextRun::new(format!("{}{}", lead, cite_txt), st));
+            return Some(cite_txt);
+        }
+        None
+    }
+
+    /// Belge sonuna seçilen akademik kurala (APA 7 alfabetik / IEEE numaralı) göre **KAYNAKÇA** oluşturur/günceller.
+    pub fn insert_or_update_bibliography(&mut self) -> usize {
+        if let Some(bib_start) = self.blocks.iter().position(|b| {
+            b.as_paragraph()
+                .map(|p| p.plain_text().trim().eq_ignore_ascii_case("KAYNAKÇA"))
+                .unwrap_or(false)
+        }) {
+            let mut end = bib_start + 1;
+            while end < self.blocks.len() {
+                if let Some(p) = self.blocks[end].as_paragraph() {
+                    if p.indent_left_pt >= 17.5 || p.plain_text().starts_with('[') {
+                        end += 1;
+                        continue;
+                    }
+                }
+                break;
+            }
+            self.blocks.drain(bib_start..end);
+        }
+
+        self.push_paragraph("KAYNAKÇA", ParagraphStyle::Heading1);
+        if self.sources.is_empty() {
+            self.push_paragraph(
+                "(Henüz kaynak eklenmedi. Başvurular → Alıntı Ekle üzerinden kaynak ekleyin.)",
+                ParagraphStyle::Normal,
+            );
+            return 0;
+        }
+
+        let mut ordered = self.sources.clone();
+        if self.citation_style == CitationStyle::Apa7 {
+            ordered.sort_by(|a, b| a.author.to_lowercase().cmp(&b.author.to_lowercase()));
+        }
+        let count = ordered.len();
+        for (i, src) in ordered.iter().enumerate() {
+            let entry = src.format_bibliography_entry(self.citation_style, i + 1);
+            let idx = self.push_paragraph(entry, ParagraphStyle::Normal);
+            if let Some(p) = self.blocks[idx].as_paragraph_mut() {
+                p.indent_left_pt = 18.0;
+                p.alignment = Alignment::Justify;
+                p.line_spacing = 1.5;
+            }
+        }
+        count
     }
 
     pub fn add_comment(&mut self, paragraph_id: u64, author: String, date: String, text: String) -> u64 {
@@ -1022,51 +1270,18 @@ impl Document {
             ..DocumentStats::default()
         };
 
-        let (_, page_h_px) = self.page_setup.dimensions_px();
-        let (ml, mr, mt, mb) = self.page_setup.margins_px();
-        let (page_w_px, _) = self.page_setup.dimensions_px();
-        let usable_w = (page_w_px - ml - mr).max(160.0);
-        let usable_h = (page_h_px - mt - mb).max(200.0);
-
-        let mut pages = 1usize;
-        let mut y_acc = 0.0f32;
-
         for block in &self.blocks {
             match block {
-                Block::PageBreak => {
-                    pages += 1;
-                    y_acc = 0.0;
-                }
-                Block::HorizontalRule => {
-                    y_acc += 18.0;
-                }
+                Block::PageBreak | Block::HorizontalRule => {}
                 Block::Table(t) => {
                     stats.words += t.word_count();
                     stats.chars_with_spaces += t.char_count();
                     stats.chars_no_spaces += t.char_count_no_spaces();
-                    let block_h = (t.rows.len() as f32) * 32.0 + 16.0;
-                    if y_acc > 1.0 && y_acc + block_h > usable_h {
-                        pages += 1;
-                        y_acc = block_h;
-                    } else {
-                        y_acc += block_h;
-                    }
                 }
                 Block::Image(im) => {
                     stats.words += im.caption.split_whitespace().count();
-                    let block_h = im.height_pt * 1.33 + 24.0;
-                    if y_acc > 1.0 && y_acc + block_h > usable_h {
-                        pages += 1;
-                        y_acc = block_h;
-                    } else {
-                        y_acc += block_h;
-                    }
                 }
                 Block::Paragraph(p) => {
-                    if p.page_break_before && y_acc > 1.0 {
-                        pages += 1;
-                        y_acc = 0.0;
-                    }
                     stats.paragraphs += 1;
                     let chars = p.char_count();
                     if chars > 0 {
@@ -1075,30 +1290,12 @@ impl Document {
                     stats.words += p.word_count();
                     stats.chars_with_spaces += chars;
                     stats.chars_no_spaces += p.char_count_no_spaces();
-
-                    let font_px = p
-                        .runs
-                        .iter()
-                        .map(|r| r.style.font_size)
-                        .fold(self.default_font_size, f32::max)
-                        * (96.0 / 72.0);
-                    let chars_per_line =
-                        ((usable_w - p.indent_left_pt * 1.33).max(80.0) / (font_px * 0.52)).max(8.0);
-                    let lines = ((chars.max(1) as f32) / chars_per_line).ceil().max(1.0);
-                    let block_h = (p.space_before_pt + p.space_after_pt) * 1.33
-                        + lines * font_px * p.line_spacing.max(1.0);
-
-                    if y_acc > 1.0 && y_acc + block_h > usable_h {
-                        pages += 1;
-                        y_acc = block_h;
-                    } else {
-                        y_acc += block_h;
-                    }
                 }
             }
         }
 
-        stats.estimated_pages = pages.max(1);
+        let (_, total_pages) = self.compute_block_page_map();
+        stats.estimated_pages = total_pages.max(1);
         // Ortalama okuma hızı: 200 kelime/dakika
         stats.reading_time_secs = if stats.words == 0 {
             0

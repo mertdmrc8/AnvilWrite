@@ -78,7 +78,16 @@ pub fn draw_navigation_pane(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                 app.active_block = item.block_index;
                                 app.scroll_to_block = Some(item.block_index);
                                 app.focus_block = Some(item.block_index);
+                                app.editing_header = false;
+                                app.editing_footer = false;
                             }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(
+                                    egui::RichText::new(format!("s.{}", item.page_number))
+                                        .font(regular_font(9.8))
+                                        .color(pal.text_muted),
+                                );
+                            });
                         });
                     }
                 });
@@ -368,8 +377,17 @@ pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 draw_top_ruler(ui, &pal, page_w, pad_l, pad_r, app.zoom);
             }
 
-            // 2. Kaydırılabilir Sayfa Tuvali
+            // 2. Kaydırılabilir Çok Sayfalı A4/Letter Kağıt Tuvali (Sayfa Sonlarında Gerçek Ayrı Yapraklar!)
             let scroll_target = app.scroll_to_block.take();
+            let page_slices = split_blocks_into_pages(&app.doc);
+            let total_pages = page_slices.len().max(1);
+            app.telemetry.rendered_page_count = total_pages;
+            app.telemetry.page_header_rect = None;
+            app.telemetry.page_blocks_rect = None;
+            app.telemetry.page_footer_rect = None;
+
+            let mut pending_remove_break: Option<usize> = None;
+
             egui::ScrollArea::both()
                 .id_salt("anvilwrite_page_scroll")
                 .auto_shrink([false, false])
@@ -378,229 +396,262 @@ pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     let avail_w = ui.available_width();
                     let side_space = ((avail_w - page_w) * 0.5).max(20.0);
 
-                    ui.horizontal(|ui| {
-                        ui.add_space(side_space);
+                    // Sayfa kağıt rengi (özel sayfa rengi > koyu mod kağıdı > klasik beyaz)
+                    let dark_paper = pal.dark
+                        && app.settings.dark_page_in_dark_mode
+                        && app.doc.page_setup.page_color.is_none();
+                    let paper_bg = if let Some(custom_bg) = app.doc.page_setup.page_color {
+                        rgb_to_c32(custom_bg)
+                    } else if dark_paper {
+                        Color32::from_rgb(30, 34, 41)
+                    } else {
+                        Color32::WHITE
+                    };
+                    let paper_text = if dark_paper {
+                        Color32::from_rgb(235, 239, 245)
+                    } else {
+                        Color32::from_rgb(24, 28, 34)
+                    };
 
-                        // Sayfa kağıt rengi (özel sayfa rengi > koyu mod kağıdı > klasik beyaz)
-                        let dark_paper = pal.dark
-                            && app.settings.dark_page_in_dark_mode
-                            && app.doc.page_setup.page_color.is_none();
-                        let paper_bg = if let Some(custom_bg) = app.doc.page_setup.page_color {
-                            rgb_to_c32(custom_bg)
-                        } else if dark_paper {
-                            Color32::from_rgb(30, 34, 41)
-                        } else {
-                            Color32::WHITE
-                        };
-                        let paper_text = if dark_paper {
-                            Color32::from_rgb(235, 239, 245)
-                        } else {
-                            Color32::from_rgb(24, 28, 34)
-                        };
+                    let (border_w, border_col) = match app.doc.page_setup.page_border {
+                        PageBorderStyle::None => (
+                            1.0_f32,
+                            if pal.dark {
+                                Color32::from_rgb(66, 73, 84)
+                            } else {
+                                Color32::from_rgb(196, 204, 214)
+                            },
+                        ),
+                        PageBorderStyle::Thin => (1.5_f32, rgb_to_c32(app.doc.page_setup.page_border_color)),
+                        PageBorderStyle::Double => (2.5_f32, rgb_to_c32(app.doc.page_setup.page_border_color)),
+                        PageBorderStyle::Accent => (3.5_f32, rgb_to_c32(app.doc.page_setup.page_border_color)),
+                    };
 
-                        let (border_w, border_col) = match app.doc.page_setup.page_border {
-                            PageBorderStyle::None => (
-                                1.0_f32,
-                                if pal.dark {
-                                    Color32::from_rgb(66, 73, 84)
-                                } else {
-                                    Color32::from_rgb(196, 204, 214)
-                                },
-                            ),
-                            PageBorderStyle::Thin => (1.5_f32, rgb_to_c32(app.doc.page_setup.page_border_color)),
-                            PageBorderStyle::Double => (2.5_f32, rgb_to_c32(app.doc.page_setup.page_border_color)),
-                            PageBorderStyle::Accent => (3.5_f32, rgb_to_c32(app.doc.page_setup.page_border_color)),
-                        };
+                    let mut deferred_action = BlockAction::None;
 
-                        let page_frame = egui::Frame::new()
-                            .fill(paper_bg)
-                            .stroke(Stroke::new(border_w, border_col))
-                            .shadow(egui::Shadow {
-                                offset: [0, 4],
-                                blur: 18,
-                                spread: 0,
-                                color: pal.page_shadow,
-                            })
-                            .inner_margin(egui::Margin {
-                                left: pad_l as i8,
-                                right: pad_r as i8,
-                                top: (pad_t * 0.65).min(120.0) as i8,
-                                bottom: (pad_b * 0.65).min(120.0) as i8,
-                            });
+                    for (sheet_idx, slice) in page_slices.iter().enumerate() {
+                        let page_num = sheet_idx + 1;
+                        let is_first_page = page_num == 1;
+                        let is_last_page = page_num == total_pages;
+                        let suppress_hf = is_first_page && app.doc.page_setup.different_first_page;
 
-                        let page_resp = page_frame.show(ui, |ui| {
-                            // KRİTİK: `page_frame` üstteki `ui.horizontal` içindedir — sayfa içi tüm
-                            // elemanların (Üstbilgi → Paragraflar → Dipnotlar → Altbilgi) dikey dizilmesi
-                            // için mutlaka `ui.vertical` kullanılmalıdır!
-                            ui.vertical(|ui| {
-                                let base_content_w = (page_w - pad_l - pad_r).max(200.0);
-                                let min_body_h = (page_min_h - pad_t - pad_b).max(360.0);
-                                ui.set_min_width(base_content_w);
-                                ui.set_max_width(base_content_w);
-                                ui.set_min_height(min_body_h);
-
-                                // Beyaz kağıtta Koyu Tema aktifken bile metin seçimi net görünsün
-                                if !dark_paper {
-                                    ui.visuals_mut().selection.bg_fill =
-                                        Color32::from_rgba_unmultiplied(24, 90, 189, 68);
-                                    ui.visuals_mut().selection.stroke =
-                                        Stroke::new(1.0_f32, Color32::from_rgb(24, 90, 189));
-                                }
-
-                                if app.doc.page_setup.column_count > 1 {
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "{} Sütunlu Sayfa Düzeni (.docx / HTML çıktıda çoklu sütun uygulanır)",
-                                            app.doc.page_setup.column_count
-                                        ))
-                                        .font(regular_font(9.5 * app.zoom))
-                                        .color(pal.word_blue_bright),
+                        if sheet_idx > 0 {
+                            ui.add_space(6.0);
+                            if let Some(break_idx) = slice.preceding_page_break_idx {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(side_space);
+                                    let (gap_r, gap_resp) = ui.allocate_exact_size(
+                                        Vec2::new(page_w, 16.0),
+                                        Sense::click(),
                                     );
-                                    ui.add_space(4.0);
-                                }
-
-                                let content_w = if app.doc.page_setup.column_count > 1 {
-                                    (base_content_w
-                                        / (app.doc.page_setup.column_count as f32).min(2.2))
-                                    .max(220.0)
-                                } else {
-                                    base_content_w
-                                };
-
-                                // Üstbilgi alanı (tek yatay satır, sağa yaslı)
-                                if !app.doc.page_setup.header_text.trim().is_empty() {
-                                    ui.horizontal(|ui| {
-                                        ui.set_width(base_content_w);
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    egui::RichText::new(
-                                                        &app.doc.page_setup.header_text,
-                                                    )
-                                                    .font(regular_font(9.5 * app.zoom))
-                                                    .color(Color32::from_gray(125)),
-                                                );
-                                            },
+                                    if gap_resp.hovered() {
+                                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        ui.painter().text(
+                                            gap_r.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            format!(
+                                                "─── Sayfa Sonu (Sayfa {} başlıyor — kaldırmak için tıklayın) ───",
+                                                page_num
+                                            ),
+                                            regular_font(10.0),
+                                            pal.word_blue_bright,
                                         );
-                                    });
-                                    ui.add_space(6.0);
-                                }
+                                    }
+                                    if gap_resp.clicked() {
+                                        pending_remove_break = Some(break_idx);
+                                    }
+                                });
+                            } else {
+                                ui.add_space(12.0);
+                            }
+                            ui.add_space(4.0);
+                        }
 
-                                // Belge bloklarını çiz ve etkileşimli düzenle
-                                let blocks_resp = ui.vertical(|ui| {
-                                    ui.set_width(base_content_w);
-                                    draw_document_blocks(
+                        ui.horizontal(|ui| {
+                            ui.add_space(side_space);
+
+                            let page_frame = egui::Frame::new()
+                                .fill(paper_bg)
+                                .stroke(Stroke::new(border_w, border_col))
+                                .shadow(egui::Shadow {
+                                    offset: [0, 4],
+                                    blur: 18,
+                                    spread: 0,
+                                    color: pal.page_shadow,
+                                })
+                                .inner_margin(egui::Margin {
+                                    left: pad_l as i8,
+                                    right: pad_r as i8,
+                                    top: (pad_t * 0.55).min(110.0) as i8,
+                                    bottom: (pad_b * 0.55).min(110.0) as i8,
+                                });
+
+                            let page_resp = page_frame.show(ui, |ui| {
+                                // KRİTİK: `page_frame` üstteki `ui.horizontal` içindedir — sayfa içi tüm
+                                // elemanların (Üstbilgi → Paragraflar → Dipnotlar → Altbilgi) dikey dizilmesi
+                                // için mutlaka `ui.vertical` kullanılmalıdır!
+                                ui.vertical(|ui| {
+                                    let base_content_w = (page_w - pad_l - pad_r).max(200.0);
+                                    let min_body_h = (page_min_h - pad_t - pad_b).max(360.0);
+                                    ui.set_min_width(base_content_w);
+                                    ui.set_max_width(base_content_w);
+                                    ui.set_min_height(min_body_h);
+
+                                    // Beyaz kağıtta Koyu Tema aktifken bile metin seçimi net görünsün
+                                    if !dark_paper {
+                                        ui.visuals_mut().selection.bg_fill =
+                                            Color32::from_rgba_unmultiplied(24, 90, 189, 68);
+                                        ui.visuals_mut().selection.stroke =
+                                            Stroke::new(1.0_f32, Color32::from_rgb(24, 90, 189));
+                                    }
+
+                                    // ── DOĞRUDAN TIKLANABİLİR ÜSTBİLGİ ALANI (MS Word Tarzı!) ──
+                                    let h_rect = draw_inline_header_zone(
                                         app,
                                         ui,
                                         ctx,
                                         &pal,
-                                        content_w,
+                                        base_content_w,
                                         paper_text,
-                                        scroll_target,
+                                        suppress_hf,
+                                        is_first_page,
                                     );
-                                });
-                                app.telemetry.page_blocks_rect = Some(blocks_resp.response.rect);
+                                    if is_first_page {
+                                        app.telemetry.page_header_rect = Some(h_rect);
+                                    }
+                                    ui.add_space(6.0);
 
-                                // Sayfa altı Dipnotlar bölümü
-                                if !app.doc.footnotes.is_empty() {
-                                    ui.add_space(16.0);
-                                    ui.separator();
-                                    for (fi, fn_item) in app.doc.footnotes.iter().enumerate() {
+                                    if is_first_page && app.doc.page_setup.column_count > 1 {
                                         ui.label(
                                             egui::RichText::new(format!(
-                                                "[{}] {}",
-                                                fi + 1,
-                                                fn_item.text
+                                                "{} Sütunlu Sayfa Düzeni (.docx / HTML çıktıda çoklu sütun uygulanır)",
+                                                app.doc.page_setup.column_count
                                             ))
-                                            .font(regular_font(9.2 * app.zoom))
-                                            .color(Color32::from_gray(105)),
+                                            .font(regular_font(9.5 * app.zoom))
+                                            .color(pal.word_blue_bright),
                                         );
+                                        ui.add_space(4.0);
                                     }
-                                }
 
-                                // Altbilgi + Sayfa Numarası: sayfanın en altında, tek yatay satırda ortalanır!
-                                if !app.doc.page_setup.footer_text.trim().is_empty()
-                                    || app.doc.page_setup.show_page_numbers
-                                {
+                                    let content_w = if app.doc.page_setup.column_count > 1 {
+                                        (base_content_w
+                                            / (app.doc.page_setup.column_count as f32).min(2.2))
+                                        .max(220.0)
+                                    } else {
+                                        base_content_w
+                                    };
+
+                                    // Belge bloklarını bu sayfa dilimi için çiz ve etkileşimli düzenle
+                                    let blocks_resp = ui.vertical(|ui| {
+                                        ui.set_width(base_content_w);
+                                        let act = draw_document_blocks(
+                                            app,
+                                            ui,
+                                            ctx,
+                                            &pal,
+                                            content_w,
+                                            paper_text,
+                                            scroll_target,
+                                            &slice.block_indices,
+                                        );
+                                        if !matches!(act, BlockAction::None) {
+                                            deferred_action = act;
+                                        }
+                                    });
+                                    if is_first_page {
+                                        app.telemetry.page_blocks_rect = Some(blocks_resp.response.rect);
+                                    }
+
+                                    // Son sayfada Dipnotlar bölümü
+                                    if is_last_page && !app.doc.footnotes.is_empty() {
+                                        ui.add_space(16.0);
+                                        ui.separator();
+                                        for (fi, fn_item) in app.doc.footnotes.iter().enumerate() {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "[{}] {}",
+                                                    fi + 1,
+                                                    fn_item.text
+                                                ))
+                                                .font(regular_font(9.2 * app.zoom))
+                                                .color(Color32::from_gray(105)),
+                                            );
+                                        }
+                                    }
+
+                                    // ── DOĞRUDAN TIKLANABİLİR ALTBİLGİ + SAYFA NUMARASI ALANI ──
                                     let used_h = (ui.cursor().min.y - ui.min_rect().min.y).max(0.0);
-                                    let spacer = (min_body_h - used_h - 26.0).max(24.0);
+                                    let footer_reserve = if app.editing_footer { 42.0 } else { 28.0 };
+                                    let spacer = (min_body_h - used_h - footer_reserve).max(20.0);
                                     ui.add_space(spacer);
 
-                                    let footer_str = match (
-                                        app.doc.page_setup.footer_text.trim().is_empty(),
-                                        app.doc.page_setup.show_page_numbers,
-                                    ) {
-                                        (false, true) => format!(
-                                            "{}  —  Sayfa 1 / {}",
-                                            app.doc.page_setup.footer_text.trim(),
-                                            app.stats.estimated_pages
-                                        ),
-                                        (false, false) => {
-                                            app.doc.page_setup.footer_text.trim().to_string()
-                                        }
-                                        (true, true) => {
-                                            format!("Sayfa 1 / {}", app.stats.estimated_pages)
-                                        }
-                                        (true, false) => String::new(),
-                                    };
-                                    let (f_rect, _) = ui.allocate_exact_size(
-                                        Vec2::new(base_content_w, 18.0),
-                                        Sense::hover(),
+                                    let f_rect = draw_inline_footer_zone(
+                                        app,
+                                        ui,
+                                        ctx,
+                                        &pal,
+                                        base_content_w,
+                                        paper_text,
+                                        page_num,
+                                        total_pages,
+                                        suppress_hf,
                                     );
-                                    ui.painter().text(
-                                        f_rect.center(),
-                                        egui::Align2::CENTER_CENTER,
-                                        footer_str,
-                                        regular_font(9.5 * app.zoom),
-                                        Color32::from_gray(130),
-                                    );
-                                    app.telemetry.page_footer_rect = Some(f_rect);
-                                } else {
-                                    app.telemetry.page_footer_rect = None;
-                                }
+                                    if is_first_page {
+                                        app.telemetry.page_footer_rect = Some(f_rect);
+                                    }
+                                });
                             });
+
+                            // Çift çizgili kenarlık iç halkası + Yarı saydam Filigran (Watermark) katmanı
+                            let pr = page_resp.response.rect;
+                            if app.doc.page_setup.page_border == PageBorderStyle::Double {
+                                ui.painter().rect_stroke(
+                                    pr.shrink(5.0),
+                                    CornerRadius::ZERO,
+                                    Stroke::new(1.0_f32, rgb_to_c32(app.doc.page_setup.page_border_color)),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            if let Some(wm) = &app.doc.page_setup.watermark {
+                                let alpha = (wm.opacity.clamp(0.06, 0.55) * 255.0).round() as u8;
+                                let wm_col = Color32::from_rgba_unmultiplied(
+                                    wm.color.r,
+                                    wm.color.g,
+                                    wm.color.b,
+                                    alpha,
+                                );
+                                let wm_font = bold_font((54.0 * app.zoom).clamp(24.0, 92.0));
+                                let g = ui
+                                    .painter()
+                                    .layout_no_wrap(wm.text.clone(), wm_font, wm_col);
+                                let shape = egui::epaint::TextShape {
+                                    pos: Pos2::new(
+                                        (pr.center().x - g.size().x * 0.38).round(),
+                                        (pr.min.y + (pr.height().min(720.0) * 0.45)).round(),
+                                    ),
+                                    galley: g,
+                                    underline: Stroke::NONE,
+                                    fallback_color: wm_col,
+                                    override_text_color: Some(wm_col),
+                                    opacity_factor: 1.0,
+                                    angle: if wm.diagonal { -0.45 } else { 0.0 },
+                                };
+                                ui.painter().add(shape);
+                            }
+
+                            ui.add_space(side_space);
                         });
+                    }
 
-                        // Çift çizgili kenarlık iç halkası + Yarı saydam Filigran (Watermark) katmanı
-                        let pr = page_resp.response.rect;
-                        if app.doc.page_setup.page_border == PageBorderStyle::Double {
-                            ui.painter().rect_stroke(
-                                pr.shrink(5.0),
-                                CornerRadius::ZERO,
-                                Stroke::new(1.0_f32, rgb_to_c32(app.doc.page_setup.page_border_color)),
-                                egui::StrokeKind::Inside,
-                            );
-                        }
-                        if let Some(wm) = &app.doc.page_setup.watermark {
-                            let alpha = (wm.opacity.clamp(0.06, 0.55) * 255.0).round() as u8;
-                            let wm_col = Color32::from_rgba_unmultiplied(
-                                wm.color.r,
-                                wm.color.g,
-                                wm.color.b,
-                                alpha,
-                            );
-                            let wm_font = bold_font((54.0 * app.zoom).clamp(24.0, 92.0));
-                            let g = ui
-                                .painter()
-                                .layout_no_wrap(wm.text.clone(), wm_font, wm_col);
-                            let shape = egui::epaint::TextShape {
-                                pos: Pos2::new(
-                                    (pr.center().x - g.size().x * 0.38).round(),
-                                    (pr.min.y + (pr.height().min(720.0) * 0.45)).round(),
-                                ),
-                                galley: g,
-                                underline: Stroke::NONE,
-                                fallback_color: wm_col,
-                                override_text_color: Some(wm_col),
-                                opacity_factor: 1.0,
-                                angle: if wm.diagonal { -0.45 } else { 0.0 },
-                            };
-                            ui.painter().add(shape);
-                        }
+                    if let Some(b_idx) = pending_remove_break {
+                        app.snapshot_before_edit();
+                        let next = app.doc.remove_block(b_idx);
+                        app.active_block = next;
+                        app.status_message = "Sayfa sonu kaldırıldı.".to_string();
+                    } else {
+                        apply_block_action(app, deferred_action);
+                    }
 
-                        ui.add_space(side_space);
-                    });
                     ui.add_space(28.0);
                 });
         });
@@ -675,6 +726,254 @@ fn draw_top_ruler(
     }
 }
 
+struct PageSheetSlice {
+    block_indices: Vec<usize>,
+    preceding_page_break_idx: Option<usize>,
+}
+
+/// Belge bloklarını gerçek A4/Letter kağıt yapraklarına böler (`PageBreak` ve `page_break_before`).
+fn split_blocks_into_pages(doc: &anvilwrite_core::Document) -> Vec<PageSheetSlice> {
+    let mut pages: Vec<PageSheetSlice> = vec![PageSheetSlice {
+        block_indices: Vec::new(),
+        preceding_page_break_idx: None,
+    }];
+    for (idx, block) in doc.blocks.iter().enumerate() {
+        match block {
+            Block::PageBreak => {
+                pages.push(PageSheetSlice {
+                    block_indices: Vec::new(),
+                    preceding_page_break_idx: Some(idx),
+                });
+            }
+            Block::Paragraph(p) if p.page_break_before => {
+                if !pages.last().map(|s| s.block_indices.is_empty()).unwrap_or(true) {
+                    pages.push(PageSheetSlice {
+                        block_indices: Vec::new(),
+                        preceding_page_break_idx: None,
+                    });
+                }
+                pages.last_mut().unwrap().block_indices.push(idx);
+            }
+            _ => {
+                pages.last_mut().unwrap().block_indices.push(idx);
+            }
+        }
+    }
+    pages
+}
+
+/// Sayfa üstüne doğrudan tıklayıp düzenlenebilen MS Word tarzı Üstbilgi (Header) alanı.
+#[allow(clippy::too_many_arguments)]
+fn draw_inline_header_zone(
+    app: &mut AnvilWriteApp,
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    pal: &WordPalette,
+    base_content_w: f32,
+    paper_text: Color32,
+    suppress_hf: bool,
+    is_first_page: bool,
+) -> Rect {
+    if app.editing_header && (!suppress_hf || is_first_page) {
+        let frame_resp = egui::Frame::new()
+            .fill(Color32::from_rgba_unmultiplied(24, 90, 189, 14))
+            .stroke(Stroke::new(1.2_f32, pal.word_blue_bright))
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.set_width((base_content_w - 18.0).max(180.0));
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Üstbilgi")
+                            .font(bold_font(10.0))
+                            .color(pal.word_blue_bright),
+                    );
+                    let te_w = (base_content_w - 165.0).max(120.0);
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut app.doc.page_setup.header_text)
+                            .id(egui::Id::new("anvilwrite_inline_header_edit"))
+                            .desired_width(te_w)
+                            .font(regular_font(10.0 * app.zoom))
+                            .text_color(paper_text)
+                            .hint_text("Üstbilgi metni yazın (Ör: Makale Kısa Başlığı)..."),
+                    );
+                    if resp.changed() {
+                        app.mark_modified();
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Kapat (Esc)").clicked() {
+                            app.editing_header = false;
+                        }
+                    });
+                });
+            });
+        return frame_resp.response.rect;
+    }
+
+    let (h_rect, h_resp) =
+        ui.allocate_exact_size(Vec2::new(base_content_w, 24.0), Sense::click());
+    if h_resp.hovered() {
+        ctx.set_cursor_icon(egui::CursorIcon::Text);
+        ui.painter().rect_stroke(
+            h_rect,
+            CornerRadius::same(3),
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(24, 90, 189, 130)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if h_resp.clicked() {
+        app.editing_header = true;
+        app.editing_footer = false;
+        app.context_menu_pos = None;
+    }
+
+    let hdr_trimmed = app.doc.page_setup.header_text.trim();
+    if !suppress_hf && !hdr_trimmed.is_empty() {
+        ui.painter().text(
+            Pos2::new(h_rect.max.x - 4.0, h_rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            hdr_trimmed,
+            regular_font(9.5 * app.zoom),
+            Color32::from_gray(120),
+        );
+    } else if h_resp.hovered() {
+        let hint = if suppress_hf {
+            "İlk Sayfa (Kapak) — Üstbilgiyi düzenlemek için tıklayın..."
+        } else {
+            "Üstbilgi eklemek için tıklayın..."
+        };
+        ui.painter().text(
+            h_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            hint,
+            regular_font(9.5),
+            Color32::from_rgba_unmultiplied(24, 90, 189, 175),
+        );
+    }
+    h_rect
+}
+
+/// Sayfa altına doğrudan tıklayıp düzenlenebilen MS Word tarzı Altbilgi (Footer) + Sayfa No alanı.
+#[allow(clippy::too_many_arguments)]
+fn draw_inline_footer_zone(
+    app: &mut AnvilWriteApp,
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    pal: &WordPalette,
+    base_content_w: f32,
+    paper_text: Color32,
+    page_num: usize,
+    total_pages: usize,
+    suppress_hf: bool,
+) -> Rect {
+    if app.editing_footer {
+        let frame_resp = egui::Frame::new()
+            .fill(Color32::from_rgba_unmultiplied(24, 90, 189, 14))
+            .stroke(Stroke::new(1.2_f32, pal.word_blue_bright))
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.set_width((base_content_w - 18.0).max(180.0));
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Altbilgi")
+                            .font(bold_font(10.0))
+                            .color(pal.word_blue_bright),
+                    );
+                    let te_w = (base_content_w - 315.0).max(95.0);
+                    let mut changed = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut app.doc.page_setup.footer_text)
+                                .id(egui::Id::new(("anvilwrite_inline_footer_edit", page_num)))
+                                .desired_width(te_w)
+                                .font(regular_font(10.0 * app.zoom))
+                                .text_color(paper_text)
+                                .hint_text("Altbilgi metni..."),
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut app.doc.page_setup.show_page_numbers, "Sayfa No")
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.doc.page_setup.different_first_page,
+                            "İlk Sayfa Farklı",
+                        )
+                        .changed();
+                    if changed {
+                        app.mark_modified();
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Kapat").clicked() {
+                            app.editing_footer = false;
+                        }
+                    });
+                });
+            });
+        return frame_resp.response.rect;
+    }
+
+    let (f_rect, f_resp) =
+        ui.allocate_exact_size(Vec2::new(base_content_w, 22.0), Sense::click());
+    if f_resp.hovered() {
+        ctx.set_cursor_icon(egui::CursorIcon::Text);
+        ui.painter().rect_stroke(
+            f_rect,
+            CornerRadius::same(3),
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(24, 90, 189, 130)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if f_resp.clicked() {
+        app.editing_footer = true;
+        app.editing_header = false;
+        app.context_menu_pos = None;
+    }
+
+    let footer_str = if suppress_hf {
+        String::new()
+    } else {
+        match (
+            app.doc.page_setup.footer_text.trim().is_empty(),
+            app.doc.page_setup.show_page_numbers,
+        ) {
+            (false, true) => format!(
+                "{}  —  Sayfa {} / {}",
+                app.doc.page_setup.footer_text.trim(),
+                page_num,
+                total_pages
+            ),
+            (false, false) => app.doc.page_setup.footer_text.trim().to_string(),
+            (true, true) => format!("Sayfa {} / {}", page_num, total_pages),
+            (true, false) => String::new(),
+        }
+    };
+
+    if !footer_str.is_empty() {
+        ui.painter().text(
+            f_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            footer_str,
+            regular_font(9.5 * app.zoom),
+            Color32::from_gray(128),
+        );
+    } else if f_resp.hovered() {
+        let hint = if suppress_hf {
+            "İlk Sayfa (Kapak) — Altbilgi / Sayfa Numarasını düzenlemek için tıklayın..."
+        } else {
+            "Altbilgi veya Sayfa Numarası eklemek için tıklayın..."
+        };
+        ui.painter().text(
+            f_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            hint,
+            regular_font(9.5),
+            Color32::from_rgba_unmultiplied(24, 90, 189, 175),
+        );
+    }
+    f_rect
+}
+
 enum BlockAction {
     None,
     InsertParagraphAfter(usize),
@@ -684,6 +983,7 @@ enum BlockAction {
     FocusBlock(usize),
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_document_blocks(
     app: &mut AnvilWriteApp,
     ui: &mut Ui,
@@ -692,14 +992,15 @@ fn draw_document_blocks(
     content_w: f32,
     paper_text: Color32,
     scroll_target: Option<usize>,
-) {
+    block_indices: &[usize],
+) -> BlockAction {
     let mut action = BlockAction::None;
     let block_count = app.doc.blocks.len();
     let zoom = app.zoom;
     let show_marks = app.settings.show_formatting_marks;
 
-    for idx in 0..block_count {
-        let is_active = app.active_block == idx;
+    for &idx in block_indices {
+        let is_active = app.active_block == idx && !app.editing_header && !app.editing_footer;
 
         match &app.doc.blocks[idx] {
             Block::PageBreak => {
@@ -776,6 +1077,7 @@ fn draw_document_blocks(
 
         // Paragraf verilerini oku
         let list_num = app.doc.numbered_list_index(idx);
+        let heading_num_prefix = app.doc.heading_number_prefix(idx);
         let p_clone = app.doc.blocks[idx].as_paragraph().unwrap().clone();
         let space_before = (p_clone.space_before_pt * zoom).max(0.0);
         let space_after = (p_clone.space_after_pt * zoom).max(2.0);
@@ -817,7 +1119,7 @@ fn draw_document_blocks(
                     ui.add_space(indent_px + quote_pad);
                 }
 
-                // Liste işareti (madde / numara)
+                // Liste işareti veya otomatik akademik başlık numarası (`1.`, `1.1.`, `1.1.1.`)
                 let marker_w = if p_clone.list_kind != ListKind::None {
                     let marker = match p_clone.list_kind {
                         ListKind::Bullet => match p_clone.list_level % 3 {
@@ -834,6 +1136,21 @@ fn draw_document_blocks(
                         egui::RichText::new(marker)
                             .font(bold_font(font_px))
                             .color(paper_text),
+                    );
+                    r.rect.width() + 6.0
+                } else if !heading_num_prefix.is_empty()
+                    && !p_clone
+                        .plain_text()
+                        .trim_start()
+                        .starts_with(heading_num_prefix.trim())
+                {
+                    let st = p_clone.primary_style();
+                    let font_px = (st.font_size * PX_PER_PT * zoom).clamp(9.0, 48.0);
+                    let h_col = st.color.map(rgb_to_c32).unwrap_or(paper_text);
+                    let r = ui.label(
+                        egui::RichText::new(heading_num_prefix.trim_end())
+                            .font(bold_font(font_px))
+                            .color(h_col),
                     );
                     r.rect.width() + 6.0
                 } else {
@@ -968,6 +1285,31 @@ fn draw_document_blocks(
                         resp.scroll_to_me(Some(egui::Align::Center));
                     }
                     if resp.clicked() {
+                        app.editing_header = false;
+                        app.editing_footer = false;
+                        // İçindekiler satırına Ctrl+Tık -> ilgili başlığa atla!
+                        let is_toc_row = p_clone.shading == Some(anvilwrite_core::ColorRgb::new(244, 247, 252))
+                            && p_clone.plain_text().contains("......");
+                        if is_toc_row && ctx.input(|i| i.modifiers.ctrl) {
+                            let row_txt = p_clone.plain_text();
+                            let title_part = row_txt
+                                .split("..")
+                                .next()
+                                .unwrap_or("")
+                                .trim();
+                            if let Some(target) = app
+                                .doc
+                                .heading_outline()
+                                .into_iter()
+                                .find(|h| h.text.trim() == title_part)
+                            {
+                                app.active_block = target.block_index;
+                                app.scroll_to_block = Some(target.block_index);
+                                app.focus_block = Some(target.block_index);
+                                app.status_message = format!("Başlığa gidildi: {}", target.text);
+                                return;
+                            }
+                        }
                         if let Some(fp_style) = app.format_painter.take() {
                             app.snapshot_before_edit();
                             if let Some(p) = app.doc.blocks[idx].as_paragraph_mut() {
@@ -998,6 +1340,10 @@ fn draw_document_blocks(
         ui.add_space(space_after);
     }
 
+    action
+}
+
+fn apply_block_action(app: &mut AnvilWriteApp, action: BlockAction) {
     // Döngü sonrası güvenli belge yapısal mutasyonları
     match action {
         BlockAction::None => {}
@@ -1072,6 +1418,27 @@ fn draw_table_block(
     let mut dirty = false;
 
     ui.add_space(6.0);
+    // Akademik Tablo Başlığı (`Tablo 1: ...` — APA 7 / YÖK kuralına göre tablonun üstünde yer alır)
+    if is_active || !tbl.caption.trim().is_empty() {
+        let cap_resp = ui.add(
+            egui::TextEdit::singleline(&mut tbl.caption)
+                .id(egui::Id::new(("anvilwrite_tbl_cap", tbl.id)))
+                .frame(false)
+                .desired_width(content_w)
+                .font(bold_font(10.2 * app.zoom))
+                .text_color(paper_text)
+                .hint_text("Tablo başlığı (Ör: Tablo 1: Performans Karşılaştırması)..."),
+        );
+        if cap_resp.gained_focus() || cap_resp.clicked() {
+            app.active_block = idx;
+            app.editing_header = false;
+            app.editing_footer = false;
+        }
+        if cap_resp.changed() {
+            dirty = true;
+        }
+        ui.add_space(3.0);
+    }
     if is_active {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -1150,6 +1517,8 @@ fn draw_table_block(
                                 );
                                 if resp.gained_focus() || resp.clicked() {
                                     app.active_block = idx;
+                                    app.editing_header = false;
+                                    app.editing_footer = false;
                                 }
                                 if resp.changed() {
                                     dirty = true;
@@ -1265,6 +1634,8 @@ fn draw_image_block(
         }
         if resp.clicked() {
             app.active_block = idx;
+            app.editing_header = false;
+            app.editing_footer = false;
         }
     });
 

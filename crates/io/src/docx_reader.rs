@@ -357,6 +357,7 @@ fn parse_document_xml(
                             rows: Vec::new(),
                             header_row: false,
                             show_borders: true,
+                            caption: String::new(),
                         });
                     }
                     "tr" if cur_table.is_some() => {

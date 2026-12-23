@@ -1,6 +1,8 @@
 //! AnvilWrite Modalları: Bul & Değiştir, Sözcük Sayımı, Üst/Alt Bilgi, Köprü, Ayarlar (Ctrl+,), Güncelleme ve Kapanış Onayı.
 
-use anvilwrite_core::{Block, DiffLine, DocumentTemplate, PageSize, TextRun, TextStyle, Watermark};
+use anvilwrite_core::{
+    Block, CitationStyle, DiffLine, DocumentTemplate, PageSize, TextRun, TextStyle, Watermark,
+};
 use egui::{Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::app::{AnvilWriteApp, SettingsCategory};
@@ -20,6 +22,7 @@ pub fn draw_all_modals(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     draw_watermark_modal(app, ctx);
     draw_comment_modal(app, ctx);
     draw_footnote_modal(app, ctx);
+    draw_citation_modal(app, ctx);
     draw_bookmark_modal(app, ctx);
     draw_diff_modal(app, ctx);
     draw_settings_modal(app, ctx);
@@ -516,6 +519,194 @@ fn draw_footnote_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     }
     if !open {
         app.show_footnote_modal = false;
+    }
+}
+
+fn draw_citation_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_citation_modal {
+        return;
+    }
+    let pal = app.palette();
+    let mut open = true;
+    let mut insert_source_id: Option<u64> = None;
+    let mut delete_source_id: Option<u64> = None;
+
+    let resp = egui::Window::new("Akademik Kaynak ve Alıntı Yöneticisi (APA 7 / IEEE)")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .auto_sized()
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(510.0);
+
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Atıf Biçimi:").font(bold_font(11.5)));
+                for &st in &[CitationStyle::Apa7, CitationStyle::Ieee] {
+                    if ui
+                        .selectable_label(app.doc.citation_style == st, st.label_tr())
+                        .clicked()
+                    {
+                        app.snapshot_before_edit();
+                        app.doc.citation_style = st;
+                    }
+                }
+            });
+            ui.separator();
+
+            // Mevcut kaynaklar listesi
+            ui.label(
+                egui::RichText::new(format!("Belgedeki Kaynaklar ({})", app.doc.sources.len()))
+                    .font(bold_font(11.5))
+                    .color(pal.word_blue_bright),
+            );
+            if app.doc.sources.is_empty() {
+                ui.label(
+                    egui::RichText::new(
+                        "Henüz kaynak eklenmedi. Aşağıdaki formdan yeni akademik kaynak ekleyebilirsiniz.",
+                    )
+                    .font(regular_font(11.0))
+                    .color(pal.text_muted),
+                );
+            } else {
+                let style = app.doc.citation_style;
+                let sources_snapshot = app.doc.sources.clone();
+                egui::ScrollArea::vertical().max_height(155.0).show(ui, |ui| {
+                    for (idx, src) in sources_snapshot.iter().enumerate() {
+                        let card = Frame::new()
+                            .fill(pal.input_bg)
+                            .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(8, 6));
+                        card.show(ui, |ui| {
+                            ui.set_width(480.0);
+                            ui.label(
+                                egui::RichText::new(src.format_bibliography_entry(style, idx + 1))
+                                    .font(regular_font(11.0))
+                                    .color(pal.text_primary),
+                            );
+                            ui.horizontal(|ui| {
+                                let cite_preview = src.format_in_text(style, idx + 1);
+                                if ui
+                                    .small_button(format!("Metne Atıf Ekle {}", cite_preview))
+                                    .clicked()
+                                {
+                                    insert_source_id = Some(src.id);
+                                }
+                                if ui.small_button("Sil").clicked() {
+                                    delete_source_id = Some(src.id);
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                    }
+                });
+            }
+
+            ui.add_space(6.0);
+            ui.separator();
+            ui.label(
+                egui::RichText::new("Yeni Akademik Kaynak Ekle")
+                    .font(bold_font(11.5))
+                    .color(pal.word_blue_bright),
+            );
+            ui.add_space(4.0);
+            egui::Grid::new("anvilwrite_cite_grid")
+                .num_columns(2)
+                .spacing([8.0, 5.0])
+                .show(ui, |ui| {
+                    ui.label("Yazar(lar):");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.cite_author)
+                            .hint_text("Ör: Yılmaz, A. ve Kaya, M.")
+                            .desired_width(370.0),
+                    );
+                    ui.end_row();
+                    ui.label("Yıl:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.cite_year)
+                            .hint_text("2026")
+                            .desired_width(100.0),
+                    );
+                    ui.end_row();
+                    ui.label("Eser / Makale Adı:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.cite_title)
+                            .hint_text("Ör: Bellek Güvenli Kelime İşlemci Mimarisi")
+                            .desired_width(370.0),
+                    );
+                    ui.end_row();
+                    ui.label("Dergi / Yayınevi:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.cite_publisher)
+                            .hint_text("Ör: Türk Bilgisayar Mühendisliği Dergisi, 14(2), 45-62")
+                            .desired_width(370.0),
+                    );
+                    ui.end_row();
+                    ui.label("DOI / URL (ops.):");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.cite_url)
+                            .hint_text("https://doi.org/10.xxxx/...")
+                            .desired_width(370.0),
+                    );
+                    ui.end_row();
+                });
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if fluent_primary_btn(ui, &pal, "+ Kaynağı Listeye Ekle").clicked()
+                    && !app.cite_author.trim().is_empty()
+                    && !app.cite_title.trim().is_empty()
+                {
+                    let a = app.cite_author.trim().to_string();
+                    let y = app.cite_year.trim().to_string();
+                    let t = app.cite_title.trim().to_string();
+                    let p = app.cite_publisher.trim().to_string();
+                    let u = app.cite_url.trim().to_string();
+                    app.snapshot_before_edit();
+                    app.doc.add_source(a, y, t, p, u);
+                    app.cite_author.clear();
+                    app.cite_title.clear();
+                    app.cite_publisher.clear();
+                    app.cite_url.clear();
+                    app.status_message = "Yeni akademik kaynak eklendi.".to_string();
+                }
+            });
+
+            ui.add_space(8.0);
+            modal_footer_row(ui, |ui| {
+                if fluent_secondary_btn(ui, &pal, "Kapat").clicked() {
+                    app.show_citation_modal = false;
+                }
+                if fluent_primary_btn(ui, &pal, "Kaynakçayı Oluştur / Güncelle").clicked() {
+                    app.snapshot_before_edit();
+                    let n = app.doc.insert_or_update_bibliography();
+                    app.status_message = format!(
+                        "Kaynakça güncellendi ({} kaynak — {}).",
+                        n,
+                        app.doc.citation_style.label_tr()
+                    );
+                    app.show_citation_modal = false;
+                }
+            });
+        });
+
+    if let Some(sid) = insert_source_id {
+        app.snapshot_before_edit();
+        let b_idx = app.active_block;
+        if let Some(cited) = app.doc.insert_citation(b_idx, sid) {
+            app.status_message = format!("Metin içi atıf eklendi: {}", cited);
+        }
+    }
+    if let Some(sid) = delete_source_id {
+        app.snapshot_before_edit();
+        app.doc.sources.retain(|s| s.id != sid);
+    }
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
+    if !open {
+        app.show_citation_modal = false;
     }
 }
 

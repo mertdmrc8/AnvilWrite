@@ -180,6 +180,9 @@ pub fn write_markdown(doc: &Document, path: &Path) -> Result<(), IoError> {
             Block::PageBreak => out.push_str("\n---\n\n"),
             Block::HorizontalRule => out.push_str("\n---\n\n"),
             Block::Table(tbl) => {
+                if !tbl.caption.trim().is_empty() {
+                    out.push_str(&format!("*{}*\n\n", tbl.caption.trim()));
+                }
                 for (r_idx, row) in tbl.rows.iter().enumerate() {
                     out.push('|');
                     for cell in row {
@@ -226,6 +229,10 @@ pub fn write_markdown(doc: &Document, path: &Path) -> Result<(), IoError> {
                     out.push_str("\n```\n\n");
                 } else {
                     out.push_str(&prefix);
+                    let hp = doc.heading_number_prefix(idx);
+                    if !hp.is_empty() && !p.plain_text().trim_start().starts_with(hp.trim()) {
+                        out.push_str(&hp);
+                    }
                     for run in &p.runs {
                         if run.text.is_empty() {
                             continue;
@@ -331,6 +338,11 @@ pub fn write_printable_html(doc: &Document, path: &Path) -> Result<(), IoError> 
             Block::PageBreak => html.push_str("<div class=\"page-break\"></div>"),
             Block::HorizontalRule => html.push_str("<hr/>"),
             Block::Table(tbl) => {
+                if !tbl.caption.trim().is_empty() {
+                    html.push_str("<div style=\"font-size:9.5pt;color:#334155;font-style:italic;font-weight:600;margin:10pt 0 4pt 0;\">");
+                    push_xml_escaped(&mut html, tbl.caption.trim());
+                    html.push_str("</div>");
+                }
                 let border_css = if tbl.show_borders {
                     "border:1px solid #c6cdd6;"
                 } else {
@@ -421,6 +433,10 @@ pub fn write_printable_html(doc: &Document, path: &Path) -> Result<(), IoError> 
                         html.push_str(&format!("{}.&nbsp;", doc.numbered_list_index(idx)));
                     }
                     ListKind::None => {}
+                }
+                let hp = doc.heading_number_prefix(idx);
+                if !hp.is_empty() && !p.plain_text().trim_start().starts_with(hp.trim()) {
+                    push_xml_escaped(&mut html, &hp);
                 }
                 if p.is_empty() {
                     html.push_str("&nbsp;");
