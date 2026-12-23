@@ -1036,3 +1036,151 @@ fn test_v321_faculty_academic_article_full_ui_audit() {
         app.telemetry.rendered_page_count
     );
 }
+
+/// 26. v3.2.2 Del Tuşuyla Görsel Silme (Satır İçi + Serbest) & Temiz İçindekiler Tek-Tık Başlığa Atlama Testi!
+#[test]
+fn test_v322_delete_key_removes_images_and_toc_click_jumps_to_heading() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    // 1. Satır İçi görseli ekle, aktif et ve gerçek Del tuşuyla sil + Ctrl+Z ile geri al!
+    let rgba = vec![160u8; 16 * 12 * 4];
+    assert!(app.insert_image_from_rgba(16, 12, rgba, "del_test"));
+    let img_idx = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, anvilwrite_core::Block::Image(_)))
+        .expect("Görsel eklenmeliydi");
+    app.active_block = img_idx;
+    app.focus_block = None;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+
+    let del_in = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+        events: vec![egui::Event::Key {
+            key: egui::Key::Delete,
+            physical_key: Some(egui::Key::Delete),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    let _ = ctx.run(del_in, |c| app.render_frame(c));
+    assert!(
+        !app.doc.blocks.iter().any(|b| matches!(b, anvilwrite_core::Block::Image(_))),
+        "Satır içi görsel Del tuşu ile silinmeliydi!"
+    );
+
+    // Ctrl+Z ile geri getir -> Serbest Taşı moduna al -> tekrar Del tuşuyla sil!
+    app.undo();
+    let float_idx = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, anvilwrite_core::Block::Image(_)))
+        .expect("Ctrl+Z görseli geri getirmeliydi");
+    if let Some(im) = app.doc.blocks[float_idx].as_image_mut() {
+        im.position_mode = anvilwrite_core::ImagePositionMode::FreeFloating;
+        im.pos_x_pt = 120.0;
+        im.pos_y_pt = 140.0;
+    }
+    app.active_block = float_idx;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+
+    let del_float = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+        events: vec![egui::Event::Key {
+            key: egui::Key::Delete,
+            physical_key: Some(egui::Key::Delete),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    let _ = ctx.run(del_float, |c| app.render_frame(c));
+    assert!(
+        !app.doc.blocks.iter().any(|b| matches!(b, anvilwrite_core::Block::Image(_))),
+        "Serbest konumlandırılmış görsel de Del tuşu ile silinmeliydi!"
+    );
+
+    // 2. Temiz İçindekiler (gri kutu yok, tab-hizalı noktalı lider) + tek tıkla başlığa atlama!
+    let ctx2 = egui::Context::default();
+    let mut app2 = AnvilWriteApp::new(&ctx2, None);
+    app2.doc.blocks.clear();
+    app2.doc.auto_number_headings = true;
+    app2.doc.push_paragraph("Giriş", ParagraphStyle::Heading1);
+    app2.doc.push_paragraph("Metin paragrafı.", ParagraphStyle::Normal);
+    app2.doc.blocks.push(anvilwrite_core::Block::PageBreak);
+    let yontem_orig_heading = "Yöntem ve Bulgular";
+    app2.doc.push_paragraph(yontem_orig_heading, ParagraphStyle::Heading1);
+    app2.doc.push_paragraph("Yöntem detayı.", ParagraphStyle::Normal);
+    let toc_n = app2.doc.insert_or_update_toc();
+    assert_eq!(toc_n, 2);
+
+    // Hiçbir TOC satırında eski gri kutu (shading) olmamalı ve parse_toc_entry çalışmalı!
+    let toc_rows: Vec<(usize, String, String)> = app2
+        .doc
+        .blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| {
+            let p = b.as_paragraph()?;
+            let (t, pg) = p.parse_toc_entry()?;
+            assert!(p.shading.is_none(), "İçindekiler satırında gri kutu olmamalı!");
+            Some((i, t, pg))
+        })
+        .collect();
+    assert_eq!(toc_rows.len(), 2, "2 temiz TOC satırı olmalı");
+
+    // İlk kareyi çiz -> "1. Giriş" TOC satırının üstüne tek sol tıkla -> ilgili başlığa atlamalı!
+    app2.active_block = 0;
+    run_frame_at(&mut app2, &ctx2, Vec2::new(1360.0, 820.0));
+    run_frame_at(&mut app2, &ctx2, Vec2::new(1360.0, 820.0));
+    let blocks_r = app2.telemetry.page_blocks_rect.expect("Blok alanı ölçülmeliydi");
+    let click_row1 = Pos2::new(blocks_r.min.x + 120.0, blocks_r.min.y + 74.0);
+    let press_in = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+        events: vec![
+            egui::Event::PointerMoved(click_row1),
+            egui::Event::PointerButton {
+                pos: click_row1,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        ..Default::default()
+    };
+    let _ = ctx2.run(press_in, |c| app2.render_frame(c));
+    let release_in = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+        events: vec![egui::Event::PointerButton {
+            pos: click_row1,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    let _ = ctx2.run(release_in, |c| app2.render_frame(c));
+
+    let giris_idx = app2
+        .doc
+        .blocks
+        .iter()
+        .position(|b| {
+            b.as_paragraph()
+                .map(|p| p.plain_text().trim() == "Giriş")
+                .unwrap_or(false)
+        })
+        .expect("Giriş başlığı bulunmalıydı");
+    assert_eq!(
+        app2.active_block, giris_idx,
+        "İçindekiler satırına tek tıklandığında ilgili başlığa atlamalı! active={}, target={}",
+        app2.active_block, giris_idx
+    );
+    let _ = yontem_orig_heading;
+}

@@ -257,7 +257,7 @@ mod tests {
         let plain = doc.to_plain_text();
         assert!(plain.contains("İÇİNDEKİLER"));
         for h in &outline {
-            let expected_tail = format!(" {}", h.page_number);
+            let expected_tail = format!("\t{}", h.page_number);
             assert!(
                 plain.lines().any(|l| l.contains(&h.text) && l.ends_with(&expected_tail)),
                 "İçindekiler satırı gerçek sayfa numarasını ({}) içermiyor: başlık='{}'",

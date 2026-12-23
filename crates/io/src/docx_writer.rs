@@ -594,6 +594,10 @@ fn write_paragraph_xml(
         out.push_str("/>");
     }
 
+    if p.parse_toc_entry().is_some() {
+        // Gerçek MS Word sağa hizalı noktalı sekme durağı (A4 2.54cm kenar boşluğu = 9026 twips)
+        out.push_str(r#"<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9026"/></w:tabs>"#);
+    }
     if p.alignment != Alignment::Left {
         out.push_str(r#"<w:jc w:val=""#);
         out.push_str(p.alignment.ooxml_val());

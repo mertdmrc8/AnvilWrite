@@ -1386,3 +1386,82 @@ fn test_v321_faculty_90plus_academic_article_and_ms_word_audit() {
         stdout
     );
 }
+
+/// Gerçek Microsoft Word 365 tarafından sıfırdan üretilen İçindekiler + Başlık + Tablo belgesinin
+/// AnvilWrite tarafından %100 uyumlu (ham alan kodu olmadan, sağa hizalı tıklanabilir TOC ile) açılması testi!
+#[test]
+fn test_v322_ms_word_created_docx_with_native_toc_opens_faithfully() {
+    if cfg!(not(windows)) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let word_docx = dir.path().join("ms_word_native_authored.docx");
+    let escaped = word_docx.display().to_string().replace('\'', "''");
+
+    let script = format!(
+        "$ErrorActionPreference='Stop'; \
+         if (-not [Type]::GetTypeFromProgID('Word.Application')) {{ Write-Output 'SKIP_NO_WORD'; exit 0 }}; \
+         $w = New-Object -ComObject Word.Application; \
+         $w.Visible = $false; \
+         $w.DisplayAlerts = 0; \
+         try {{ \
+             $d = $w.Documents.Add(); \
+             $sel = $w.Selection; \
+             $sel.Style = -2; $sel.TypeText('Giris Bolumu'); $sel.TypeParagraph(); \
+             $sel.Style = -1; $sel.TypeText('Microsoft Word 365 icinde olusturulan akademik metin.'); $sel.TypeParagraph(); \
+             $sel.Style = -3; $sel.TypeText('Alt Baslik Analizi'); $sel.TypeParagraph(); \
+             $sel.Style = -1; $sel.TypeText('Detay paragrafi.'); $sel.TypeParagraph(); \
+             $tbl = $d.Tables.Add($sel.Range, 2, 2); \
+             $tbl.Cell(1,1).Range.Text = 'Kriter'; $tbl.Cell(1,2).Range.Text = 'Sonuc'; \
+             $tbl.Cell(2,1).Range.Text = 'Uyumluluk'; $tbl.Cell(2,2).Range.Text = '100%'; \
+             $rngStart = $d.Range(0, 0); \
+             $toc = $d.TablesOfContents.Add($rngStart, $true, 1, 3); \
+             $toc.Update(); \
+             $d.SaveAs([ref]'{p}', [ref]16); \
+             $noSave = 0; $d.Close([ref]$noSave); \
+             Write-Output 'WORD_AUTHORED_OK'; \
+         }} finally {{ $noSave = 0; $w.Quit([ref]$noSave); [System.Runtime.Interopservices.Marshal]::ReleaseComObject($w) | Out-Null }}",
+        p = escaped
+    );
+    let out = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+        .output()
+        .expect("PowerShell çalıştırılamadı");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    println!("MS WORD AUTHORED TEST: stdout={} stderr={}", stdout.trim(), stderr.trim());
+    if stdout.contains("SKIP_NO_WORD") {
+        return;
+    }
+    assert!(out.status.success(), "MS Word belge oluşturma hatası: {}", stderr);
+    assert!(stdout.contains("WORD_AUTHORED_OK"));
+
+    // Şimdi MS Word'ün ürettiği yerel .docx dosyasını AnvilWrite ile açıp tam uyumluluğu doğrula!
+    let opened = open_document(&word_docx).expect("MS Word .docx dosyası açılabilmeliydi");
+    let plain = opened.to_plain_text();
+    assert!(
+        !plain.contains("PAGEREF") && !plain.contains("TOC \\o"),
+        "MS Word ham alan kodları (PAGEREF / TOC) metne sızmamalıydı! plain={}",
+        plain
+    );
+    let toc_entries: Vec<(String, String)> = opened
+        .blocks
+        .iter()
+        .filter_map(|b| b.as_paragraph()?.parse_toc_entry())
+        .collect();
+    assert!(
+        toc_entries.len() >= 2,
+        "MS Word'ün kendi ürettiği İçindekiler satırları etkileşimli TOC olarak tanınmalıydı! bulunan={:?}",
+        toc_entries
+    );
+    assert!(
+        opened.blocks.iter().any(|b| matches!(b, anvilwrite_core::Block::Table(_))),
+        "MS Word tablosu korunmalıydı"
+    );
+    let outline = opened.heading_outline();
+    assert!(
+        outline.len() >= 2,
+        "MS Word Başlık 1 ve Başlık 2 stilleri korunmalıydı! outline={:?}",
+        outline
+    );
+}

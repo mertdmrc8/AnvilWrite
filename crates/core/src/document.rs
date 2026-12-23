@@ -447,6 +447,37 @@ impl Paragraph {
             .count()
     }
 
+    /// Paragraf bir İçindekiler (TOC) satırı ise `(başlık_metni, sayfa_no)` döndürür.
+    /// Hem yeni temiz sekme biçimini (`1. Giriş\t5`) hem eski noktalı biçimi (`1. Giriş ··· Sayfa 5`) tanır.
+    pub fn parse_toc_entry(&self) -> Option<(String, String)> {
+        let plain = self.plain_text();
+        let trimmed = plain.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some((left, right)) = trimmed.rsplit_once('\t') {
+            let title = left.trim();
+            let page = right.trim().trim_start_matches("Sayfa").trim();
+            if !title.is_empty() && !page.is_empty() && page.chars().all(|c| c.is_ascii_digit()) {
+                return Some((title.to_string(), page.to_string()));
+            }
+        }
+        for sep in ["······", "......"] {
+            if let Some((left, right)) = trimmed.split_once(sep) {
+                let title = left.trim_end_matches(['·', '.', ' ']).trim();
+                let page = right
+                    .trim_start_matches(['·', '.', ' '])
+                    .trim()
+                    .trim_start_matches("Sayfa")
+                    .trim();
+                if !title.is_empty() && !page.is_empty() && page.chars().all(|c| c.is_ascii_digit()) {
+                    return Some((title.to_string(), page.to_string()));
+                }
+            }
+        }
+        None
+    }
+
     pub fn is_empty(&self) -> bool {
         self.runs.iter().all(|r| r.text.is_empty())
     }
@@ -2059,7 +2090,10 @@ impl Document {
             let mut end = toc_start + 1;
             while end < self.blocks.len() {
                 if let Some(p) = self.blocks[end].as_paragraph() {
-                    if p.shading == Some(ColorRgb::new(244, 247, 252)) {
+                    if p.parse_toc_entry().is_some()
+                        || p.shading == Some(ColorRgb::new(244, 247, 252))
+                        || p.plain_text().trim().starts_with("(Belgede henüz Başlık")
+                    {
                         end += 1;
                         continue;
                     }
@@ -2101,11 +2135,13 @@ impl Document {
             );
             if i == 0 {
                 p.apply_paragraph_style(ParagraphStyle::Heading2, &self.default_font);
+                p.border_bottom = true;
+                p.space_after_pt = 8.0;
             } else {
                 p.space_before_pt = 1.5;
-                p.space_after_pt = 2.5;
+                p.space_after_pt = 2.0;
+                p.line_spacing = 1.25;
             }
-            p.shading = Some(ColorRgb::new(244, 247, 252));
             self.blocks.insert(pos + i, Block::Paragraph(p));
         }
 
@@ -2126,12 +2162,31 @@ impl Document {
                 .get_mut(pos + 1 + i)
                 .and_then(|b| b.as_paragraph_mut())
             {
-                let indent_pt = (item.level.saturating_sub(1) as f32) * 16.0;
+                let indent_pt = (item.level.saturating_sub(1) as f32) * 18.0;
                 p.indent_left_pt = indent_pt;
-                let line = format!("{}  ············  Sayfa {}", item.text, item.page_number);
+                let line = format!("{}\t{}", item.text, item.page_number);
                 p.set_plain_text_preserving_style(line);
                 if item.level == 1 {
-                    p.apply_style_all(|st| st.bold = true);
+                    p.space_before_pt = 4.5;
+                    p.space_after_pt = 2.0;
+                    p.apply_style_all(|st| {
+                        st.bold = true;
+                        st.font_size = 11.0;
+                    });
+                } else if item.level == 2 {
+                    p.space_before_pt = 1.5;
+                    p.space_after_pt = 1.5;
+                    p.apply_style_all(|st| {
+                        st.bold = false;
+                        st.font_size = 10.5;
+                    });
+                } else {
+                    p.space_before_pt = 1.0;
+                    p.space_after_pt = 1.5;
+                    p.apply_style_all(|st| {
+                        st.bold = false;
+                        st.font_size = 10.0;
+                    });
                 }
             }
         }

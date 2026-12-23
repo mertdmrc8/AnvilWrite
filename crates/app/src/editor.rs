@@ -1436,7 +1436,89 @@ fn draw_document_blocks(
 
                 let text_w = (content_w - indent_px - quote_pad - marker_w - 6.0).max(120.0);
 
-                if is_active {
+                // ── GERÇEK MS WORD / APA 7 İÇİNDEKİLER (TOC) SATIRI: Sağa hizalı noktalı lider + TEK TIKLA BAŞLIĞA GİT! ──
+                if let Some((toc_title, toc_page)) = p_clone.parse_toc_entry() {
+                    let st = p_clone.primary_style();
+                    let font_px = (st.font_size * PX_PER_PT * zoom).clamp(9.0, 26.0);
+                    let font_id = app
+                        .font_mgr
+                        .resolve_font(&st.font_family, st.bold, st.italic, font_px);
+                    let row_h = (font_px * 1.48).max(20.0 * zoom);
+                    let (rect, resp) =
+                        ui.allocate_exact_size(Vec2::new(text_w, row_h), Sense::click());
+
+                    let hovered = resp.hovered();
+                    if hovered {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        ui.painter().rect_filled(
+                            rect.expand2(Vec2::new(4.0, 1.0)),
+                            CornerRadius::same(4),
+                            Color32::from_rgba_unmultiplied(24, 90, 189, 24),
+                        );
+                    }
+                    let txt_col = if hovered {
+                        pal.word_blue
+                    } else {
+                        st.color.map(rgb_to_c32).unwrap_or(paper_text)
+                    };
+                    let title_g = ui.painter().layout_no_wrap(toc_title.clone(), font_id.clone(), txt_col);
+                    let page_g = ui.painter().layout_no_wrap(toc_page.clone(), font_id, txt_col);
+                    let title_end_x = rect.min.x + title_g.size().x;
+                    let page_start_x = (rect.max.x - page_g.size().x - 2.0).max(title_end_x + 12.0);
+                    let mid_y = rect.center().y;
+
+                    ui.painter().galley(
+                        Pos2::new(rect.min.x.round(), (mid_y - title_g.size().y * 0.5).round()),
+                        title_g,
+                        txt_col,
+                    );
+                    // Sürekli, piksel-hizalı noktalı kılavuz çizgisi (. . . . .)
+                    let dot_start = title_end_x + 8.0;
+                    let dot_end = page_start_x - 8.0;
+                    if dot_end > dot_start + 4.0 {
+                        let dot_col = if hovered {
+                            Color32::from_rgba_unmultiplied(24, 90, 189, 150)
+                        } else {
+                            Color32::from_rgb(148, 163, 184)
+                        };
+                        let dot_y = (mid_y + font_px * 0.22).round();
+                        let step = (5.0 * zoom).max(4.0);
+                        let mut x = dot_start;
+                        while x <= dot_end {
+                            ui.painter().circle_filled(Pos2::new(x, dot_y), (0.85 * zoom).clamp(0.7, 1.25), dot_col);
+                            x += step;
+                        }
+                    }
+                    ui.painter().galley(
+                        Pos2::new(page_start_x.round(), (mid_y - page_g.size().y * 0.5).round()),
+                        page_g,
+                        txt_col,
+                    );
+
+                    if scroll_target == Some(idx) {
+                        resp.scroll_to_me(Some(egui::Align::Center));
+                    }
+                    let resp = resp.on_hover_text(format!("Başlığa gitmek için tıklayın (Sayfa {})", toc_page));
+                    if resp.clicked() {
+                        app.editing_header = false;
+                        app.editing_footer = false;
+                        app.context_menu_pos = None;
+                        if let Some(target) = find_toc_target_heading(&app.doc, &toc_title) {
+                            app.active_block = target.block_index;
+                            app.scroll_to_block = Some(target.block_index);
+                            app.focus_block = Some(target.block_index);
+                            app.status_message = format!(
+                                "Başlığa gidildi: {} (Sayfa {})",
+                                target.text, target.page_number
+                            );
+                        }
+                    }
+                    if resp.secondary_clicked() {
+                        app.active_block = idx;
+                        app.context_menu_pos = resp.interact_pointer_pos();
+                        app.context_menu_block = idx;
+                    }
+                } else if is_active {
                     // Aktif paragraf: CANLI ÇOKLU-RUN ZENGİN METİN (`TextEdit::layouter`) + Kısmi Seçim + Akıcı Klavye!
                     let mut text_buf = p_clone.plain_text();
                     let align = match p_clone.alignment {
@@ -2452,6 +2534,9 @@ fn draw_image_block(
             app.active_block = idx;
             app.editing_header = false;
             app.editing_footer = false;
+            if let Some(fid) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(fid));
+            }
         }
         if resp.secondary_clicked() {
             app.active_block = idx;
@@ -2459,6 +2544,14 @@ fn draw_image_block(
             app.editing_footer = false;
             app.context_menu_block = idx;
             app.context_menu_pos = resp.interact_pointer_pos();
+        }
+        // Del / Backspace tuşu ile seçili görseli anında sil (metin kutusu odaklı değilken!)
+        if is_active
+            && !app.doc.read_only
+            && !ctx.wants_keyboard_input()
+            && ctx.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
+        {
+            act = Some(BlockAction::RemoveBlock(idx));
         }
         // Görselin ortasından tutup sürükleyince anında "Serbest Taşı (Metnin Önünde)" moduna geç!
         if resp.dragged() && !app.doc.read_only {
@@ -2582,6 +2675,9 @@ fn draw_floating_images_on_page(
             app.active_block = idx;
             app.editing_header = false;
             app.editing_footer = false;
+            if let Some(fid) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(fid));
+            }
         }
         if body_resp.secondary_clicked() {
             app.active_block = idx;
@@ -2589,6 +2685,14 @@ fn draw_floating_images_on_page(
             app.editing_footer = false;
             app.context_menu_block = idx;
             app.context_menu_pos = body_resp.interact_pointer_pos();
+        }
+        // Del / Backspace tuşu ile seçili serbest görseli anında sil!
+        if is_active
+            && !app.doc.read_only
+            && !ctx.wants_keyboard_input()
+            && ctx.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
+        {
+            *deferred_action = BlockAction::RemoveBlock(idx);
         }
         if body_resp.drag_started() {
             need_snapshot = true;
@@ -4081,4 +4185,29 @@ fn ctx_check_row(ui: &mut Ui, pal: &WordPalette, label: &str, checked: bool) -> 
         pal.text_primary,
     );
     resp
+}
+
+/// İçindekiler (TOC) satır metninden ilgili belge başlığını numaralı/numarasız olarak kesin eşleştirir.
+fn find_toc_target_heading(
+    doc: &anvilwrite_core::Document,
+    toc_title: &str,
+) -> Option<anvilwrite_core::HeadingOutlineItem> {
+    let strip_num = |s: &str| -> String {
+        let t = s.trim();
+        let after_num = t.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+        after_num.trim().to_lowercase().replace("i\u{307}", "i")
+    };
+    let needle_exact = toc_title.trim().to_lowercase().replace("i\u{307}", "i");
+    let needle_stripped = strip_num(toc_title);
+    let outline = doc.heading_outline();
+    outline
+        .iter()
+        .find(|h| h.text.trim().to_lowercase().replace("i\u{307}", "i") == needle_exact)
+        .or_else(|| {
+            outline.iter().find(|h| {
+                let hs = strip_num(&h.text);
+                !needle_stripped.is_empty() && hs == needle_stripped
+            })
+        })
+        .cloned()
 }

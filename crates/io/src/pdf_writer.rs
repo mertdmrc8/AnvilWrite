@@ -173,6 +173,39 @@ pub fn write_pdf(doc: &Document, path: &Path) -> Result<(), IoError> {
                         0.0
                     };
                 let heading_prefix = doc.heading_number_prefix(b_idx);
+                if let Some((toc_title, toc_page)) = p.parse_toc_entry() {
+                    y -= p.space_before_pt;
+                    if y - line_h < mb {
+                        finish_and_new_page(&mut pages, &mut cur_stream, &mut y);
+                    }
+                    y -= line_h;
+                    let left_x = ml + indent;
+                    let page_w_est = (toc_page.chars().count() as f32) * font_sz * 0.56;
+                    let right_x = (page_w - mr - page_w_est).max(left_x + 40.0);
+                    let title_w_est = (toc_title.chars().count() as f32) * font_sz * 0.48;
+                    let dots_start = left_x + title_w_est + 6.0;
+                    cur_stream.push_str(&format!(
+                        "q {:.3} {:.3} {:.3} rg BT {} {:.1} Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                        r, g, b, font_tag, font_sz, left_x, y, encode_pdf_tr_bytes(&toc_title)
+                    ));
+                    if right_x - dots_start > 10.0 {
+                        let dot_n = (((right_x - 6.0 - dots_start) / (font_sz * 0.46)).floor() as usize).clamp(2, 90);
+                        let dots = ". ".repeat(dot_n / 2 + 1);
+                        cur_stream.push_str(&format!(
+                            "q 0.52 0.56 0.62 rg BT /F1 {:.1} Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                            (font_sz * 0.88).max(8.0),
+                            dots_start,
+                            y,
+                            encode_pdf_tr_bytes(&dots)
+                        ));
+                    }
+                    cur_stream.push_str(&format!(
+                        "q {:.3} {:.3} {:.3} rg BT {} {:.1} Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                        r, g, b, font_tag, font_sz, right_x, y, encode_pdf_tr_bytes(&toc_page)
+                    ));
+                    y -= p.space_after_pt;
+                    continue;
+                }
                 let plain = p.plain_text();
                 let body_text = if !heading_prefix.is_empty()
                     && !plain.trim_start().starts_with(heading_prefix.trim())

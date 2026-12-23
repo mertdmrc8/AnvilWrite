@@ -271,24 +271,24 @@ impl ParagraphStyle {
         }
     }
 
-    /// OOXML stil kimliğinden (İngilizce/Türkçe/sayısal varyantlar dahil) eşleme yapar.
+    /// OOXML stil kimliğinden (İngilizce/Türkçe MS Word varyantları dahil) eşleme yapar.
     pub fn from_ooxml_style_id(id: &str) -> Self {
-        let low = id.trim().to_ascii_lowercase();
+        let low = id.trim().to_lowercase();
         match low.as_str() {
-            "nospacing" | "aralikyok" | "aralık yok" => Self::NoSpacing,
-            "title" | "konubasligi" => Self::Title,
-            "subtitle" | "altbaslik" => Self::Subtitle,
-            "heading1" | "heading 1" | "1" | "baslik1" | "başlık 1" => Self::Heading1,
-            "heading2" | "heading 2" | "2" | "baslik2" | "başlık 2" => Self::Heading2,
-            "heading3" | "heading 3" | "3" | "baslik3" | "başlık 3" => Self::Heading3,
-            "heading4" | "heading 4" | "4" | "baslik4" | "başlık 4" => Self::Heading4,
-            "heading5" | "heading 5" | "5" | "baslik5" | "başlık 5" => Self::Heading5,
-            "heading6" | "heading 6" | "6" | "baslik6" | "başlık 6" => Self::Heading6,
+            "nospacing" | "aralikyok" | "aralık yok" | "aralkyok" => Self::NoSpacing,
+            "title" | "konubasligi" | "konubal" | "konu başlığı" => Self::Title,
+            "subtitle" | "altbaslik" | "altbalk" | "alt başlık" => Self::Subtitle,
+            "heading1" | "heading 1" | "1" | "baslik1" | "başlık 1" | "balk1" => Self::Heading1,
+            "heading2" | "heading 2" | "2" | "baslik2" | "başlık 2" | "balk2" | "tocheading" => Self::Heading2,
+            "heading3" | "heading 3" | "3" | "baslik3" | "başlık 3" | "balk3" => Self::Heading3,
+            "heading4" | "heading 4" | "4" | "baslik4" | "başlık 4" | "balk4" => Self::Heading4,
+            "heading5" | "heading 5" | "5" | "baslik5" | "başlık 5" | "balk5" => Self::Heading5,
+            "heading6" | "heading 6" | "6" | "baslik6" | "başlık 6" | "balk6" => Self::Heading6,
             "subtleemphasis" | "hafifvurgu" => Self::SubtleEmphasis,
-            "intenseemphasis" | "yogunvurgu" => Self::IntenseEmphasis,
-            "quote" | "alinti" => Self::Quote,
-            "intensequote" | "yogunalinti" => Self::IntenseQuote,
-            "caption" | "resimyazisi" => Self::Caption,
+            "intenseemphasis" | "yogunvurgu" | "younvurgu" => Self::IntenseEmphasis,
+            "quote" | "alinti" | "alnt" => Self::Quote,
+            "intensequote" | "yogunalinti" | "younalnt" => Self::IntenseQuote,
+            "caption" | "resimyazisi" | "resimyazs" => Self::Caption,
             "code" | "codeblock" | "htmlpre" => Self::Code,
             _ => Self::Normal,
         }

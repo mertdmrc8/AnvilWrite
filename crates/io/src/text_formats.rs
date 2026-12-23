@@ -524,6 +524,19 @@ pub fn write_printable_html_with_options(
                 html.push_str("</span></div>");
             }
             Block::Paragraph(p) => {
+                if let Some((toc_title, toc_page)) = p.parse_toc_entry() {
+                    let st = p.primary_style();
+                    let fw = if st.bold { "700" } else { "400" };
+                    html.push_str(&format!(
+                        "<div style=\"display:flex;align-items:baseline;margin:{}pt 0 {}pt {}pt;font-family:'{}',serif;font-size:{}pt;font-weight:{};\"><span>",
+                        p.space_before_pt, p.space_after_pt, p.indent_left_pt, st.font_family, st.font_size, fw
+                    ));
+                    push_xml_escaped(&mut html, &toc_title);
+                    html.push_str("</span><span style=\"flex:1;border-bottom:1.2px dotted #94a3b8;margin:0 8px;position:relative;top:-3px;\"></span><span>");
+                    push_xml_escaped(&mut html, &toc_page);
+                    html.push_str("</span></div>");
+                    continue;
+                }
                 let tag = match p.style {
                     ParagraphStyle::Title | ParagraphStyle::Heading1 => "h1",
                     ParagraphStyle::Heading2 => "h2",

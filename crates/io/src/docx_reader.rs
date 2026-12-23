@@ -56,14 +56,27 @@ fn read_docx_from_reader<R: Read + Seek>(
         .map(|x| parse_numbering(&x))
         .unwrap_or_default();
 
-    // 4. Üstbilgi ve Altbilgi (`word/header1.xml`, `word/footer1.xml`)
-    if let Some(hdr_xml) = read_zip_string(&mut archive, "word/header1.xml") {
-        doc.page_setup.header_text = extract_simple_text(&hdr_xml);
+    // 4. Üstbilgi ve Altbilgi (`word/header1..3.xml`, `word/footer1..3.xml` — MS Word farklı ilk sayfa destekli)
+    for hdr_name in ["word/header1.xml", "word/header2.xml", "word/header3.xml"] {
+        if let Some(hdr_xml) = read_zip_string(&mut archive, hdr_name) {
+            let txt = extract_simple_text(&hdr_xml);
+            if !txt.trim().is_empty() {
+                doc.page_setup.header_text = txt;
+                break;
+            }
+        }
     }
-    if let Some(ftr_xml) = read_zip_string(&mut archive, "word/footer1.xml") {
-        doc.page_setup.show_page_numbers =
-            ftr_xml.contains("PAGE") || ftr_xml.contains("w:fldSimple");
-        doc.page_setup.footer_text = extract_simple_text(&ftr_xml);
+    for ftr_name in ["word/footer1.xml", "word/footer2.xml", "word/footer3.xml"] {
+        if let Some(ftr_xml) = read_zip_string(&mut archive, ftr_name) {
+            if ftr_xml.contains("PAGE") || ftr_xml.contains("w:fldSimple") {
+                doc.page_setup.show_page_numbers = true;
+            }
+            let txt = extract_simple_text(&ftr_xml);
+            if !txt.trim().is_empty() {
+                doc.page_setup.footer_text = txt;
+                break;
+            }
+        }
     }
 
     // 4b. Gömülü medya dosyalarını (`word/media/*`) önbelleğe al
@@ -355,7 +368,7 @@ fn parse_document_xml(
     let mut in_math = false;
     let mut cur_math_text = String::new();
 
-    // Görsel durum makinesi (`w:drawing` inline / anchor)
+    // Görsel durum makinesi (`w:drawing` inline / anchor + MS Word çerçeve/gölge/ayna/döndürme)
     let mut cur_drawing_rid: Option<String> = None;
     let mut cur_drawing_ext: Option<(f32, f32)> = None;
     let mut cur_drawing_anchor = false;
@@ -367,6 +380,14 @@ fn parse_document_xml(
     let mut cur_flip_h = false;
     let mut cur_flip_v = false;
     let mut cur_rot_deg = 0u16;
+    let mut in_pic_ln = false;
+    let mut cur_border_style = ImageBorderStyle::None;
+    let mut cur_border_color = ColorRgb::new(51, 65, 85);
+    let mut cur_drop_shadow = false;
+    let mut cur_corner_radius = 0.0_f32;
+
+    // MS Word `<mc:Fallback>` bloklarını atla (SmartArt / Metin Kutusu çiftlenmesini önler)
+    let mut fallback_depth: usize = 0;
 
     let mut cur_para: Option<Paragraph> = None;
     let mut cur_run_text = String::new();
@@ -378,6 +399,15 @@ fn parse_document_xml(
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
                 let tag = local_name_str(e.name().as_ref());
+                if tag == "Fallback" {
+                    fallback_depth += 1;
+                    buf.clear();
+                    continue;
+                }
+                if fallback_depth > 0 {
+                    buf.clear();
+                    continue;
+                }
                 match tag.as_str() {
                     "tbl" => {
                         let id = doc.alloc_id();
@@ -417,6 +447,11 @@ fn parse_document_xml(
                         cur_flip_h = false;
                         cur_flip_v = false;
                         cur_rot_deg = 0;
+                        in_pic_ln = false;
+                        cur_border_style = ImageBorderStyle::None;
+                        cur_border_color = ColorRgb::new(51, 65, 85);
+                        cur_drop_shadow = false;
+                        cur_corner_radius = 0.0;
                         cur_math_text.clear();
                     }
                     "pPr" if in_p => in_ppr = true,
@@ -474,6 +509,33 @@ fn parse_document_xml(
                             cur_drawing_rid = Some(rid);
                         }
                     }
+                    "ln" if in_r => {
+                        in_pic_ln = true;
+                        let w_pt = get_attr(&e, "w")
+                            .and_then(|s| s.parse::<f64>().ok())
+                            .map(|emu| (emu / 12700.0) as f32)
+                            .unwrap_or(1.5);
+                        cur_border_style = if w_pt >= 3.8 {
+                            ImageBorderStyle::Thick
+                        } else if w_pt >= 2.0 {
+                            ImageBorderStyle::Medium
+                        } else {
+                            ImageBorderStyle::Thin
+                        };
+                    }
+                    "srgbClr" if in_pic_ln => {
+                        if let Some(val) = get_attr(&e, "val").and_then(|v| ColorRgb::from_hex(&v)) {
+                            cur_border_color = val;
+                        }
+                    }
+                    "outerShdw" if in_r => {
+                        cur_drop_shadow = true;
+                    }
+                    "prstGeom" if in_r => {
+                        if get_attr(&e, "prst").as_deref() == Some("roundRect") {
+                            cur_corner_radius = 8.0;
+                        }
+                    }
                     "background" => {
                         if let Some(col) = get_attr(&e, "color") {
                             doc.page_setup.page_color = ColorRgb::from_hex(&col);
@@ -513,6 +575,10 @@ fn parse_document_xml(
                 }
             }
             Ok(Event::Empty(e)) => {
+                if fallback_depth > 0 {
+                    buf.clear();
+                    continue;
+                }
                 let tag = local_name_str(e.name().as_ref());
                 if tag == "tblHeader" {
                     if let Some(t) = cur_table.as_mut() {
@@ -567,6 +633,16 @@ fn parse_document_xml(
                         if let Some(rid) = get_attr(&e, "embed") {
                             cur_drawing_rid = Some(rid);
                         }
+                    } else if tag == "srgbClr" && in_pic_ln {
+                        if let Some(val) = get_attr(&e, "val").and_then(|v| ColorRgb::from_hex(&v)) {
+                            cur_border_color = val;
+                        }
+                    } else if tag == "outerShdw" {
+                        cur_drop_shadow = true;
+                    } else if tag == "prstGeom" {
+                        if get_attr(&e, "prst").as_deref() == Some("roundRect") {
+                            cur_corner_radius = 8.0;
+                        }
                     }
                 }
             }
@@ -593,8 +669,18 @@ fn parse_document_xml(
             }
             Ok(Event::End(e)) => {
                 let tag = local_name_str(e.name().as_ref());
+                if tag == "Fallback" && fallback_depth > 0 {
+                    fallback_depth -= 1;
+                    buf.clear();
+                    continue;
+                }
+                if fallback_depth > 0 {
+                    buf.clear();
+                    continue;
+                }
                 match tag.as_str() {
                     "t" => in_t = false,
+                    "ln" => in_pic_ln = false,
                     "positionH" => in_pos_h = false,
                     "positionV" => in_pos_v = false,
                     "posOffset" => in_pos_offset = false,
@@ -704,10 +790,10 @@ fn parse_document_xml(
                                             pos_x_pt: cur_pos_x_pt,
                                             pos_y_pt: cur_pos_y_pt,
                                             lock_aspect: true,
-                                            border_style: ImageBorderStyle::None,
-                                            border_color: ColorRgb::new(51, 65, 85),
-                                            corner_radius_pt: 0.0,
-                                            drop_shadow: false,
+                                            border_style: cur_border_style,
+                                            border_color: cur_border_color,
+                                            corner_radius_pt: cur_corner_radius,
+                                            drop_shadow: cur_drop_shadow,
                                             flip_horizontal: cur_flip_h,
                                             flip_vertical: cur_flip_v,
                                             rotation_deg: cur_rot_deg,
@@ -794,7 +880,29 @@ fn apply_ppr_element(
     match tag {
         "pStyle" => {
             if let Some(val) = get_attr(e, "val") {
-                p.style = ParagraphStyle::from_ooxml_style_id(&val);
+                let low = val.trim().to_lowercase();
+                if low == "toc1" || low == "indekiler1" || low == "iindekiler1" {
+                    p.style = ParagraphStyle::Normal;
+                    p.indent_left_pt = 0.0;
+                    p.space_before_pt = 4.0;
+                    p.space_after_pt = 2.0;
+                } else if low == "toc2" || low == "indekiler2" || low == "iindekiler2" {
+                    p.style = ParagraphStyle::Normal;
+                    p.indent_left_pt = 18.0;
+                    p.space_before_pt = 1.5;
+                    p.space_after_pt = 1.5;
+                } else if low == "toc3" || low == "indekiler3" || low == "iindekiler3" {
+                    p.style = ParagraphStyle::Normal;
+                    p.indent_left_pt = 36.0;
+                    p.space_before_pt = 1.0;
+                    p.space_after_pt = 1.5;
+                } else if low == "tocheading" {
+                    p.style = ParagraphStyle::Heading2;
+                    p.border_bottom = true;
+                    p.space_after_pt = 8.0;
+                } else {
+                    p.style = ParagraphStyle::from_ooxml_style_id(&val);
+                }
             }
         }
         "jc" => {
