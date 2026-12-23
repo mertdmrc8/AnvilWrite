@@ -598,6 +598,22 @@ impl AnvilWriteApp {
         self.status_message = format!("Yeni sekme açıldı (Belge{}).", n);
     }
 
+    /// Komut satırı `--template=<slug>` parametresiyle gelen şablonu yükler (Anvil Forge entegrasyonu).
+    pub fn apply_cli_template(&mut self, slug: &str) {
+        let tpl = match slug.trim().to_ascii_lowercase().as_str() {
+            "academic" | "makale" => Some(DocumentTemplate::AcademicArticle),
+            "petition" | "dilekce" => Some(DocumentTemplate::Petition),
+            "cv" | "resume" | "ozgecmis" => Some(DocumentTemplate::Resume),
+            "minutes" | "tutanak" => Some(DocumentTemplate::MeetingMinutes),
+            "report" | "rapor" => Some(DocumentTemplate::CorporateReport),
+            "blank" | "bos" => Some(DocumentTemplate::Blank),
+            _ => None,
+        };
+        if let Some(t) = tpl {
+            self.open_template_tab(t);
+        }
+    }
+
     /// Seçilen şablondan yeni sekmede belge oluşturur.
     pub fn open_template_tab(&mut self, tpl: DocumentTemplate) {
         let doc = tpl.build(&self.settings.default_font, &self.settings.author_name);

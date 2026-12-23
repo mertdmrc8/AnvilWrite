@@ -31,7 +31,19 @@ fn load_window_icon() -> Option<Arc<egui::IconData>> {
 
 fn main() -> eframe::Result<()> {
     win_drop::init_app_user_model_id();
-    let startup_file = std::env::args_os().nth(1).map(PathBuf::from);
+    let mut startup_file: Option<PathBuf> = None;
+    let mut startup_template: Option<String> = None;
+    for arg in std::env::args_os().skip(1) {
+        if let Some(s) = arg.to_str() {
+            if let Some(slug) = s.strip_prefix("--template=") {
+                startup_template = Some(slug.to_string());
+                continue;
+            }
+        }
+        if startup_file.is_none() {
+            startup_file = Some(PathBuf::from(arg));
+        }
+    }
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("AnvilWrite — Yüksek Performanslı Kelime İşlemci")
@@ -54,7 +66,13 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "AnvilWrite",
         options,
-        Box::new(move |cc| Ok(Box::new(AnvilWriteApp::new(&cc.egui_ctx, startup_file)))),
+        Box::new(move |cc| {
+            let mut app = AnvilWriteApp::new(&cc.egui_ctx, startup_file);
+            if let Some(ref slug) = startup_template {
+                app.apply_cli_template(slug);
+            }
+            Ok(Box::new(app))
+        }),
     )
 }
 

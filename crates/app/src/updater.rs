@@ -53,13 +53,22 @@ pub fn fetch_latest_release_event() -> UpdateEvent {
         Err(e) => return UpdateEvent::Error(e),
     };
 
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     let latest_url = format!(
-        "https://github.com/{}/{}/releases/latest",
-        GITHUB_OWNER, GITHUB_REPO
+        "https://github.com/{}/{}/releases/latest?_={}",
+        GITHUB_OWNER, GITHUB_REPO, ts
     );
     let ua = format!("AnvilWrite/{}", CURRENT_VERSION);
 
-    let resp = agent.head(&latest_url).set("User-Agent", &ua).call();
+    let resp = agent
+        .head(&latest_url)
+        .set("User-Agent", &ua)
+        .set("Cache-Control", "no-cache")
+        .set("Pragma", "no-cache")
+        .call();
     let final_url = match resp {
         Ok(r) => r.get_url().to_string(),
         Err(ureq::Error::Status(404, _)) => return UpdateEvent::UpToDate,
