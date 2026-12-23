@@ -631,7 +631,8 @@ impl AnvilWriteApp {
         self.doc.page_setup.size = self.settings.default_page_size;
         self.file_path = None;
         self.history.clear();
-        self.is_dirty = tpl != DocumentTemplate::Blank;
+        // Şablon yeni açıldığında kullanıcı henüz değişiklik yapmadığı için temiz başlar!
+        self.is_dirty = false;
         self.reset_doc_transient_state();
         self.active_block = 0;
         self.focus_block = Some(0);
@@ -944,7 +945,8 @@ impl AnvilWriteApp {
                 .active_block
                 .min(self.doc.blocks.len().saturating_sub(1));
             self.stats_dirty = true;
-            self.is_dirty = true;
+            // Tüm değişiklikler ilk temiz duruma kadar geri alındıysa kapatırken kayıt sorma!
+            self.is_dirty = self.history.can_undo();
             self.status_message = "Son işlem geri alındı (Ctrl+Z).".to_string();
         }
     }
