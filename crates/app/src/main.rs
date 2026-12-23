@@ -1,4 +1,4 @@
-//! AnvilWrite — Ultra hafif, MS Word 365 uyumlu yerel Rust kelime işlemci giriş noktası.
+//! AnvilWrite — Ultra hafif, yüksek performanslı yerel Rust kelime işlemci giriş noktası.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
@@ -30,6 +30,7 @@ fn load_window_icon() -> Option<Arc<egui::IconData>> {
 }
 
 fn main() -> eframe::Result<()> {
+    win_drop::init_app_user_model_id();
     let startup_file = std::env::args_os().nth(1).map(PathBuf::from);
 
     let mut viewport = egui::ViewportBuilder::default()

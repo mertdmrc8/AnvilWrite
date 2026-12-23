@@ -158,7 +158,7 @@ impl DocumentTemplate {
 
                 doc.push_paragraph("Tartışma ve Sonuç", ParagraphStyle::Heading1);
                 let p_sonuc = doc.push_paragraph(
-                    "Sonuç olarak saf Rust ve yerel GPU tuval mimarisi, gerçek MS Word uyumluluğundan ödün vermeden akademik makale ve tez yazımında yüksek kararlılık ve düşük kaynak kullanımı sunmaktadır.",
+                    "Sonuç olarak saf Rust ve yerel GPU tuval mimarisi, standart DOCX (OOXML) uyumluluğundan ödün vermeden akademik makale ve tez yazımında yüksek kararlılık ve düşük kaynak kullanımı sunmaktadır.",
                     ParagraphStyle::Normal,
                 );
                 if let Some(p) = doc.blocks[p_sonuc].as_paragraph_mut() {
@@ -313,7 +313,7 @@ impl DocumentTemplate {
                 tbl.rows[2][0].text = "379 Sayfa .docx Kayıt".to_string();
                 tbl.rows[2][1].text = "< 500 ms".to_string();
                 tbl.rows[2][2].text = "~55 ms".to_string();
-                tbl.rows[3][0].text = "MS Word Uyumluluğu".to_string();
+                tbl.rows[3][0].text = "DOCX / OOXML Uyumluluğu".to_string();
                 tbl.rows[3][1].text = "%100 OOXML".to_string();
                 tbl.rows[3][2].text = "COM Doğrulamalı".to_string();
                 for cell in &mut tbl.rows[0] {

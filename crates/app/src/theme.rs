@@ -1,4 +1,4 @@
-//! AnvilWrite — MS Word 365 Kraliyet Mavisi aksanlı 5 Anvil Office teması ve Fluent Design düğmeleri.
+//! AnvilWrite — Kraliyet Mavisi aksanlı 5 Anvil Office Suite teması ve Fluent Design düğmeleri.
 
 use anvilwrite_core::ColorRgb;
 use egui::{
@@ -31,7 +31,7 @@ impl ThemeMode {
         match self {
             Self::Dark => "Koyu (Siyah)",
             Self::DarkGray => "Koyu Gri",
-            Self::Light => "Renkli (Klasik Word)",
+            Self::Light => "Renkli (Anvil Mavisi)",
             Self::White => "Beyaz (Minimal)",
             Self::Midnight => "Gece Mavisi",
         }
@@ -39,10 +39,10 @@ impl ThemeMode {
 
     pub fn desc_tr(self) -> &'static str {
         match self {
-            Self::Dark => "Yüksek kontrastlı modern siyah Word 365 görünümü",
-            Self::DarkGray => "MS Word 365 Koyu Gri — göz yormayan nötr grafit tonlar",
-            Self::Light => "İmza Word kraliyet mavisi üst bar ve aydınlık çalışma alanı",
-            Self::White => "MS Word 365 Beyaz — ultra sade ve minimalist açık tema",
+            Self::Dark => "Yüksek kontrastlı modern koyu AnvilWrite görünümü",
+            Self::DarkGray => "Koyu Gri — göz yormayan nötr grafit tonlar",
+            Self::Light => "İmza Anvil kraliyet mavisi üst bar ve aydınlık çalışma alanı",
+            Self::White => "Beyaz — ultra sade ve minimalist açık tema",
             Self::Midnight => "Derin lacivert-slate arka plan ve buz mavisi vurgular",
         }
     }
@@ -70,9 +70,30 @@ impl ThemeMode {
     pub fn has_light_title_bar(self) -> bool {
         matches!(self, Self::White)
     }
+
+    /// Windows 10/11 DWM üst başlık çubuğu renkleri: `(caption_rgb, text_rgb, border_rgb, dark_caption)`.
+    pub fn window_titlebar_colors(self) -> ([u8; 3], [u8; 3], [u8; 3], bool) {
+        let pal = WordPalette::for_mode(self);
+        let dark_caption = !self.has_light_title_bar();
+        let text = if dark_caption {
+            if pal.dark {
+                pal.text_primary
+            } else {
+                Color32::WHITE
+            }
+        } else {
+            pal.text_primary
+        };
+        (
+            [pal.title_bg.r(), pal.title_bg.g(), pal.title_bg.b()],
+            [text.r(), text.g(), text.b()],
+            [pal.ribbon_border.r(), pal.ribbon_border.g(), pal.ribbon_border.b()],
+            dark_caption,
+        )
+    }
 }
 
-/// MS Office 40'lı metin/dolgu renk kartelası.
+/// 40'lı metin/dolgu renk kartelası.
 pub const OFFICE_COLOR_PALETTE: &[&[ColorRgb]] = &[
     &[
         ColorRgb::new(255, 255, 255),
@@ -126,7 +147,7 @@ pub const OFFICE_COLOR_PALETTE: &[&[ColorRgb]] = &[
     ],
 ];
 
-/// MS Word standart metin vurgulama (highlighter) renkleri.
+/// Standart metin vurgulama (highlighter) renkleri.
 pub const HIGHLIGHT_PALETTE: &[(&str, ColorRgb)] = &[
     ("Sarı", ColorRgb::new(255, 255, 0)),
     ("Parlak Yeşil", ColorRgb::new(0, 255, 0)),

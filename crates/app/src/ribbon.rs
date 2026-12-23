@@ -1,4 +1,4 @@
-//! AnvilWrite — AnvilGrid (MS Office 365 / Fluent Design) ile birebir uyumlu üst bar,
+//! AnvilWrite — AnvilGrid (Fluent Design) ile birebir uyumlu üst bar,
 //! yükseltilmiş 92px şerit (Ribbon) kartı, piksel-hizalı kompakt gruplar ve açılır seçiciler.
 
 use anvilwrite_core::{
@@ -445,7 +445,7 @@ fn draw_file_ribbon(
         if big_btn(ui, pal, IconKind::WordCount, "Belge", "Bilgisi", app.show_doc_info_modal, "Başlık, yazar, konu, anahtar kelimeler ve Salt Okunur koruma").clicked() {
             app.show_doc_info_modal = true;
         }
-        if big_btn(ui, pal, IconKind::Search, "Komut", "Paleti", app.show_tell_me_palette, "MS Word 'Ne yapmak istiyorsunuz?' komut arama (Alt+Q)").clicked() {
+        if big_btn(ui, pal, IconKind::Search, "Komut", "Paleti", app.show_tell_me_palette, "'Ne yapmak istiyorsunuz?' akıllı komut arama (Alt+Q)").clicked() {
             app.show_tell_me_palette = true;
             app.tell_me_query.clear();
         }
@@ -455,7 +455,7 @@ fn draw_file_ribbon(
         if big_btn(ui, pal, IconKind::Update, "Güncelleme", "Denetle", false, "GitHub Releases üzerinde yeni sürüm ara").clicked() {
             app.trigger_update_check(ctx, true);
         }
-        if big_btn(ui, pal, IconKind::Template, "Kısayollar", "(F1)", app.show_shortcuts_modal, "MS Word tam klavye kısayol rehberi (F1)").clicked() {
+        if big_btn(ui, pal, IconKind::Template, "Kısayollar", "(F1)", app.show_shortcuts_modal, "Tam klavye kısayol rehberi (F1)").clicked() {
             app.show_shortcuts_modal = true;
         }
     });
@@ -835,7 +835,7 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                     pal,
                     true,
                     app.show_style_editor,
-                    "Seçili Stili Değiştir (MS Word gibi yazı tipi, renk, boyut, aralık düzenle)",
+                    "Seçili Stili Değiştir (yazı tipi, renk, boyut, aralık düzenle)",
                 )
                 .clicked()
                 {
@@ -890,7 +890,7 @@ fn draw_insert_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             "Metin",
             "Kutusu",
             app.active_popup == ActivePopup::CalloutPicker,
-            "MS Word tarzı Bilgi / İpucu / Uyarı / Özel Metin Kutusu ekle",
+            "Bilgi / İpucu / Uyarı / Özel Metin Kutusu ekle",
         );
         if cb_resp.clicked() {
             toggle_popup(app, ActivePopup::CalloutPicker, cb_resp.rect);
@@ -914,7 +914,7 @@ fn draw_insert_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             "Denklem",
             "(LaTeX)",
             app.active_popup == ActivePopup::EquationPicker,
-            "Akademik Matematiksel Denklem Düzenleyici (LaTeX + OOXML Office Math)",
+            "Akademik Matematiksel Denklem Düzenleyici (LaTeX + OOXML Math)",
         );
         if eq_resp.clicked() {
             toggle_popup(app, ActivePopup::EquationPicker, eq_resp.rect);
@@ -1027,7 +1027,7 @@ fn draw_design_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             "Temalar",
             app.settings.theme.short_label_tr(),
             app.active_popup == ActivePopup::DocThemePicker,
-            "Anvil Office Suite arayüz temasını seç (5 MS Office 365 teması)",
+            "Anvil Office Suite arayüz temasını seç (5 ortak tema)",
         );
         if th_resp.clicked() {
             toggle_popup(app, ActivePopup::DocThemePicker, th_resp.rect);
@@ -1511,7 +1511,7 @@ fn draw_review_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             "Mektup",
             "Birleştir",
             app.show_mail_merge_modal,
-            "MS Word Postalar / Adres Mektup Birleştirme (CSV veri kaynağı ile toplu belge üret)",
+            "Postalar / Adres Mektup Birleştirme (CSV veri kaynağı ile toplu belge üret)",
         )
         .clicked()
         {
@@ -1580,7 +1580,7 @@ fn draw_view_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
         if big_btn(ui, pal, IconKind::Table, "Bölünmüş", "Görünüm", app.split_view, "Aynı belgenin üst ve altını eşzamanlı görüntüle").clicked() {
             app.split_view = !app.split_view;
         }
-        if big_btn(ui, pal, IconKind::Theme, "Koyu", "Sayfa", app.settings.dark_page_in_dark_mode, "Koyu temada sayfa kağıdını koyu/beyaz değiştir (MS Word Mod Değiştir)").clicked() {
+        if big_btn(ui, pal, IconKind::Theme, "Koyu", "Sayfa", app.settings.dark_page_in_dark_mode, "Koyu temada sayfa kağıdını koyu/beyaz değiştir").clicked() {
             app.settings.dark_page_in_dark_mode = !app.settings.dark_page_in_dark_mode;
             app.settings.save();
         }
@@ -1777,7 +1777,7 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         ui.label(egui::RichText::new("Satır Aralığı").font(bold_font(11.5)));
                         for &(label, val) in &[
                             ("1.0 (Tek)", 1.0),
-                            ("1.15 (Word Varsayılan)", 1.15),
+                            ("1.15 (Varsayılan)", 1.15),
                             ("1.5", 1.5),
                             ("2.0 (Çift)", 2.0),
                             ("2.5", 2.5),
@@ -2016,8 +2016,8 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         ui.label(egui::RichText::new("Belge Yazı Tipi Seti").font(bold_font(11.5)));
                         ui.add_space(4.0);
                         for (title, desc, font) in [
-                            ("Office 365 (Aptos)", "Modern varsayılan gövde fontu", "Aptos"),
-                            ("Klasik Office (Calibri)", "Kurumsal rapor standardı", "Calibri"),
+                            ("Modern (Aptos)", "Modern varsayılan gövde fontu", "Aptos"),
+                            ("Klasik (Calibri)", "Kurumsal rapor standardı", "Calibri"),
                             ("Akademik (Times New Roman)", "YÖK / APA 7 tez ve makale standardı", "Times New Roman"),
                             ("Modern Ekran (Segoe UI)", "Temiz dijital doküman görünümü", "Segoe UI"),
                             ("Editoryal (Georgia)", "Yüksek okunurluklu serif yazı tipi", "Georgia"),
@@ -2067,7 +2067,7 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         ui.add_space(4.0);
                         for (title, desc, sp, after) in [
                             ("Sıkı (1.0 satır)", "Kompakt düzen — 2 pt paragraf boşluğu", 1.0_f32, 2.0_f32),
-                            ("Normal — MS Word (1.15 satır)", "Günlük belge varsayılanı — 8 pt boşluk", 1.15_f32, 8.0_f32),
+                            ("Normal — Standart (1.15 satır)", "Günlük belge varsayılanı — 8 pt boşluk", 1.15_f32, 8.0_f32),
                             ("Akademik / YÖK (1.5 satır)", "Tez ve bilimsel makale standardı — 10 pt", 1.5_f32, 10.0_f32),
                             ("Çift — APA 7 (2.0 satır)", "Uluslararası dergi gönderim formatı — 12 pt", 2.0_f32, 12.0_f32),
                         ] {
@@ -2896,7 +2896,7 @@ fn style_preview_card(
 
     let custom_note = if customized { " (Özelleştirildi)" } else { "" };
     resp.on_hover_text(format!(
-        "{}{} — {:.0} pt{}\nSol tık: Paragrafa uygula\nSağ tık: Stili Değiştir (MS Word gibi düzenle)",
+        "{}{} — {:.0} pt{}\nSol tık: Paragrafa uygula\nSağ tık: Stili Değiştir (canlı düzenle)",
         ps.label_tr(),
         custom_note,
         def.font_size,

@@ -1960,3 +1960,43 @@ fn test_v330_ui_ux_audit_polish_regressions() {
     app.doc.blocks.push(Block::HorizontalRule);
     run_frame_at(&mut app, &ctx, Vec2::new(1024.0, 680.0));
 }
+
+#[test]
+fn test_v331_titlebar_theme_colors_and_zero_brand_strings() {
+    fn rel_lum(rgb: [u8; 3]) -> f64 {
+        let lin = |c: u8| {
+            let s = c as f64 / 255.0;
+            if s <= 0.03928 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2])
+    }
+    fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
+        let la = rel_lum(a);
+        let lb = rel_lum(b);
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    for &tm in ThemeMode::ALL {
+        let pal = crate::theme::WordPalette::for_mode(tm);
+        let (cap, txt, brd, dark) = tm.window_titlebar_colors();
+        assert_eq!(cap, [pal.title_bg.r(), pal.title_bg.g(), pal.title_bg.b()]);
+        assert_eq!(brd, [pal.ribbon_border.r(), pal.ribbon_border.g(), pal.ribbon_border.b()]);
+        assert_eq!(dark, !tm.has_light_title_bar());
+        let cr = contrast(cap, txt);
+        assert!(cr >= 4.5, "{:?} başlık çubuğu kontrastı yetersiz: {:.2}", tm, cr);
+
+        let combined = format!("{} {} {}", tm.label_tr(), tm.desc_tr(), tm.short_label_tr()).to_lowercase();
+        for forbidden in ["ms word", "ms excel", "microsoft", "word", "excel", "ms office"] {
+            assert!(!combined.contains(forbidden), "Tema metninde yasaklı ibare '{}': {}", forbidden, combined);
+        }
+    }
+
+    // Tüm hazır şablonlarda "MS Word" / "MS Excel" geçmemeli!
+    for &tpl in anvilwrite_core::DocumentTemplate::ALL {
+        let doc = tpl.build("Aptos", "Test");
+        let text = doc.to_plain_text().to_lowercase();
+        for forbidden in ["ms word", "ms excel", "microsoft word", "microsoft excel"] {
+            assert!(!text.contains(forbidden), "{:?} şablonunda yasaklı ibare '{}'", tpl, forbidden);
+        }
+    }
+}

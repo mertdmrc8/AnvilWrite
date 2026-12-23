@@ -1135,7 +1135,7 @@ impl AnvilWriteApp {
                 "Desteklenen Belgeler",
                 &["docx", "awdoc", "rtf", "md", "markdown", "txt"],
             )
-            .add_filter("Word Belgesi (*.docx)", &["docx"])
+            .add_filter("DOCX Belgesi (*.docx)", &["docx"])
             .add_filter("Şifreli AnvilWrite (*.awdoc)", &["awdoc"])
             .add_filter("Zengin Metin (*.rtf)", &["rtf"])
             .add_filter("Markdown (*.md)", &["md", "markdown"])
@@ -1672,7 +1672,7 @@ impl AnvilWriteApp {
         if let Some(path) = rfd::FileDialog::new()
             .set_title("Belgeyi Kaydet")
             .set_file_name(&suggested)
-            .add_filter("Word Belgesi (*.docx)", &["docx"])
+            .add_filter("DOCX Belgesi (*.docx)", &["docx"])
             .add_filter("PDF Belgesi (*.pdf)", &["pdf"])
             .add_filter("Zengin Metin (*.rtf)", &["rtf"])
             .add_filter("Markdown (*.md)", &["md"])
@@ -2397,9 +2397,10 @@ impl AnvilWriteApp {
         self.poll_update_events(ctx);
         self.handle_shortcuts(ctx);
 
-        // Windows yerel `WM_DROPFILES` + `ChangeWindowMessageFilterEx` sürükle-bırak kancası
-        // (Yönetici / normal tüm oturumlarda Explorer sürükle-bırak %100 çalışır!)
+        // Windows yerel `WM_DROPFILES` + DWM tema uyumlu başlık çubuğu senkronizasyonu
         crate::win_drop::ensure_win_drop_installed();
+        let (tb_bg, tb_txt, tb_brd, tb_dark) = self.settings.theme.window_titlebar_colors();
+        crate::win_drop::sync_window_titlebar_theme(tb_bg, tb_txt, tb_brd, tb_dark);
         for path in crate::win_drop::drain_win_dropped_files() {
             if is_supported_image_path(&path) {
                 self.insert_image_from_path(&path);

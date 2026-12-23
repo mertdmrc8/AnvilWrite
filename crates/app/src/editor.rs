@@ -4315,7 +4315,7 @@ fn draw_image_context_menu(
                                     let swatches: [(&str, ColorRgb); 6] = [
                                         ("Koyu Gri", ColorRgb::new(51, 65, 85)),
                                         ("Siyah", ColorRgb::new(15, 23, 42)),
-                                        ("Word Mavisi", ColorRgb::new(24, 90, 189)),
+                                        ("Anvil Mavisi", ColorRgb::new(24, 90, 189)),
                                         ("Kırmızı", ColorRgb::new(220, 38, 38)),
                                         ("Yeşil", ColorRgb::new(22, 163, 74)),
                                         ("Altın", ColorRgb::new(217, 119, 6)),

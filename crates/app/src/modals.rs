@@ -1315,7 +1315,7 @@ fn draw_style_editor_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     let mut reset_clicked = false;
 
     let resp = egui::Window::new(format!(
-        "Stili Değiştir — {} (MS Word Uyumlu)",
+        "Stili Değiştir — {}",
         app.editing_style_kind.label_tr()
     ))
     .open(&mut open)
@@ -1626,7 +1626,7 @@ fn draw_style_editor_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
         ui.add_space(6.0);
         ui.checkbox(
             &mut app.style_editor_update_existing,
-            "Belgedeki bu stile sahip tüm paragrafları anında güncelle (MS Word Otomatik Güncelle)",
+            "Belgedeki bu stile sahip tüm paragrafları anında güncelle (Otomatik Güncelle)",
         );
 
         ui.add_space(8.0);
@@ -1663,7 +1663,7 @@ fn draw_style_editor_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
             .reset_style_definition(kind, app.style_editor_update_existing);
         app.editing_style_draft = app.doc.resolve_style_def(kind);
         app.status_message = format!(
-            "'{}' stili MS Word varsayılanına sıfırlandı ({} paragraf güncellendi).",
+            "'{}' stili varsayılan ayarlarına sıfırlandı ({} paragraf güncellendi).",
             kind.label_tr(),
             count
         );
@@ -2118,7 +2118,7 @@ fn draw_tell_me_palette(app: &mut AnvilWriteApp, ctx: &egui::Context) {
         ("lot", "Tablolar Listesi Oluştur", "Başvurular"),
         ("lof", "Şekiller Listesi Oluştur", "Başvurular"),
         ("cross_ref", "Çapraz Başvuru Ekle (Cross-Reference)", "Başvurular"),
-        ("style_edit", "Stili Değiştir... (MS Word Başlık / Stil Düzenleyici)", "Giriş"),
+        ("style_edit", "Stili Değiştir... (Başlık / Stil Düzenleyici)", "Giriş"),
         ("table", "3×3 Etkileşimli Tablo Ekle", "Ekle"),
         ("chart", "Etkileşimli Grafik (Sütun / Çizgi / Pasta) Ekle", "Ekle"),
         ("equation", "Akademik Matematiksel Denklem Ekle (LaTeX)", "Ekle"),
@@ -2352,7 +2352,7 @@ fn draw_shortcuts_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     }
     let pal = app.palette();
     let mut open = true;
-    let resp = egui::Window::new(format!("AnvilWrite v{} — MS Word 365 Klavye Kısayolları (F1)", CURRENT_VERSION))
+    let resp = egui::Window::new(format!("AnvilWrite v{} — Klavye Kısayolları (F1)", CURRENT_VERSION))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
@@ -2648,7 +2648,7 @@ fn draw_settings_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                     settings_heading(ui, &pal, "Ofis Teması (Anvil Office Suite)");
                                     ui.label(
                                         egui::RichText::new(
-                                            "AnvilWrite arayüzü için AnvilGrid ile birebir uyumlu 5 MS Office 365 temasından birini seçin:",
+                                            "AnvilWrite arayüzü için AnvilGrid ile birebir uyumlu 5 Anvil Suite temasından birini seçin:",
                                         )
                                         .font(regular_font(11.5))
                                         .color(pal.text_muted),
@@ -2811,7 +2811,7 @@ fn draw_settings_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                     changed |= ui
                                         .checkbox(
                                             &mut app.settings.dark_page_in_dark_mode,
-                                            "Koyu temalarda sayfa kağıdını da koyu göster (MS Word Mod Değiştir)",
+                                            "Koyu temalarda sayfa kağıdını da koyu göster (Koyu Sayfa Modu)",
                                         )
                                         .changed();
                                 }
@@ -2819,7 +2819,7 @@ fn draw_settings_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                     settings_heading(ui, &pal, "Yeni Belge Yazı Tipi ve Sayfa Ayarı");
                                     ui.label(
                                         egui::RichText::new(
-                                            "Yeni oluşturulan belgelerin varsayılan yazı tipini ve boyutunu belirleyin (MS Word 365 varsayılanı: Aptos 12pt / Calibri 11pt):",
+                                            "Yeni oluşturulan belgelerin varsayılan yazı tipini ve boyutunu belirleyin (varsayılan: Aptos 12pt / Calibri 11pt):",
                                         )
                                         .font(regular_font(11.0))
                                         .color(pal.text_muted),
@@ -2827,7 +2827,7 @@ fn draw_settings_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                     ui.add_space(6.0);
                                     ui.horizontal_wrapped(|ui| {
                                         for &(lbl, fname, fsz) in &[
-                                            ("Aptos 12pt (Word 365)", "Aptos", 12.0),
+                                            ("Aptos 12pt (Modern)", "Aptos", 12.0),
                                             ("Calibri 11pt (Klasik)", "Calibri", 11.0),
                                             ("Segoe UI 11pt", "Segoe UI", 11.0),
                                             ("Times 12pt", "Times New Roman", 12.0),
@@ -2935,7 +2935,7 @@ fn draw_settings_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                         .font(bold_font(14.0))
                                         .color(pal.word_blue_bright),
                                     );
-                                    ui.label("Saf Rust (eframe/egui/glow) — Ultra hafif, MS Word 365 uyumlu yerel kelime işlemci.");
+                                    ui.label("Saf Rust (eframe/egui/glow) — Ultra hafif, yüksek performanslı yerel kelime işlemci.");
                                     ui.add_space(6.0);
                                     changed |= ui
                                         .checkbox(
@@ -2949,7 +2949,7 @@ fn draw_settings_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                         crate::settings::AppSettings::config_path().display()
                                     ));
                                     ui.label(format!(
-                                        "Algılanan sistem + Office fontu: {} aile (tembel yükleme)",
+                                        "Algılanan sistem yazı tipi: {} aile (tembel yükleme)",
                                         app.font_mgr.family_names.len()
                                     ));
                                     ui.label(format!("Anlık Bellek (RAM): {:.1} MB", app.ram_mb));
