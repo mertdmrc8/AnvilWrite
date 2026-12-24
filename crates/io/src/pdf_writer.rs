@@ -11,7 +11,7 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use anvilwrite_core::{
-    Alignment, Block, ChartKind, Document, ListKind, PageBorderStyle, PT_PER_MM,
+    Alignment, Block, ChartKind, Document, ListKind, PageBorderStyle, ShapeKind, PT_PER_MM,
 };
 
 use crate::IoError;
@@ -143,21 +143,8 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                 ));
             }
         }
-        // 4. Üstbilgi (sağa hizalı — Düzenleyici, Baskı Önizleme ve HTML ile birebir uyumlu!)
-        if !(is_first_page && doc.page_setup.different_first_page)
-            && !doc.page_setup.header_text.trim().is_empty()
-        {
-            let h_trim = doc.page_setup.header_text.trim();
-            let hdr = encode_pdf_tr_bytes(h_trim);
-            let approx_w = (h_trim.chars().count() as f32) * 4.5;
-            let hx = (page_w - mr - approx_w).max(ml);
-            stream.push_str(&format!(
-                "q 0.48 0.48 0.48 rg BT /F1 9 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
-                hx,
-                page_h - (mt * 0.55).max(18.0),
-                hdr
-            ));
-        }
+        // 4. Üstbilgi sayfa sayısı kesinleştikten sonra (dinamik {{SAYFA}} / {{TOPLAM_SAYFA}} için) son döngüde çizilir.
+        let _ = is_first_page;
         // 5. Çok sütunlu düzende ince dikey sütun ayırıcı çizgileri
         if num_cols > 1 {
             for c_div in 1..num_cols {
@@ -852,6 +839,187 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                 }
                 y = bottom_y - 8.0;
             }
+            Block::Shape(sh) => {
+                let box_h = sh.height_pt.clamp(56.0, 220.0);
+                let box_w = sh.width_pt.clamp(160.0, content_w).min(content_w);
+                if y - box_h < mb {
+                    advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col);
+                }
+                let col_left = ml + cur_col as f32 * (content_w + col_gap_pt);
+                let sx = col_left + (content_w - box_w) * 0.5;
+                let bottom_y = y - box_h;
+                let ar = sh.accent.r as f32 / 255.0;
+                let ag = sh.accent.g as f32 / 255.0;
+                let ab = sh.accent.b as f32 / 255.0;
+                let tr = 0.88 + ar * 0.12;
+                let tg = 0.88 + ag * 0.12;
+                let tb = 0.88 + ab * 0.12;
+                let title_txt = if sh.title.trim().is_empty() {
+                    sh.kind.label_tr()
+                } else {
+                    sh.title.trim()
+                };
+                let sub_txt = sh.subtitle.trim();
+
+                match sh.kind {
+                    ShapeKind::ProcessBox => {
+                        cur_stream.push_str(&format!(
+                            "q {:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} {:.2} re f Q\n",
+                            tr, tg, tb, sx, bottom_y, box_w, box_h
+                        ));
+                        cur_stream.push_str(&format!(
+                            "q 1.4 w {:.3} {:.3} {:.3} RG {:.2} {:.2} {:.2} {:.2} re S Q\n",
+                            ar, ag, ab, sx, bottom_y, box_w, box_h
+                        ));
+                        cur_stream.push_str(&format!(
+                            "q {:.3} {:.3} {:.3} rg {:.2} {:.2} 5.0 {:.2} re f Q\n",
+                            ar, ag, ab, sx, bottom_y, box_h
+                        ));
+                        let title_w = (title_txt.chars().count() as f32) * 5.6;
+                        let tx = (sx + (box_w - title_w) * 0.5).max(sx + 12.0);
+                        cur_stream.push_str(&format!(
+                            "q {:.3} {:.3} {:.3} rg BT /F2 11 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                            ar, ag, ab, tx, bottom_y + box_h * 0.56, encode_pdf_tr_bytes(title_txt)
+                        ));
+                        if !sub_txt.is_empty() {
+                            let sub_w = (sub_txt.chars().count() as f32) * 4.5;
+                            let stx = (sx + (box_w - sub_w) * 0.5).max(sx + 12.0);
+                            cur_stream.push_str(&format!(
+                                "q 0.25 0.30 0.38 rg BT /F1 9 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                                stx, bottom_y + box_h * 0.28, encode_pdf_tr_bytes(sub_txt)
+                            ));
+                        }
+                    }
+                    ShapeKind::DecisionDiamond => {
+                        let cx = sx + box_w * 0.5;
+                        let cy = bottom_y + box_h * 0.5;
+                        let rx = (box_w * 0.46).max(50.0);
+                        let ry = (box_h * 0.46).max(24.0);
+                        cur_stream.push_str(&format!(
+                            "q {:.3} {:.3} {:.3} rg 1.4 w {:.3} {:.3} {:.3} RG {:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l h B Q\n",
+                            tr, tg, tb, ar, ag, ab,
+                            cx, cy + ry,
+                            cx + rx, cy,
+                            cx, cy - ry,
+                            cx - rx, cy
+                        ));
+                        let title_w = (title_txt.chars().count() as f32) * 5.4;
+                        cur_stream.push_str(&format!(
+                            "q {:.3} {:.3} {:.3} rg BT /F2 10.5 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                            ar, ag, ab, (cx - title_w * 0.5).max(sx + 8.0), cy + 4.0, encode_pdf_tr_bytes(title_txt)
+                        ));
+                        if !sub_txt.is_empty() {
+                            let short_sub: String = sub_txt.chars().take(38).collect();
+                            let sub_w = (short_sub.chars().count() as f32) * 4.2;
+                            cur_stream.push_str(&format!(
+                                "q 0.25 0.30 0.38 rg BT /F1 8.5 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                                (cx - sub_w * 0.5).max(sx + 8.0), cy - 11.0, encode_pdf_tr_bytes(&short_sub)
+                            ));
+                        }
+                    }
+                    ShapeKind::FlowArrow => {
+                        let head_w = (box_w * 0.18).clamp(28.0, 56.0);
+                        let shaft_end = sx + box_w - head_w;
+                        let inset_y = box_h * 0.16;
+                        cur_stream.push_str(&format!(
+                            "q {:.3} {:.3} {:.3} rg 1.3 w {:.3} {:.3} {:.3} RG {:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l h B Q\n",
+                            tr, tg, tb, ar, ag, ab,
+                            sx, bottom_y + inset_y,
+                            shaft_end, bottom_y + inset_y,
+                            shaft_end, bottom_y,
+                            sx + box_w, bottom_y + box_h * 0.5,
+                            shaft_end, bottom_y + box_h,
+                            shaft_end, bottom_y + box_h - inset_y,
+                            sx, bottom_y + box_h - inset_y
+                        ));
+                        cur_stream.push_str(&format!(
+                            "q {:.3} {:.3} {:.3} rg BT /F2 10.5 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                            ar, ag, ab, sx + 14.0, bottom_y + box_h * 0.56, encode_pdf_tr_bytes(title_txt)
+                        ));
+                        if !sub_txt.is_empty() {
+                            cur_stream.push_str(&format!(
+                                "q 0.25 0.30 0.38 rg BT /F1 8.8 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                                sx + 14.0, bottom_y + box_h * 0.30, encode_pdf_tr_bytes(sub_txt)
+                            ));
+                        }
+                    }
+                    ShapeKind::InfoBanner => {
+                        let badge_w = 22.0_f32;
+                        cur_stream.push_str(&format!(
+                            "q {:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} {:.2} re f Q\n",
+                            tr, tg, tb, sx, bottom_y, box_w, box_h
+                        ));
+                        cur_stream.push_str(&format!(
+                            "q {:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} {:.2} re f Q\n",
+                            ar, ag, ab, sx, bottom_y, badge_w, box_h
+                        ));
+                        cur_stream.push_str(&format!(
+                            "q 1.0 w {:.3} {:.3} {:.3} RG {:.2} {:.2} {:.2} {:.2} re S Q\n",
+                            ar, ag, ab, sx, bottom_y, box_w, box_h
+                        ));
+                        cur_stream.push_str(&format!(
+                            "q 1 1 1 rg BT /F2 12 Tf {:.2} {:.2} Td (i) Tj ET Q\n",
+                            sx + 9.0, bottom_y + box_h * 0.44
+                        ));
+                        cur_stream.push_str(&format!(
+                            "q {:.3} {:.3} {:.3} rg BT /F2 10.8 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                            ar, ag, ab, sx + badge_w + 12.0, bottom_y + box_h * 0.58, encode_pdf_tr_bytes(title_txt)
+                        ));
+                        if !sub_txt.is_empty() {
+                            cur_stream.push_str(&format!(
+                                "q 0.20 0.25 0.32 rg BT /F1 9.0 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                                sx + badge_w + 12.0, bottom_y + box_h * 0.28, encode_pdf_tr_bytes(sub_txt)
+                            ));
+                        }
+                    }
+                    ShapeKind::ProcessSteps3 => {
+                        let steps = sh.process_steps();
+                        let header_h = 18.0_f32;
+                        cur_stream.push_str(&format!(
+                            "q {:.3} {:.3} {:.3} rg BT /F2 10.5 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                            ar, ag, ab, sx, y - 12.0, encode_pdf_tr_bytes(title_txt)
+                        ));
+                        let gap = 18.0_f32;
+                        let card_w = ((box_w - gap * 2.0) / 3.0).max(40.0);
+                        let card_h = (box_h - header_h - 4.0).max(34.0);
+                        let card_y = bottom_y;
+                        for (si, st_lbl) in steps.iter().enumerate() {
+                            let cx = sx + si as f32 * (card_w + gap);
+                            cur_stream.push_str(&format!(
+                                "q {:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} {:.2} re f Q\n",
+                                tr, tg, tb, cx, card_y, card_w, card_h
+                            ));
+                            cur_stream.push_str(&format!(
+                                "q 1.1 w {:.3} {:.3} {:.3} RG {:.2} {:.2} {:.2} {:.2} re S Q\n",
+                                ar, ag, ab, cx, card_y, card_w, card_h
+                            ));
+                            cur_stream.push_str(&format!(
+                                "q {:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} 4.0 re f Q\n",
+                                ar, ag, ab, cx, card_y + card_h - 4.0, card_w
+                            ));
+                            let short_st: String = st_lbl.chars().take(20).collect();
+                            cur_stream.push_str(&format!(
+                                "q 0.14 0.18 0.25 rg BT /F2 8.8 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                                cx + 7.0, card_y + card_h * 0.42, encode_pdf_tr_bytes(&short_st)
+                            ));
+                            if si < 2 {
+                                let ax0 = cx + card_w + 3.0;
+                                let ax1 = cx + card_w + gap - 3.0;
+                                let ay = card_y + card_h * 0.5;
+                                cur_stream.push_str(&format!(
+                                    "q 1.3 w {:.3} {:.3} {:.3} RG {:.2} {:.2} m {:.2} {:.2} l S Q\n",
+                                    ar, ag, ab, ax0, ay, ax1, ay
+                                ));
+                                cur_stream.push_str(&format!(
+                                    "q {:.3} {:.3} {:.3} rg {:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l h f Q\n",
+                                    ar, ag, ab, ax1, ay, ax1 - 4.5, ay + 3.5, ax1 - 4.5, ay - 3.5
+                                ));
+                            }
+                        }
+                    }
+                }
+                y = bottom_y - 10.0;
+            }
         }
         let _ = (col_left, col_right);
     }
@@ -929,13 +1097,14 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
 
     pages.push(cur_stream);
 
-    // Tüm sayfalara gerçek "Sayfa X / Y" altbilgisi ekle (İlk Sayfa Farklı ise yalnızca orijinal 1. sayfada gizle!)
+    // Tüm sayfalara dinamik token çözümlü üstbilgi ve "Sayfa X / Y" altbilgisi ekle!
     let total_pages = pages.len();
     let total_display_pages = if meta.total_original_pages > 0 {
         meta.total_original_pages
     } else {
         total_pages
     };
+    let file_name = path.file_name().and_then(|s| s.to_str());
     for (p_idx, stream) in pages.iter_mut().enumerate() {
         let orig_page_num = meta
             .page_numbers
@@ -945,17 +1114,46 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
         if orig_page_num == 1 && doc.page_setup.different_first_page {
             continue;
         }
+        let raw_hdr = doc.page_setup.header_text.trim();
+        if !raw_hdr.is_empty() {
+            let resolved_hdr = doc.resolve_header_footer_tokens(
+                raw_hdr,
+                orig_page_num,
+                total_display_pages,
+                file_name,
+            );
+            let h_trim = resolved_hdr.trim();
+            if !h_trim.is_empty() {
+                let hdr = encode_pdf_tr_bytes(h_trim);
+                let approx_w = (h_trim.chars().count() as f32) * 4.5;
+                let hx = (page_w - mr - approx_w).max(ml);
+                stream.push_str(&format!(
+                    "q 0.48 0.48 0.48 rg BT /F1 9 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                    hx,
+                    page_h - (mt * 0.55).max(18.0),
+                    hdr
+                ));
+            }
+        }
+        let raw_ft = doc.page_setup.footer_text.trim();
+        let resolved_ft = doc.resolve_header_footer_tokens(
+            raw_ft,
+            orig_page_num,
+            total_display_pages,
+            file_name,
+        );
+        let has_page_tok = Document::template_has_page_token(raw_ft);
         let footer = match (
-            doc.page_setup.footer_text.trim().is_empty(),
-            doc.page_setup.show_page_numbers,
+            resolved_ft.trim().is_empty(),
+            doc.page_setup.show_page_numbers && !has_page_tok,
         ) {
             (false, true) => format!(
                 "{}  -  Sayfa {} / {}",
-                doc.page_setup.footer_text.trim(),
+                resolved_ft.trim(),
                 orig_page_num,
                 total_display_pages
             ),
-            (false, false) => doc.page_setup.footer_text.trim().to_string(),
+            (false, false) => resolved_ft.trim().to_string(),
             (true, true) => format!("Sayfa {} / {}", orig_page_num, total_display_pages),
             (true, false) => String::new(),
         };

@@ -124,6 +124,18 @@ pub fn write_rtf(doc: &Document, path: &Path) -> Result<(), IoError> {
                 }
                 out.push_str("}\\par\n");
             }
+            Block::Shape(sh) => {
+                out.push_str("\\pard\\qc{\\b [");
+                push_rtf_escaped(&mut out, sh.kind.label_tr());
+                out.push_str("] ");
+                push_rtf_escaped(&mut out, &sh.title);
+                out.push_str("}\\par\n");
+                if !sh.subtitle.trim().is_empty() {
+                    out.push_str("\\pard\\qc ");
+                    push_rtf_escaped(&mut out, sh.subtitle.trim());
+                    out.push_str("\\par\n");
+                }
+            }
         }
     }
 

@@ -126,6 +126,30 @@ pub fn write_odt(doc: &Document, path: &Path) -> Result<(), IoError> {
             Block::Equation(eq) => {
                 body.push_str(&format!("<text:p>{}</text:p>\n", xml_escape(&eq.latex)));
             }
+            Block::Shape(sh) => {
+                if sh.kind == anvilwrite_core::ShapeKind::ProcessSteps3 {
+                    let steps = sh.process_steps();
+                    body.push_str(&format!("<text:p>{}</text:p>\n", xml_escape(&sh.title)));
+                    body.push_str("<table:table>\n<table:table-column table:number-columns-repeated=\"3\"/>\n<table:table-row>\n");
+                    for st in &steps {
+                        body.push_str(&format!(
+                            "<table:table-cell office:value-type=\"string\"><text:p>{}</text:p></table:table-cell>\n",
+                            xml_escape(st)
+                        ));
+                    }
+                    body.push_str("</table:table-row>\n</table:table>\n");
+                } else {
+                    let line = if sh.subtitle.trim().is_empty() {
+                        format!("[{}] {}", sh.kind.label_tr(), sh.title.trim())
+                    } else {
+                        format!("[{}] {} — {}", sh.kind.label_tr(), sh.title.trim(), sh.subtitle.trim())
+                    };
+                    body.push_str(&format!(
+                        "<table:table>\n<table:table-column/>\n<table:table-row><table:table-cell office:value-type=\"string\"><text:p>{}</text:p></table:table-cell></table:table-row>\n</table:table>\n",
+                        xml_escape(&line)
+                    ));
+                }
+            }
             Block::HorizontalRule => {
                 body.push_str("<text:p>──────────</text:p>\n");
             }

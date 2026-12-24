@@ -7,7 +7,7 @@ use std::path::Path;
 use anvilwrite_core::{
     Alignment, Block, ChartBlock, ChartKind, ColorRgb, Document, EquationBlock, ImageBlock,
     ImageBorderStyle, ImagePositionMode, ListKind, Orientation, PageBorderStyle, Paragraph,
-    ParagraphStyle, TableBlock, TextRun,
+    ParagraphStyle, ShapeBlock, ShapeKind, TableBlock, TextRun,
 };
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -18,17 +18,22 @@ use crate::IoError;
 pub fn write_docx(doc: &Document, path: &Path) -> Result<(), IoError> {
     let file = File::create(path)?;
     let writer = BufWriter::with_capacity(256 * 1024, file);
-    write_docx_to_writer(doc, writer)
+    let file_name = path.file_name().and_then(|s| s.to_str());
+    write_docx_to_writer(doc, writer, file_name)
 }
 
 /// Belgeyi bellek içi `.docx` bayt dizisi olarak üretir (şifreli `.awdoc` kaydı için).
 pub fn write_docx_to_bytes(doc: &Document) -> Result<Vec<u8>, IoError> {
     let mut cursor = Cursor::new(Vec::with_capacity(32 * 1024));
-    write_docx_to_writer(doc, &mut cursor)?;
+    write_docx_to_writer(doc, &mut cursor, None)?;
     Ok(cursor.into_inner())
 }
 
-fn write_docx_to_writer<W: Write + Seek>(doc: &Document, writer: W) -> Result<(), IoError> {
+fn write_docx_to_writer<W: Write + Seek>(
+    doc: &Document,
+    writer: W,
+    file_name: Option<&str>,
+) -> Result<(), IoError> {
     let mut zip = ZipWriter::new(writer);
     let opts = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
@@ -120,6 +125,7 @@ fn write_docx_to_writer<W: Write + Seek>(doc: &Document, writer: W) -> Result<()
     zip.write_all(NUMBERING_XML.as_bytes())?;
 
     // 7. İsteğe bağlı `word/header1.xml`, `word/footer1.xml` ve `word/comments.xml`
+    let total_pages = doc.compute_block_page_map().1.max(1);
     if has_header {
         zip.start_file("word/header1.xml", opts)?;
         let hdr_text = if let Some(wm) = &doc.page_setup.watermark {
@@ -131,13 +137,19 @@ fn write_docx_to_writer<W: Write + Seek>(doc: &Document, writer: W) -> Result<()
         } else {
             doc.page_setup.header_text.clone()
         };
-        zip.write_all(build_header_xml(&hdr_text).as_bytes())?;
+        zip.write_all(build_header_xml(doc, &hdr_text, total_pages, file_name).as_bytes())?;
     }
     if has_footer {
         zip.start_file("word/footer1.xml", opts)?;
         zip.write_all(
-            build_footer_xml(&doc.page_setup.footer_text, doc.page_setup.show_page_numbers)
-                .as_bytes(),
+            build_footer_xml(
+                doc,
+                &doc.page_setup.footer_text,
+                doc.page_setup.show_page_numbers,
+                total_pages,
+                file_name,
+            )
+            .as_bytes(),
         )?;
     }
     if has_comments {
@@ -363,28 +375,94 @@ const NUMBERING_XML: &str = concat!(
     r#"</w:numbering>"#,
 );
 
-fn build_header_xml(text: &str) -> String {
+fn write_hf_template_runs_xml(
+    s: &mut String,
+    doc: &Document,
+    template: &str,
+    total_pages: usize,
+    file_name: Option<&str>,
+) {
+    // Önce statik tokenları ({{TARIH}}, {{BASLIK}}, {{YAZAR}}, {{DOSYA}}) çöz,
+    // {{SAYFA}}/{{PAGE}} ve {{TOPLAM_SAYFA}}/{{TOTAL_PAGES}} alanlarını yerel OOXML alan koduna çevir!
+    let mut rest = template
+        .replace("{{PAGE}}", "{{SAYFA}}")
+        .replace("{{TOTAL_PAGES}}", "{{TOPLAM_SAYFA}}");
+    // Statik alanları (sayfa tokenlarına dokunmadan) çözümle
+    let resolved_static = {
+        let placeholder_p = "\u{E000}SAYFA\u{E000}";
+        let placeholder_t = "\u{E000}TOPLAM\u{E000}";
+        let masked = rest
+            .replace("{{SAYFA}}", placeholder_p)
+            .replace("{{TOPLAM_SAYFA}}", placeholder_t);
+        doc.resolve_header_footer_tokens(&masked, 1, total_pages, file_name)
+            .replace(placeholder_p, "{{SAYFA}}")
+            .replace(placeholder_t, "{{TOPLAM_SAYFA}}")
+    };
+    rest = resolved_static;
+
+    while !rest.is_empty() {
+        let pos_p = rest.find("{{SAYFA}}");
+        let pos_t = rest.find("{{TOPLAM_SAYFA}}");
+        let next = match (pos_p, pos_t) {
+            (Some(a), Some(b)) => {
+                if a <= b {
+                    Some((a, "{{SAYFA}}", " PAGE ", "1".to_string()))
+                } else {
+                    Some((b, "{{TOPLAM_SAYFA}}", " NUMPAGES ", total_pages.to_string()))
+                }
+            }
+            (Some(a), None) => Some((a, "{{SAYFA}}", " PAGE ", "1".to_string())),
+            (None, Some(b)) => Some((b, "{{TOPLAM_SAYFA}}", " NUMPAGES ", total_pages.to_string())),
+            (None, None) => None,
+        };
+        if let Some((idx, tok, instr, fallback)) = next {
+            let prefix = &rest[..idx];
+            if !prefix.is_empty() {
+                s.push_str(r#"<w:r><w:rPr><w:color w:val="7F7F7F"/><w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">"#);
+                push_xml_escaped(s, prefix);
+                s.push_str("</w:t></w:r>");
+            }
+            s.push_str(&format!(
+                r#"<w:fldSimple w:instr="{}"><w:r><w:rPr><w:color w:val="7F7F7F"/><w:sz w:val="18"/></w:rPr><w:t>{}</w:t></w:r></w:fldSimple>"#,
+                instr, fallback
+            ));
+            rest = rest[idx + tok.len()..].to_string();
+        } else {
+            s.push_str(r#"<w:r><w:rPr><w:color w:val="7F7F7F"/><w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">"#);
+            push_xml_escaped(s, &rest);
+            s.push_str("</w:t></w:r>");
+            break;
+        }
+    }
+}
+
+fn build_header_xml(doc: &Document, text: &str, total_pages: usize, file_name: Option<&str>) -> String {
     let mut s = String::with_capacity(512);
     s.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
-    s.push_str(r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:rPr><w:color w:val="7F7F7F"/><w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">"#);
-    push_xml_escaped(&mut s, text);
-    s.push_str("</w:t></w:r></w:p></w:hdr>");
+    s.push_str(r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:pPr><w:jc w:val="right"/></w:pPr>"#);
+    write_hf_template_runs_xml(&mut s, doc, text, total_pages, file_name);
+    s.push_str("</w:p></w:hdr>");
     s
 }
 
-fn build_footer_xml(text: &str, show_page_numbers: bool) -> String {
+fn build_footer_xml(
+    doc: &Document,
+    text: &str,
+    show_page_numbers: bool,
+    total_pages: usize,
+    file_name: Option<&str>,
+) -> String {
     let mut s = String::with_capacity(768);
     s.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
     s.push_str(r#"<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:pPr><w:jc w:val="center"/></w:pPr>"#);
+    let has_page_tok = Document::template_has_page_token(text);
     if !text.trim().is_empty() {
-        s.push_str(r#"<w:r><w:rPr><w:color w:val="7F7F7F"/><w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">"#);
-        push_xml_escaped(&mut s, text);
-        if show_page_numbers {
-            s.push_str("  —  Sayfa ");
+        write_hf_template_runs_xml(&mut s, doc, text, total_pages, file_name);
+        if show_page_numbers && !has_page_tok {
+            s.push_str(r#"<w:r><w:rPr><w:color w:val="7F7F7F"/><w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">  —  Sayfa </w:t></w:r>"#);
         }
-        s.push_str("</w:t></w:r>");
     }
-    if show_page_numbers {
+    if show_page_numbers && !has_page_tok {
         s.push_str(r#"<w:fldSimple w:instr=" PAGE "><w:r><w:rPr><w:color w:val="7F7F7F"/><w:sz w:val="18"/></w:rPr><w:t>1</w:t></w:r></w:fldSimple>"#);
     }
     s.push_str("</w:p></w:ftr>");
@@ -461,6 +539,7 @@ fn write_document_xml<W: Write>(
                 };
                 write_equation_xml(&mut chunk, eq, eq_num);
             }
+            Block::Shape(sh) => write_shape_xml(&mut chunk, sh),
         }
         if chunk.len() >= 48 * 1024 {
             w.write_all(chunk.as_bytes())?;
@@ -839,6 +918,69 @@ fn write_callout_xml(out: &mut String, cb: &anvilwrite_core::CalloutBlock) {
     push_xml_escaped(out, if cb.title.trim().is_empty() { cb.kind.label_tr() } else { cb.title.trim() });
     out.push_str(r#"</w:t></w:r></w:p><w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr><w:r><w:rPr><w:sz w:val="21"/></w:rPr><w:t xml:space="preserve">"#);
     push_xml_escaped(out, &cb.body);
+    out.push_str("</w:t></w:r></w:p></w:tc></w:tr></w:tbl>");
+}
+
+fn write_shape_xml(out: &mut String, sh: &ShapeBlock) {
+    let acc = sh.accent.to_hex();
+    let tint = ColorRgb::new(
+        (225u16 + (sh.accent.r as u16 * 30 / 255)).min(255) as u8,
+        (225u16 + (sh.accent.g as u16 * 30 / 255)).min(255) as u8,
+        (225u16 + (sh.accent.b as u16 * 30 / 255)).min(255) as u8,
+    )
+    .to_hex();
+    let title = if sh.title.trim().is_empty() {
+        sh.kind.label_tr()
+    } else {
+        sh.title.trim()
+    };
+
+    if sh.kind == ShapeKind::ProcessSteps3 {
+        let steps = sh.process_steps();
+        out.push_str(&format!(
+            r#"<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="120" w:after="40"/></w:pPr><w:r><w:rPr><w:b/><w:color w:val="{a}"/><w:sz w:val="22"/></w:rPr><w:t xml:space="preserve">"#,
+            a = acc
+        ));
+        push_xml_escaped(out, title);
+        out.push_str("</w:t></w:r></w:p>");
+        out.push_str(&format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders><w:top w:val="single" w:sz="12" w:space="0" w:color="{a}"/><w:left w:val="single" w:sz="6" w:space="0" w:color="{a}"/><w:bottom w:val="single" w:sz="6" w:space="0" w:color="{a}"/><w:right w:val="single" w:sz="6" w:space="0" w:color="{a}"/><w:insideV w:val="single" w:sz="8" w:space="0" w:color="{a}"/></w:tblBorders><w:tblCellMar><w:top w:w="120" w:type="dxa"/><w:left w:w="140" w:type="dxa"/><w:bottom w:w="120" w:type="dxa"/><w:right w:w="140" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>"#,
+            a = acc
+        ));
+        for st in &steps {
+            out.push_str(&format!(
+                r#"<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="{b}"/></w:tcPr><w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="0" w:after="0"/></w:pPr><w:r><w:rPr><w:b/><w:color w:val="1E293B"/><w:sz w:val="20"/></w:rPr><w:t xml:space="preserve">"#,
+                b = tint
+            ));
+            push_xml_escaped(out, st);
+            out.push_str("</w:t></w:r></w:p></w:tc>");
+        }
+        out.push_str("</w:tr></w:tbl>");
+        return;
+    }
+
+    let left_sz = match sh.kind {
+        ShapeKind::InfoBanner | ShapeKind::ProcessBox => "24",
+        ShapeKind::FlowArrow | ShapeKind::DecisionDiamond => "12",
+        ShapeKind::ProcessSteps3 => "12",
+    };
+    let jc = match sh.kind {
+        ShapeKind::DecisionDiamond | ShapeKind::ProcessBox => "center",
+        ShapeKind::FlowArrow | ShapeKind::InfoBanner | ShapeKind::ProcessSteps3 => "left",
+    };
+    out.push_str(&format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders><w:top w:val="single" w:sz="8" w:space="0" w:color="{a}"/><w:left w:val="single" w:sz="{lsz}" w:space="0" w:color="{a}"/><w:bottom w:val="single" w:sz="8" w:space="0" w:color="{a}"/><w:right w:val="single" w:sz="8" w:space="0" w:color="{a}"/></w:tblBorders><w:tblCellMar><w:top w:w="140" w:type="dxa"/><w:left w:w="200" w:type="dxa"/><w:bottom w:w="140" w:type="dxa"/><w:right w:w="200" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="9000" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="{b}"/></w:tcPr><w:p><w:pPr><w:jc w:val="{jc}"/><w:spacing w:before="0" w:after="40"/></w:pPr><w:r><w:rPr><w:b/><w:color w:val="{a}"/><w:sz w:val="22"/></w:rPr><w:t xml:space="preserve">"#,
+        a = acc,
+        lsz = left_sz,
+        b = tint,
+        jc = jc
+    ));
+    push_xml_escaped(out, title);
+    out.push_str(&format!(
+        r#"</w:t></w:r></w:p><w:p><w:pPr><w:jc w:val="{jc}"/><w:spacing w:before="0" w:after="0"/></w:pPr><w:r><w:rPr><w:color w:val="334155"/><w:sz w:val="20"/></w:rPr><w:t xml:space="preserve">"#,
+        jc = jc
+    ));
+    push_xml_escaped(out, sh.subtitle.trim());
     out.push_str("</w:t></w:r></w:p></w:tc></w:tr></w:tbl>");
 }
 

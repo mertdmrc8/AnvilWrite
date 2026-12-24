@@ -6,9 +6,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
 use anvilwrite_core::{
-    Alignment, Block, CaseTransform, ChangeKind, DiffLine, Document, DocumentStats,
+    diff_documents, Alignment, Block, CaseTransform, ChangeKind, DiffLine, Document, DocumentStats,
     DocumentStyleSet, DocumentTemplate, FindReplaceOptions, ListKind, MailMergeData,
-    ParagraphStyle, SearchMatch, SpellChecker, SpellIssue, StyleDefinition, TextStyle, UndoHistory,
+    ParagraphStyle, SearchMatch, SpellChecker, SpellIssue, StyleDefinition, TextStyle,
+    TypographyCleanOptions, UndoHistory,
 };
 use anvilwrite_io::{open_document, save_document};
 use egui::{Color32, CornerRadius, Key, Pos2, Rect, Stroke, Vec2};
@@ -20,6 +21,9 @@ use crate::ribbon;
 use crate::settings::AppSettings;
 use crate::theme::{apply_word_theme, bold_font, regular_font, ThemeMode, WordPalette};
 use crate::updater::{self, ReleaseInfo, UpdateEvent, CURRENT_VERSION};
+use crate::versions::{
+    self, VersionSnapshot,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RibbonTab {
@@ -172,6 +176,7 @@ pub enum ActivePopup {
     ChartPicker,
     EquationPicker,
     SnippetsPicker,
+    ShapePicker,
 }
 
 /// MS Word 365 Görünüm Modları.
@@ -341,6 +346,14 @@ pub struct AnvilWriteApp {
     pub show_diff_modal: bool,
     pub diff_other_name: String,
     pub diff_lines: Vec<DiffLine>,
+    pub show_versions_modal: bool,
+    pub version_label_draft: String,
+    pub version_snapshots: Vec<(PathBuf, VersionSnapshot)>,
+    pub selected_version_id: Option<String>,
+    pub version_diff_cache: Vec<DiffLine>,
+    pub version_dir_override: Option<PathBuf>,
+    pub show_typography_cleaner_modal: bool,
+    pub typography_clean_opts: TypographyCleanOptions,
     pub show_password_save_modal: bool,
     pub pending_encrypted_path: Option<PathBuf>,
     pub password_draft: String,
@@ -516,6 +529,14 @@ impl AnvilWriteApp {
             show_diff_modal: false,
             diff_other_name: String::new(),
             diff_lines: Vec::new(),
+            show_versions_modal: false,
+            version_label_draft: String::new(),
+            version_snapshots: Vec::new(),
+            selected_version_id: None,
+            version_diff_cache: Vec::new(),
+            version_dir_override: None,
+            show_typography_cleaner_modal: false,
+            typography_clean_opts: TypographyCleanOptions::default(),
             show_password_save_modal: false,
             pending_encrypted_path: None,
             password_draft: String::new(),
@@ -606,6 +627,8 @@ impl AnvilWriteApp {
             || self.show_endnote_modal
             || self.show_bookmark_modal
             || self.show_diff_modal
+            || self.show_versions_modal
+            || self.show_typography_cleaner_modal
             || self.show_password_save_modal
             || self.pending_encrypted_path.is_some()
             || self.show_close_confirm
@@ -1722,6 +1745,15 @@ impl AnvilWriteApp {
                     pages.last_mut().unwrap().push(idx);
                     used_pt += est_h;
                 }
+                Block::Shape(sh) => {
+                    let est_h = sh.height_pt.clamp(48.0, 240.0) + 18.0;
+                    if used_pt > 0.0 && used_pt + est_h > usable_pt && !pages.last().unwrap().is_empty() {
+                        pages.push(Vec::new());
+                        used_pt = 0.0;
+                    }
+                    pages.last_mut().unwrap().push(idx);
+                    used_pt += est_h;
+                }
                 Block::HorizontalRule => {
                     let est_h = 18.0;
                     if used_pt > 0.0 && used_pt + est_h > usable_pt && !pages.last().unwrap().is_empty() {
@@ -2010,6 +2042,130 @@ impl AnvilWriteApp {
             return now_on;
         }
         false
+    }
+
+    /// Aktif belge için sürüm anlık görüntüsü klasörünü döndürür.
+    pub fn active_versions_dir(&self) -> PathBuf {
+        if let Some(ref custom) = self.version_dir_override {
+            return custom.clone();
+        }
+        versions::versions_dir_for_document(self.file_path.as_deref(), &self.doc.title)
+    }
+
+    /// Sürüm Geçmişi penceresini açar ve kayıtlı anlık görüntüleri tazeler.
+    pub fn open_versions_modal(&mut self) {
+        self.refresh_version_snapshots();
+        self.show_versions_modal = true;
+    }
+
+    /// Diskten belge sürüm anlık görüntülerini yeniden yükler ve seçili sürüm farkını günceller.
+    pub fn refresh_version_snapshots(&mut self) {
+        let dir = self.active_versions_dir();
+        self.version_snapshots = versions::list_version_snapshots_in_dir(&dir);
+        if let Some(sel_id) = self.selected_version_id.clone() {
+            if self.version_snapshots.iter().any(|(_, s)| s.id == sel_id) {
+                self.select_version_snapshot(&sel_id);
+                return;
+            }
+        }
+        if let Some((_, first)) = self.version_snapshots.first() {
+            let fid = first.id.clone();
+            self.select_version_snapshot(&fid);
+        } else {
+            self.selected_version_id = None;
+            self.version_diff_cache.clear();
+        }
+    }
+
+    /// Belgenin o anki halini adlandırılmış sürüm anlık görüntüsü olarak kaydeder.
+    pub fn save_current_version_snapshot(&mut self, label: &str) -> Result<VersionSnapshot, String> {
+        let dir = self.active_versions_dir();
+        let snap = versions::save_version_snapshot_to_dir(&dir, &self.doc, label)?;
+        self.version_label_draft.clear();
+        self.selected_version_id = Some(snap.id.clone());
+        self.refresh_version_snapshots();
+        self.status_message = format!("Sürüm anlık görüntüsü kaydedildi: {}", snap.label);
+        Ok(snap)
+    }
+
+    /// Seçilen anlık görüntü ile mevcut belge arasındaki satır farklarını (`diff_documents`) hesaplar.
+    pub fn select_version_snapshot(&mut self, id: &str) {
+        self.selected_version_id = Some(id.to_string());
+        if let Some((_, snap)) = self.version_snapshots.iter().find(|(_, s)| s.id == id) {
+            self.version_diff_cache = diff_documents(&snap.doc, &self.doc);
+        } else {
+            self.version_diff_cache.clear();
+        }
+    }
+
+    /// Seçilen anlık görüntüye geri döner; işlem öncesinde Undo kaydı aldığı için Ctrl+Z ile geri alınabilir!
+    pub fn restore_version_snapshot(&mut self, id: &str) -> bool {
+        let Some((path, _)) = self
+            .version_snapshots
+            .iter()
+            .find(|(_, s)| s.id == id)
+            .cloned()
+        else {
+            return false;
+        };
+        let Ok(snap) = versions::load_version_snapshot_from_path(&path) else {
+            return false;
+        };
+        self.snapshot_before_edit();
+        self.doc = snap.doc;
+        self.doc.ensure_non_empty();
+        self.image_textures.clear();
+        self.active_block = self.active_block.min(self.doc.blocks.len().saturating_sub(1));
+        self.active_selection = None;
+        self.active_table_cell = None;
+        self.mark_modified();
+        self.select_version_snapshot(id);
+        self.status_message = format!(
+            "Belge \"{}\" sürümüne geri döndürüldü (Ctrl+Z ile geri alınabilir).",
+            snap.label
+        );
+        true
+    }
+
+    /// Seçilen anlık görüntüyü diskten kalıcı olarak siler.
+    pub fn delete_version_snapshot_by_id(&mut self, id: &str) -> bool {
+        let Some((path, snap)) = self
+            .version_snapshots
+            .iter()
+            .find(|(_, s)| s.id == id)
+            .cloned()
+        else {
+            return false;
+        };
+        if versions::delete_version_snapshot(&path).is_ok() {
+            if self.selected_version_id.as_deref() == Some(id) {
+                self.selected_version_id = None;
+            }
+            self.refresh_version_snapshots();
+            self.status_message = format!("Sürüm silindi: {}", snap.label);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Seçilen tipografi temizleme kurallarını Undo anlık görüntüsü alarak uygular.
+    pub fn apply_typography_cleanup(&mut self) -> usize {
+        let report = self.doc.audit_typography();
+        if report.total_issues() == 0 {
+            self.status_message = "Belgede tipografi sorunu bulunmadı.".to_string();
+            return 0;
+        }
+        self.snapshot_before_edit();
+        let fixed = self.doc.clean_typography(&self.typography_clean_opts);
+        self.active_block = self.active_block.min(self.doc.blocks.len().saturating_sub(1));
+        self.mark_modified();
+        self.status_message = if fixed > 0 {
+            format!("Belge temizlendi: {} tipografi/boşluk düzeltmesi uygulandı.", fixed)
+        } else {
+            "Seçili kategorilerde düzeltilecek öğe bulunmadı.".to_string()
+        };
+        fixed
     }
 
     /// Hızlı parça içeriğindeki `{TARIH}` değişkenini güncel tarihle genişletir.
@@ -2757,6 +2913,8 @@ impl AnvilWriteApp {
                 self.show_endnote_modal = false;
                 self.show_bookmark_modal = false;
                 self.show_diff_modal = false;
+                self.show_versions_modal = false;
+                self.show_typography_cleaner_modal = false;
                 self.show_word_count = false;
                 self.show_header_footer = false;
                 self.show_close_confirm = false;

@@ -1239,6 +1239,170 @@ impl ChartBlock {
     }
 }
 
+/// Belge içi vektörel şekil ve diyagram türü (`Ekle → Şekiller`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ShapeKind {
+    #[default]
+    ProcessBox,
+    DecisionDiamond,
+    FlowArrow,
+    InfoBanner,
+    ProcessSteps3,
+}
+
+impl ShapeKind {
+    pub const ALL: &'static [ShapeKind] = &[
+        Self::ProcessBox,
+        Self::DecisionDiamond,
+        Self::FlowArrow,
+        Self::InfoBanner,
+        Self::ProcessSteps3,
+    ];
+
+    pub fn label_tr(self) -> &'static str {
+        match self {
+            Self::ProcessBox => "Süreç Kutusu",
+            Self::DecisionDiamond => "Karar Baklavası",
+            Self::FlowArrow => "Akış Oku",
+            Self::InfoBanner => "Bilgi Şeridi",
+            Self::ProcessSteps3 => "3 Adımlı Süreç",
+        }
+    }
+
+    pub fn default_accent(self) -> ColorRgb {
+        match self {
+            Self::ProcessBox => ColorRgb::WORD_BLUE,
+            Self::DecisionDiamond => ColorRgb::new(180, 83, 9),
+            Self::FlowArrow => ColorRgb::new(15, 118, 110),
+            Self::InfoBanner => ColorRgb::new(67, 56, 202),
+            Self::ProcessSteps3 => ColorRgb::new(16, 124, 65),
+        }
+    }
+
+    pub fn default_dimensions_pt(self) -> (f32, f32) {
+        match self {
+            Self::ProcessBox => (360.0, 84.0),
+            Self::DecisionDiamond => (340.0, 116.0),
+            Self::FlowArrow => (380.0, 84.0),
+            Self::InfoBanner => (420.0, 74.0),
+            Self::ProcessSteps3 => (430.0, 96.0),
+        }
+    }
+
+    pub fn default_title_subtitle(self) -> (&'static str, &'static str) {
+        match self {
+            Self::ProcessBox => ("Süreç Adımı", "Girdi doğrulama ve işleme aşaması"),
+            Self::DecisionDiamond => ("Onay Kontrolü?", "Evet: Devam et | Hayır: Revize et"),
+            Self::FlowArrow => ("Sonraki Aşama", "Veri akışı bir sonraki birime aktarılır"),
+            Self::InfoBanner => ("Önemli Özet", "Temel bulgular ve karar notları burada vurgulanır"),
+            Self::ProcessSteps3 => ("İş Akışı", "1. Planlama | 2. Uygulama | 3. Değerlendirme"),
+        }
+    }
+}
+
+/// Belge içi vektörel şekil ve diyagram bloğu (`Ekle → Şekiller`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ShapeBlock {
+    pub id: u64,
+    pub kind: ShapeKind,
+    pub title: String,
+    pub subtitle: String,
+    pub accent: ColorRgb,
+    pub width_pt: f32,
+    pub height_pt: f32,
+}
+
+impl ShapeBlock {
+    pub fn sample(id: u64, kind: ShapeKind) -> Self {
+        let (title, subtitle) = kind.default_title_subtitle();
+        let (width_pt, height_pt) = kind.default_dimensions_pt();
+        Self {
+            id,
+            kind,
+            title: title.to_string(),
+            subtitle: subtitle.to_string(),
+            accent: kind.default_accent(),
+            width_pt,
+            height_pt,
+        }
+    }
+
+    /// 3 Adımlı Süreç için alt metni `|` veya `->` ayırıcıyla 3 adım etiketine böler.
+    pub fn process_steps(&self) -> [String; 3] {
+        let raw_parts: Vec<String> = if self.subtitle.contains('|') {
+            self.subtitle.split('|').map(|s| s.trim().to_string()).collect()
+        } else if self.subtitle.contains("->") {
+            self.subtitle.split("->").map(|s| s.trim().to_string()).collect()
+        } else if self.subtitle.contains('→') {
+            self.subtitle.split('→').map(|s| s.trim().to_string()).collect()
+        } else {
+            self.subtitle.split(',').map(|s| s.trim().to_string()).collect()
+        };
+        let p0 = raw_parts
+            .first()
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_else(|| "1. Aşama".to_string());
+        let p1 = raw_parts
+            .get(1)
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_else(|| "2. Aşama".to_string());
+        let p2 = raw_parts
+            .get(2)
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_else(|| "3. Aşama".to_string());
+        [p0, p1, p2]
+    }
+
+    pub fn word_count(&self) -> usize {
+        self.title.split_whitespace().count() + self.subtitle.split_whitespace().count()
+    }
+}
+
+/// Akıllı Belge & Tipografi Temizleyici denetim raporu.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TypographyAuditReport {
+    pub multiple_spaces: usize,
+    pub trailing_whitespace: usize,
+    pub straight_quotes: usize,
+    pub dashes_and_ellipsis: usize,
+    pub consecutive_empty_paragraphs: usize,
+}
+
+impl TypographyAuditReport {
+    pub fn total_issues(&self) -> usize {
+        self.multiple_spaces
+            + self.trailing_whitespace
+            + self.straight_quotes
+            + self.dashes_and_ellipsis
+            + self.consecutive_empty_paragraphs
+    }
+}
+
+/// Akıllı Belge & Tipografi Temizleyici seçim seçenekleri.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TypographyCleanOptions {
+    pub fix_multiple_spaces: bool,
+    pub fix_trailing_whitespace: bool,
+    pub fix_straight_quotes: bool,
+    pub fix_dashes_and_ellipsis: bool,
+    pub fix_consecutive_empty_paragraphs: bool,
+}
+
+impl Default for TypographyCleanOptions {
+    fn default() -> Self {
+        Self {
+            fix_multiple_spaces: true,
+            fix_trailing_whitespace: true,
+            fix_straight_quotes: true,
+            fix_dashes_and_ellipsis: true,
+            fix_consecutive_empty_paragraphs: true,
+        }
+    }
+}
+
 /// Belge gövdesindeki üst düzey blok öğeleri.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Block {
@@ -1250,6 +1414,7 @@ pub enum Block {
     Callout(CalloutBlock),
     Chart(ChartBlock),
     Equation(EquationBlock),
+    Shape(ShapeBlock),
 }
 
 impl Block {
@@ -1337,6 +1502,20 @@ impl Block {
         }
     }
 
+    pub fn as_shape(&self) -> Option<&ShapeBlock> {
+        match self {
+            Block::Shape(sh) => Some(sh),
+            _ => None,
+        }
+    }
+
+    pub fn as_shape_mut(&mut self) -> Option<&mut ShapeBlock> {
+        match self {
+            Block::Shape(sh) => Some(sh),
+            _ => None,
+        }
+    }
+
     /// Bloğun benzersiz kimliğini (varsa) döndürür.
     pub fn block_id(&self) -> Option<u64> {
         match self {
@@ -1346,6 +1525,7 @@ impl Block {
             Block::Callout(cb) => Some(cb.id),
             Block::Chart(ch) => Some(ch.id),
             Block::Equation(eq) => Some(eq.id),
+            Block::Shape(sh) => Some(sh.id),
             Block::PageBreak | Block::HorizontalRule => None,
         }
     }
@@ -1792,6 +1972,18 @@ impl Document {
         let id = self.alloc_id();
         let insert_at = (after_idx + 1).min(self.blocks.len());
         self.blocks.insert(insert_at, Block::Chart(ChartBlock::sample(id, kind)));
+        if insert_at + 1 == self.blocks.len() {
+            self.insert_paragraph_after(insert_at, false);
+        }
+        insert_at
+    }
+
+    /// Belirli indeksin sonrasına vektörel Şekil / Diyagram bloğu ekler (`Ekle → Şekiller`).
+    pub fn insert_shape_after(&mut self, after_idx: usize, kind: ShapeKind) -> usize {
+        let id = self.alloc_id();
+        let insert_at = (after_idx + 1).min(self.blocks.len());
+        self.blocks
+            .insert(insert_at, Block::Shape(ShapeBlock::sample(id, kind)));
         if insert_at + 1 == self.blocks.len() {
             self.insert_paragraph_after(insert_at, false);
         }
@@ -2738,6 +2930,14 @@ impl Document {
                     page_map.push(page);
                     y_acc += block_h;
                 }
+                Block::Shape(sh) => {
+                    let block_h = sh.height_pt.clamp(48.0, 260.0) * 1.33 + 22.0;
+                    if y_acc > 1.0 && y_acc + block_h > usable_h {
+                        advance_col_or_page(&mut page, &mut cur_col, &mut y_acc);
+                    }
+                    page_map.push(page);
+                    y_acc += block_h;
+                }
                 Block::Paragraph(p) => {
                     if p.page_break_before && (y_acc > 1.0 || cur_col > 0) {
                         page += 1;
@@ -3361,6 +3561,17 @@ impl Document {
                 Block::Equation(eq) => {
                     stats.words += eq.latex.split_whitespace().count().max(1);
                 }
+                Block::Shape(sh) => {
+                    stats.words += sh.word_count();
+                    let chars = sh.title.chars().count() + sh.subtitle.chars().count();
+                    stats.chars_with_spaces += chars;
+                    stats.chars_no_spaces += sh
+                        .title
+                        .chars()
+                        .chain(sh.subtitle.chars())
+                        .filter(|c| !c.is_whitespace())
+                        .count();
+                }
                 Block::Paragraph(p) => {
                     stats.paragraphs += 1;
                     let chars = p.char_count();
@@ -3703,6 +3914,18 @@ impl Document {
                 Block::Equation(eq) => {
                     out.push_str(&format!("{} ({})", eq.pretty_unicode(), self.equation_number(i)));
                 }
+                Block::Shape(sh) => {
+                    if sh.subtitle.trim().is_empty() {
+                        out.push_str(&format!("[Şekil: {}] {}", sh.kind.label_tr(), sh.title));
+                    } else {
+                        out.push_str(&format!(
+                            "[Şekil: {}] {} — {}",
+                            sh.kind.label_tr(),
+                            sh.title,
+                            sh.subtitle
+                        ));
+                    }
+                }
             }
         }
         if !self.endnotes.is_empty() {
@@ -3713,6 +3936,315 @@ impl Document {
         }
         out
     }
+
+    /// Dinamik üstbilgi / altbilgi alan tokenlarını çözümler:
+    /// `{{SAYFA}}`, `{{TOPLAM_SAYFA}}`, `{{TARIH}}`, `{{BASLIK}}`, `{{YAZAR}}`, `{{DOSYA}}`
+    /// (ve İngilizce takma adlar: `{{PAGE}}`, `{{TOTAL_PAGES}}`, `{{DATE}}`, `{{TITLE}}`, `{{AUTHOR}}`, `{{FILE}}`).
+    pub fn resolve_header_footer_tokens(
+        &self,
+        template: &str,
+        page_num: usize,
+        total_pages: usize,
+        file_name: Option<&str>,
+    ) -> String {
+        if !template.contains("{{") {
+            return template.to_string();
+        }
+        let page_str = page_num.max(1).to_string();
+        let total_str = total_pages.max(1).to_string();
+        let date_str = current_date_dd_mm_yyyy_tr();
+        let title_str = self.title.trim();
+        let author_str = self.author.trim();
+        let file_str = file_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(title_str);
+
+        template
+            .replace("{{SAYFA}}", &page_str)
+            .replace("{{PAGE}}", &page_str)
+            .replace("{{TOPLAM_SAYFA}}", &total_str)
+            .replace("{{TOTAL_PAGES}}", &total_str)
+            .replace("{{TARIH}}", &date_str)
+            .replace("{{DATE}}", &date_str)
+            .replace("{{BASLIK}}", title_str)
+            .replace("{{TITLE}}", title_str)
+            .replace("{{YAZAR}}", author_str)
+            .replace("{{AUTHOR}}", author_str)
+            .replace("{{DOSYA}}", file_str)
+            .replace("{{FILE}}", file_str)
+    }
+
+    /// Şablonda zaten dinamik sayfa numarası tokenı (`{{SAYFA}}` / `{{PAGE}}`) geçip geçmediğini kontrol eder.
+    pub fn template_has_page_token(template: &str) -> bool {
+        template.contains("{{SAYFA}}") || template.contains("{{PAGE}}")
+    }
+
+    /// Belgedeki tipografi ve biçim kirliliğini denetler (Kod paragraflarına dokunmaz).
+    pub fn audit_typography(&self) -> TypographyAuditReport {
+        let mut rep = TypographyAuditReport::default();
+        let mut empty_run = 0usize;
+
+        for block in &self.blocks {
+            match block {
+                Block::Paragraph(p) => {
+                    let is_collapsible_empty = p.plain_text().trim().is_empty()
+                        && !p.page_break_before
+                        && !p.column_break_before
+                        && p.list_kind == ListKind::None
+                        && p.style != ParagraphStyle::Code;
+                    if is_collapsible_empty {
+                        empty_run += 1;
+                        if empty_run > 1 {
+                            rep.consecutive_empty_paragraphs += 1;
+                        }
+                    } else {
+                        empty_run = 0;
+                    }
+
+                    if p.style == ParagraphStyle::Code {
+                        continue;
+                    }
+                    let text = p.plain_text();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    // 1. Çoklu ardışık boşluk grupları
+                    let mut in_spaces = 0usize;
+                    for ch in text.chars() {
+                        if ch == ' ' {
+                            in_spaces += 1;
+                            if in_spaces == 2 {
+                                rep.multiple_spaces += 1;
+                            }
+                        } else {
+                            in_spaces = 0;
+                        }
+                    }
+                    // 2. Paragraf sonundaki gereksiz boşluk / sekme
+                    if text.ends_with(' ') || text.ends_with('\t') {
+                        rep.trailing_whitespace += 1;
+                    }
+                    // 3. Düz çift tırnaklar
+                    rep.straight_quotes += text.chars().filter(|&c| c == '"').count();
+                    // 4. Çift tire (--) ve üç nokta (...)
+                    rep.dashes_and_ellipsis += count_dashes_and_ellipsis(&text);
+                }
+                _ => {
+                    empty_run = 0;
+                }
+            }
+        }
+        rep
+    }
+
+    /// Seçilen tipografi temizleme kurallarını uygular (run stillerini korur) ve toplam düzeltme sayısını döndürür.
+    pub fn clean_typography(&mut self, opts: &TypographyCleanOptions) -> usize {
+        let mut total_fixes = 0usize;
+
+        for block in &mut self.blocks {
+            let Some(p) = block.as_paragraph_mut() else {
+                continue;
+            };
+            if p.style == ParagraphStyle::Code {
+                continue;
+            }
+            if p.runs.is_empty() {
+                continue;
+            }
+
+            // Metin dönüşümlerini run sınırlarını ve zengin stilleri koruyarak uygula
+            let mut prev_non_quote_char: Option<char> = None;
+            let mut prev_was_space = false;
+            let mut quote_open = false;
+
+            for run in &mut p.runs {
+                if run.text.is_empty() {
+                    continue;
+                }
+                let chars: Vec<char> = run.text.chars().collect();
+                let mut out = String::with_capacity(run.text.len());
+                let mut i = 0usize;
+                while i < chars.len() {
+                    let ch = chars[i];
+
+                    // Üç nokta (...) -> …
+                    if opts.fix_dashes_and_ellipsis
+                        && ch == '.'
+                        && i + 2 < chars.len()
+                        && chars[i + 1] == '.'
+                        && chars[i + 2] == '.'
+                    {
+                        out.push('…');
+                        total_fixes += 1;
+                        prev_was_space = false;
+                        prev_non_quote_char = Some('…');
+                        i += 3;
+                        continue;
+                    }
+
+                    // Çift tire (--) -> — (em-dash)
+                    if opts.fix_dashes_and_ellipsis
+                        && ch == '-'
+                        && i + 1 < chars.len()
+                        && chars[i + 1] == '-'
+                    {
+                        out.push('—');
+                        total_fixes += 1;
+                        prev_was_space = false;
+                        prev_non_quote_char = Some('—');
+                        i += 2;
+                        continue;
+                    }
+
+                    // Düz çift tırnak (") -> Türkçe tipografik (“ / ”)
+                    if opts.fix_straight_quotes && ch == '"' {
+                        let open_by_context = match prev_non_quote_char {
+                            None => true,
+                            Some(pc) if pc.is_whitespace() || matches!(pc, '(' | '[' | '{' | '—' | '-' | '/') => true,
+                            _ => false,
+                        };
+                        let use_open = if quote_open {
+                            false
+                        } else if open_by_context {
+                            true
+                        } else {
+                            false
+                        };
+                        if use_open {
+                            out.push('“');
+                            quote_open = true;
+                        } else {
+                            out.push('”');
+                            quote_open = false;
+                        }
+                        total_fixes += 1;
+                        prev_was_space = false;
+                        prev_non_quote_char = Some(if use_open { '“' } else { '”' });
+                        i += 1;
+                        continue;
+                    }
+
+                    // Çoklu ardışık boşluk ("  " -> " ")
+                    if opts.fix_multiple_spaces && ch == ' ' {
+                        if prev_was_space {
+                            // Ek boşluğu atla; her ardışık blokta 1 kez say
+                            while i + 1 < chars.len() && chars[i + 1] == ' ' {
+                                i += 1;
+                            }
+                            total_fixes += 1;
+                            i += 1;
+                            continue;
+                        } else {
+                            out.push(' ');
+                            prev_was_space = true;
+                            prev_non_quote_char = Some(' ');
+                            i += 1;
+                            continue;
+                        }
+                    }
+
+                    out.push(ch);
+                    prev_was_space = ch == ' ';
+                    prev_non_quote_char = Some(ch);
+                    i += 1;
+                }
+                run.text = out;
+            }
+
+            // Paragraf sonundaki gereksiz boşluk / sekme
+            if opts.fix_trailing_whitespace {
+                let mut trimmed_any = false;
+                for run in p.runs.iter_mut().rev() {
+                    if run.text.is_empty() {
+                        continue;
+                    }
+                    let new_len = run.text.trim_end_matches([' ', '\t']).len();
+                    if new_len < run.text.len() {
+                        run.text.truncate(new_len);
+                        trimmed_any = true;
+                    }
+                    if !run.text.is_empty() {
+                        break;
+                    }
+                }
+                if trimmed_any {
+                    total_fixes += 1;
+                }
+            }
+            p.merge_adjacent_runs();
+        }
+
+        // Ardışık gereksiz boş paragrafları en fazla 1'e indirge
+        if opts.fix_consecutive_empty_paragraphs && self.blocks.len() > 1 {
+            let mut kept: Vec<Block> = Vec::with_capacity(self.blocks.len());
+            let mut empty_run = 0usize;
+            for block in self.blocks.drain(..) {
+                let is_collapsible_empty = block
+                    .as_paragraph()
+                    .map(|p| {
+                        p.plain_text().trim().is_empty()
+                            && !p.page_break_before
+                            && !p.column_break_before
+                            && p.list_kind == ListKind::None
+                            && p.style != ParagraphStyle::Code
+                    })
+                    .unwrap_or(false);
+                if is_collapsible_empty {
+                    empty_run += 1;
+                    if empty_run > 1 {
+                        total_fixes += 1;
+                        continue;
+                    }
+                } else {
+                    empty_run = 0;
+                }
+                kept.push(block);
+            }
+            self.blocks = kept;
+            self.ensure_non_empty();
+        }
+
+        total_fixes
+    }
+}
+
+fn count_dashes_and_ellipsis(text: &str) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '.' && i + 2 < chars.len() && chars[i + 1] == '.' && chars[i + 2] == '.' {
+            count += 1;
+            i += 3;
+        } else if chars[i] == '-' && i + 1 < chars.len() && chars[i + 1] == '-' {
+            count += 1;
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    count
+}
+
+/// Dış bağımlılıksız güncel Türkiye (UTC+3) tarihi (`GG.AA.YYYY`).
+pub fn current_date_dd_mm_yyyy_tr() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() + 3 * 3600)
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{:02}.{:02}.{:04}", d, m, year)
 }
 
 fn is_whole_word(text: &str, byte_start: usize, byte_end: usize) -> bool {

@@ -182,6 +182,10 @@ pub fn merge_document_for_row(
             Block::Equation(eq) => {
                 eq.label = replace_fields_in_str(&eq.label, &data.headers, row);
             }
+            Block::Shape(sh) => {
+                sh.title = replace_fields_in_str(&sh.title, &data.headers, row);
+                sh.subtitle = replace_fields_in_str(&sh.subtitle, &data.headers, row);
+            }
             Block::PageBreak | Block::HorizontalRule => {}
         }
     }
@@ -208,6 +212,7 @@ pub fn merge_all_rows_into_document(template: &Document, data: &MailMergeData) -
                 Block::Callout(cb) => cb.id = combined.alloc_id(),
                 Block::Chart(ch) => ch.id = combined.alloc_id(),
                 Block::Equation(eq) => eq.id = combined.alloc_id(),
+                Block::Shape(sh) => sh.id = combined.alloc_id(),
                 Block::PageBreak | Block::HorizontalRule => {}
             }
             combined.blocks.push(b);

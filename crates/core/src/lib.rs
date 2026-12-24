@@ -12,10 +12,11 @@ pub mod templates;
 
 pub use autoformat::{apply_smart_typography, evaluate_autoformat, is_horizontal_rule_trigger, AutoFormatAction};
 pub use document::{
-    format_roman_lower, Block, CalloutBlock, CalloutKind, ChartBlock, ChartKind, CrossRef,
-    CrossRefKind, Document, DocumentStats, DocumentStyleSet, FindReplaceOptions,
-    HeadingOutlineItem, ImageBlock, ImageBorderStyle, ImagePositionMode, LinkedGridSource,
-    Paragraph, ReadabilityReport, SearchMatch, TableBlock, TableCell, TableStylePreset, TextRun,
+    current_date_dd_mm_yyyy_tr, format_roman_lower, Block, CalloutBlock, CalloutKind, ChartBlock,
+    ChartKind, CrossRef, CrossRefKind, Document, DocumentStats, DocumentStyleSet,
+    FindReplaceOptions, HeadingOutlineItem, ImageBlock, ImageBorderStyle, ImagePositionMode,
+    LinkedGridSource, Paragraph, ReadabilityReport, SearchMatch, ShapeBlock, ShapeKind, TableBlock,
+    TableCell, TableStylePreset, TextRun, TypographyAuditReport, TypographyCleanOptions,
     UndoHistory,
 };
 pub use equation::{format_latex_to_unicode, EquationBlock, EQUATION_PRESETS};
@@ -688,5 +689,119 @@ mod tests {
         });
         assert_eq!(tbl.linked_grid_source.as_ref().unwrap().sheet_name, "Gelir");
         assert_eq!(tbl.linked_grid_source.as_ref().unwrap().range_a1, "A1:C5");
+    }
+
+    #[test]
+    fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
+        // 1. Akıllı Belge & Tipografi Temizleyici (audit + clean + Kod paragrafı koruması + zengin run koruması)
+        let mut doc = Document::new_blank("v3.8.0 Raporu", "Calibri", 11.0);
+        doc.author = "Dr. Ayşe Yılmaz".to_string();
+        doc.blocks.clear();
+
+        let p1 = doc.push_paragraph(
+            "Bu  metin   \"tipografik\" -- harika...   ",
+            ParagraphStyle::Normal,
+        );
+        // Zengin run stilini bozmadan temizlendiğini doğrula
+        doc.blocks[p1]
+            .as_paragraph_mut()
+            .unwrap()
+            .apply_style_range(0, 2, |st| st.bold = true);
+
+        // 3 ardışık boş paragraf -> en fazla 1 kalmalı (2 fazlalık)
+        doc.push_paragraph("", ParagraphStyle::Normal);
+        doc.push_paragraph("   ", ParagraphStyle::Normal);
+        doc.push_paragraph("", ParagraphStyle::Normal);
+        // Kod paragrafına asla dokunulmamalı!
+        let p_code = doc.push_paragraph("let s = \"a  --  ...\";  ", ParagraphStyle::Code);
+
+        let audit = doc.audit_typography();
+        assert!(audit.multiple_spaces >= 2, "multiple_spaces={}", audit.multiple_spaces);
+        assert!(audit.trailing_whitespace >= 2, "trailing={}", audit.trailing_whitespace);
+        assert_eq!(audit.straight_quotes, 2);
+        assert_eq!(audit.dashes_and_ellipsis, 2);
+        assert_eq!(audit.consecutive_empty_paragraphs, 2);
+        assert!(audit.total_issues() >= 8);
+
+        let fixed = doc.clean_typography(&TypographyCleanOptions::default());
+        assert!(fixed >= 8, "fixed={}", fixed);
+
+        let cleaned_p1 = doc.blocks[p1].as_paragraph().unwrap();
+        assert_eq!(cleaned_p1.plain_text(), "Bu metin “tipografik” — harika…");
+        assert!(cleaned_p1.runs[0].style.bold, "Zengin run stili korunmalı!");
+
+        // Kod bloğu dokunulmamış olmalı
+        let code_txt = doc
+            .blocks
+            .iter()
+            .filter_map(|b| b.as_paragraph())
+            .find(|p| p.style == ParagraphStyle::Code)
+            .unwrap()
+            .plain_text();
+        assert_eq!(code_txt, "let s = \"a  --  ...\";  ");
+        let _ = p_code;
+
+        let audit_after = doc.audit_typography();
+        assert_eq!(
+            audit_after.total_issues(),
+            0,
+            "Temizlik sonrası 0 sorun kalmalı, kalan: {:?}",
+            audit_after
+        );
+
+        // 2. Dinamik Üstbilgi / Altbilgi Alan Tokenları (TR + EN takma adlar)
+        let resolved_tr = doc.resolve_header_footer_tokens(
+            "{{BASLIK}} | {{YAZAR}} | {{TARIH}} | {{DOSYA}} — Sayfa {{SAYFA}} / {{TOPLAM_SAYFA}}",
+            2,
+            7,
+            Some("tez_taslak.docx"),
+        );
+        assert!(resolved_tr.contains("v3.8.0 Raporu"));
+        assert!(resolved_tr.contains("Dr. Ayşe Yılmaz"));
+        assert!(resolved_tr.contains("tez_taslak.docx"));
+        assert!(resolved_tr.contains("Sayfa 2 / 7"));
+        assert!(!resolved_tr.contains("{{"));
+        assert!(Document::template_has_page_token("Sayfa {{SAYFA}}"));
+        assert!(Document::template_has_page_token("Page {{PAGE}}"));
+        assert!(!Document::template_has_page_token("{{BASLIK}}"));
+
+        let resolved_en = doc.resolve_header_footer_tokens(
+            "Page {{PAGE}} of {{TOTAL_PAGES}} ({{DATE}})",
+            3,
+            9,
+            None,
+        );
+        assert!(resolved_en.starts_with("Page 3 of 9 ("));
+        assert!(!resolved_en.contains("{{"));
+
+        // 3. Vektörel Şekil & Diyagram Blokları (5 tür + process_steps + stats + plain text)
+        let mut last = doc.blocks.len() - 1;
+        for &kind in ShapeKind::ALL {
+            last = doc.insert_shape_after(last, kind);
+            let sh = doc.blocks[last].as_shape().unwrap();
+            assert_eq!(sh.kind, kind);
+            assert!(!sh.title.is_empty());
+            assert!(doc.blocks[last].block_id().is_some());
+        }
+        let steps_shape = doc
+            .blocks
+            .iter()
+            .filter_map(|b| b.as_shape())
+            .find(|s| s.kind == ShapeKind::ProcessSteps3)
+            .unwrap();
+        let steps = steps_shape.process_steps();
+        assert_eq!(steps[0], "1. Planlama");
+        assert_eq!(steps[1], "2. Uygulama");
+        assert_eq!(steps[2], "3. Değerlendirme");
+
+        let plain = doc.to_plain_text();
+        assert!(plain.contains("[Şekil: Süreç Kutusu]"));
+        assert!(plain.contains("[Şekil: Karar Baklavası]"));
+        assert!(plain.contains("[Şekil: Akış Oku]"));
+        assert!(plain.contains("[Şekil: Bilgi Şeridi]"));
+        assert!(plain.contains("[Şekil: 3 Adımlı Süreç]"));
+
+        let stats = doc.compute_stats();
+        assert!(stats.words > 15);
     }
 }

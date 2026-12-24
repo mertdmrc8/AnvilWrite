@@ -67,7 +67,6 @@ endobj
 14 0 obj
 << /Length 5212 >>
 stream
-q 0.48 0.48 0.48 rg BT /F1 9 Tf 307.28 802.29 Td (K\255sa Ba\220l\255k: Rust Tabanl\255 Belge \235\220leme Motorlar\255) Tj ET Q
 q 0.184 0.329 0.588 rg BT /F2 18.0 Tf 72.00 735.19 Td (\326z) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 713.19 Td (Ama\347: Modern akademik yay\255nc\255l\255k ve kurumsal belge y\366netiminde y\374zlerce) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 695.19 Td (sayfal\255k karma\220\255k kelime i\220lemci belgelerinin d\374\220\374k bellek ayak izi ve) Tj ET Q
@@ -103,6 +102,7 @@ q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 136.89 Td (Math equations, and embed
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 118.89 Td (conditions \(n = 10 trials\) across AnvilWrite, LibreOffice Writer, and) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 100.89 Td (Microsoft Word 365. Results: Under a 150,000-word \(~400-page\) stress) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 82.89 Td (workload, AnvilWrite consumed 20.3 MB RSS and parsed the document in 128) Tj ET Q
+q 0.48 0.48 0.48 rg BT /F1 9 Tf 307.28 802.29 Td (K\255sa Ba\220l\255k: Rust Tabanl\255 Belge \235\220leme Motorlar\255) Tj ET Q
 q 0.48 0.48 0.48 rg BT /F1 9 Tf 151.39 32.40 Td (Bilgisayar M\374hendisli\215i Ara\220t\255rma Dergisi \(2026\)  -  Sayfa 2 / 12) Tj ET Q
 endstream
 endobj
@@ -112,7 +112,6 @@ endobj
 16 0 obj
 << /Length 1288 >>
 stream
-q 0.48 0.48 0.48 rg BT /F1 9 Tf 307.28 802.29 Td (K\255sa Ba\220l\255k: Rust Tabanl\255 Belge \235\220leme Motorlar\255) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 751.89 Td (ms, achieving a 92.8% memory reduction and a 2.63x speedup over MS Word 365) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 733.89 Td (\(282.0 MB; 336 ms; Welch's t-test, p < 0.001\). Virtual A4 viewport culling) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 715.89 Td (sustained sub-30 ms frame latency across 120 pages. Conclusion:) Tj ET Q
@@ -121,6 +120,7 @@ q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 679.89 Td (delivers substantial effi
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 661.89 Td (sacrificing interoperability.) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F4 12.0 Tf 72.00 640.09 Td (Keywords: Rust, document processing engine, ISO/IEC 29500 \(OOXML\), virtual) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F4 12.0 Tf 72.00 626.29 Td (page culling, memory efficiency, APA 7.) Tj ET Q
+q 0.48 0.48 0.48 rg BT /F1 9 Tf 307.28 802.29 Td (K\255sa Ba\220l\255k: Rust Tabanl\255 Belge \235\220leme Motorlar\255) Tj ET Q
 q 0.48 0.48 0.48 rg BT /F1 9 Tf 151.39 32.40 Td (Bilgisayar M\374hendisli\215i Ara\220t\255rma Dergisi \(2026\)  -  Sayfa 3 / 12) Tj ET Q
 endstream
 endobj
@@ -130,7 +130,6 @@ endobj
 18 0 obj
 << /Length 4404 >>
 stream
-q 0.48 0.48 0.48 rg BT /F1 9 Tf 307.28 802.29 Td (K\255sa Ba\220l\255k: Rust Tabanl\255 Belge \235\220leme Motorlar\255) Tj ET Q
 q 0.184 0.329 0.588 rg BT /F2 15.0 Tf 72.00 742.64 Td (\235\307\235NDEK\235LER) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F2 11.0 Tf 72.00 716.39 Td (\326z) Tj ET Q
 q 0.52 0.56 0.62 rg BT /F1 9.7 Tf 88.56 716.39 Td (. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . ) Tj ET Q
@@ -174,6 +173,7 @@ q 0.100 0.120 0.150 rg BT /F2 11.0 Tf 510.96 498.14 Td (11) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F2 11.0 Tf 72.00 477.89 Td (KAYNAK\307A) Tj ET Q
 q 0.52 0.56 0.62 rg BT /F1 9.7 Tf 120.24 477.89 Td (. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . ) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F2 11.0 Tf 510.96 477.89 Td (11) Tj ET Q
+q 0.48 0.48 0.48 rg BT /F1 9 Tf 307.28 802.29 Td (K\255sa Ba\220l\255k: Rust Tabanl\255 Belge \235\220leme Motorlar\255) Tj ET Q
 q 0.48 0.48 0.48 rg BT /F1 9 Tf 151.39 32.40 Td (Bilgisayar M\374hendisli\215i Ara\220t\255rma Dergisi \(2026\)  -  Sayfa 4 / 12) Tj ET Q
 endstream
 endobj
@@ -183,7 +183,6 @@ endobj
 20 0 obj
 << /Length 5230 >>
 stream
-q 0.48 0.48 0.48 rg BT /F1 9 Tf 307.28 802.29 Td (K\255sa Ba\220l\255k: Rust Tabanl\255 Belge \235\220leme Motorlar\255) Tj ET Q
 q 0.184 0.329 0.588 rg BT /F2 18.0 Tf 72.00 735.19 Td (1. Giri\220) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 108.00 713.19 Td (Akademik bilgi \374retiminin temel ta\220\255 olan bilimsel makaleler ve lisans\374st\374) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 695.19 Td (tezler; kat\255 tipografik kurallar, \347ok d\374zeyli ba\220l\255k hiyerar\220ileri,) Tj ET Q
@@ -218,6 +217,7 @@ q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 146.99 Td (motorlar\255 \374zerindek
 q 0.184 0.329 0.588 rg BT /F2 15.0 Tf 72.00 113.74 Td (2.2. ISO/IEC 29500 \(OOXML\) ve Yerel PDF 1.4 Standartlar\255) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 108.00 92.74 Td (Akademik dergi hakem s\374re\347lerinde dosya de\215i\220imi fiilen OpenXML \(.docx\) ve) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 74.74 Td (Ta\220\255nabilir Belge Bi\347imi \(.pdf\) \374zerinden y\374r\374t\374lmektedir \(29500-1, 2016\)) Tj ET Q
+q 0.48 0.48 0.48 rg BT /F1 9 Tf 307.28 802.29 Td (K\255sa Ba\220l\255k: Rust Tabanl\255 Belge \235\220leme Motorlar\255) Tj ET Q
 q 0.48 0.48 0.48 rg BT /F1 9 Tf 151.39 32.40 Td (Bilgisayar M\374hendisli\215i Ara\220t\255rma Dergisi \(2026\)  -  Sayfa 5 / 12) Tj ET Q
 endstream
 endobj
@@ -227,7 +227,6 @@ endobj
 22 0 obj
 << /Length 1488 >>
 stream
-q 0.48 0.48 0.48 rg BT /F1 9 Tf 307.28 802.29 Td (K\255sa Ba\220l\255k: Rust Tabanl\255 Belge \235\220leme Motorlar\255) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 751.89 Td (\(32000-1, 2008\). Bir kelime i\220lemcinin yaln\255zca kendi tescilli bi\347iminde) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 733.89 Td (h\255zl\255 olmas\255 yetersizdir; ba\220l\255k stilleri \(Heading1\226Heading6\),) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 715.89 Td (birle\220tirilmi\220 tablo h\374creleri \(w:gridSpan / w:vMerge\), Office Math) Tj ET Q
@@ -239,6 +238,7 @@ q 445.00 0 0 226.00 75.14 425.89 cm /Im1 Do Q
 q 1.20 w 0.200 0.255 0.333 RG 75.14 425.89 445.00 226.00 re S Q
 q 0.35 0.40 0.48 rg BT /F3 9 Tf 151.39 410.89 Td (\217ekil 1: AnvilWrite Bellek-G\374venli Katmanl\255 Belge \235\220leme Mimarisi) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 389.09 Td () Tj ET Q
+q 0.48 0.48 0.48 rg BT /F1 9 Tf 307.28 802.29 Td (K\255sa Ba\220l\255k: Rust Tabanl\255 Belge \235\220leme Motorlar\255) Tj ET Q
 q 0.48 0.48 0.48 rg BT /F1 9 Tf 151.39 32.40 Td (Bilgisayar M\374hendisli\215i Ara\220t\255rma Dergisi \(2026\)  -  Sayfa 6 / 12) Tj ET Q
 endstream
 endobj
@@ -248,7 +248,6 @@ endobj
 24 0 obj
 << /Length 3296 >>
 stream
-q 0.48 0.48 0.48 rg BT /F1 9 Tf 307.28 802.29 Td (K\255sa Ba\220l\255k: Rust Tabanl\255 Belge \235\220leme Motorlar\255) Tj ET Q
 q 0.184 0.329 0.588 rg BT /F2 18.0 Tf 72.00 735.19 Td (3. Y\366ntem) Tj ET Q
 q 0.184 0.329 0.588 rg BT /F2 15.0 Tf 72.00 703.94 Td (3.1. Ara\220t\255rma Deseni ve K\255yaslama Protokol\374) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 108.00 682.94 Td (\307al\255\220mada nicel deneysel k\255yaslama deseni benimsenmi\220tir. T\374m \366l\347\374mler 10) Tj ET Q
@@ -278,6 +277,7 @@ q 0.10 0.14 0.22 rg BT /F3 11.5 Tf 118.44 172.34 Td (Tk\040\040\040 = alpha * Vg
 q 0.40 0.45 0.52 rg BT /F1 9.5 Tf 495.28 172.84 Td (\(2\)) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 140.54 Td () Tj ET Q
 q 0.184 0.329 0.588 rg BT /F2 15.0 Tf 72.00 105.29 Td (3.2. Donan\255m Ortam\255 ve Etik Beyan) Tj ET Q
+q 0.48 0.48 0.48 rg BT /F1 9 Tf 307.28 802.29 Td (K\255sa Ba\220l\255k: Rust Tabanl\255 Belge \235\220leme Motorlar\255) Tj ET Q
 q 0.48 0.48 0.48 rg BT /F1 9 Tf 151.39 32.40 Td (Bilgisayar M\374hendisli\215i Ara\220t\255rma Dergisi \(2026\)  -  Sayfa 7 / 12) Tj ET Q
 endstream
 endobj
@@ -287,7 +287,6 @@ endobj
 26 0 obj
 << /Length 1177 >>
 stream
-q 0.48 0.48 0.48 rg BT /F1 9 Tf 307.28 802.29 Td (K\255sa Ba\220l\255k: Rust Tabanl\255 Belge \235\220leme Motorlar\255) Tj ET Q
 q 0.925 0.953 0.988 rg 72.00 681.89 451.28 88.00 re f Q
 q 0.094 0.353 0.741 rg 72.00 681.89 3.5 88.00 re f Q
 q 0.094 0.353 0.741 rg BT /F2 10.5 Tf 82.00 754.89 Td (Tekrarlanabilirlik, Donan\255m Konfig\374rasyonu ve Etik Beyan) Tj ET Q
@@ -296,6 +295,7 @@ q 0.12 0.14 0.18 rg BT /F1 9.8 Tf 82.00 726.39 Td (Microsoft Word 365 \(COM v16\
 q 0.12 0.14 0.18 rg BT /F1 9.8 Tf 82.00 712.89 Td (denek i\347ermedi\215inden etik kurul izni gerektirmemektedir; t\374m test betikleri ve) Tj ET Q
 q 0.12 0.14 0.18 rg BT /F1 9.8 Tf 82.00 699.39 Td (k\255yaslama verileri a\347\255k kaynak olarak payla\220\255lm\255\220t\255r.) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 660.09 Td () Tj ET Q
+q 0.48 0.48 0.48 rg BT /F1 9 Tf 307.28 802.29 Td (K\255sa Ba\220l\255k: Rust Tabanl\255 Belge \235\220leme Motorlar\255) Tj ET Q
 q 0.48 0.48 0.48 rg BT /F1 9 Tf 151.39 32.40 Td (Bilgisayar M\374hendisli\215i Ara\220t\255rma Dergisi \(2026\)  -  Sayfa 8 / 12) Tj ET Q
 endstream
 endobj
@@ -305,7 +305,6 @@ endobj
 28 0 obj
 << /Length 4413 >>
 stream
-q 0.48 0.48 0.48 rg BT /F1 9 Tf 307.28 802.29 Td (K\255sa Ba\220l\255k: Rust Tabanl\255 Belge \235\220leme Motorlar\255) Tj ET Q
 q 0.184 0.329 0.588 rg BT /F2 18.0 Tf 72.00 735.19 Td (4. Deneysel Bulgular) Tj ET Q
 q 0.184 0.329 0.588 rg BT /F2 15.0 Tf 72.00 703.94 Td (4.1. Bellek T\374ketimi ve Belge A\347\255l\255\220 Performans\255) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 108.00 682.94 Td (Farkl\255 kelime hacimlerindeki akademik belgeler \374zerinde elde edilen \347al\255\220ma) Tj ET Q
@@ -357,6 +356,7 @@ q 0.35 0.40 0.48 rg BT /F3 9 Tf 115.39 156.14 Td (\217ekil 3: 150.000 Kelimelik 
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 134.34 Td () Tj ET Q
 q 0.184 0.329 0.588 rg BT /F2 15.0 Tf 72.00 99.09 Td (4.2. \307ok Sayfal\255 A4 Tuval Ak\255c\255l\255\215\255 ve \235statistiksel) Tj ET Q
 q 0.184 0.329 0.588 rg BT /F2 15.0 Tf 72.00 81.84 Td (Anlaml\255l\255k) Tj ET Q
+q 0.48 0.48 0.48 rg BT /F1 9 Tf 307.28 802.29 Td (K\255sa Ba\220l\255k: Rust Tabanl\255 Belge \235\220leme Motorlar\255) Tj ET Q
 q 0.48 0.48 0.48 rg BT /F1 9 Tf 151.39 32.40 Td (Bilgisayar M\374hendisli\215i Ara\220t\255rma Dergisi \(2026\)  -  Sayfa 9 / 12) Tj ET Q
 endstream
 endobj
@@ -366,7 +366,6 @@ endobj
 30 0 obj
 << /Length 3935 >>
 stream
-q 0.48 0.48 0.48 rg BT /F1 9 Tf 307.28 802.29 Td (K\255sa Ba\220l\255k: Rust Tabanl\255 Belge \235\220leme Motorlar\255) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 108.00 751.89 Td (Sanal A4 sayfa k\255rpma mekanizmas\255n\255n etkile\220imli \347izim h\255z\255na etkisi 120) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 733.89 Td (yaprakl\255k stres belgesi \374zerinde test edilmi\220tir. \235ki ard\255\220\255k tam tuval) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 715.89 Td (karesi toplam 54 ms \(kare ba\220\255na 27 ms\) i\347inde tamamlanm\255\220t\255r. Sayfa) Tj ET Q
@@ -410,6 +409,7 @@ q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 188.82 358.84 Td (t = -16.45) Tj ET Q
 q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 301.64 358.84 Td (p < 0.001) Tj ET Q
 q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 414.46 358.84 Td (d = 7.36 [6.2, 8.5]) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 327.29 Td () Tj ET Q
+q 0.48 0.48 0.48 rg BT /F1 9 Tf 307.28 802.29 Td (K\255sa Ba\220l\255k: Rust Tabanl\255 Belge \235\220leme Motorlar\255) Tj ET Q
 q 0.48 0.48 0.48 rg BT /F1 9 Tf 149.14 32.40 Td (Bilgisayar M\374hendisli\215i Ara\220t\255rma Dergisi \(2026\)  -  Sayfa 10 / 12) Tj ET Q
 endstream
 endobj
@@ -419,7 +419,6 @@ endobj
 32 0 obj
 << /Length 4824 >>
 stream
-q 0.48 0.48 0.48 rg BT /F1 9 Tf 307.28 802.29 Td (K\255sa Ba\220l\255k: Rust Tabanl\255 Belge \235\220leme Motorlar\255) Tj ET Q
 q 0.184 0.329 0.588 rg BT /F2 18.0 Tf 72.00 735.19 Td (5. Tart\255\220ma, S\255n\255rl\255l\255klar ve Sonu\347) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 108.00 713.19 Td (Elde edilen deneysel bulgular, bellek-g\374venli sistem dillerinin yaln\255zca) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 72.00 695.19 Td (arka u\347 servislerinde de\215il, karma\220\255k tipografik gereksinimler ta\220\255yan) Tj ET Q
@@ -453,6 +452,7 @@ q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 90.00 152.49 Td (of the ACM on Programming
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 90.00 134.49 Td (https://doi.org/10.1145/3158154) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 90.00 108.49 Td (Klabnik, S., & Nichols, C. \(2023\). The Rust Programming Language \(2nd) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 90.00 90.49 Td (ed.\). No Starch Press. https://doc.rust-lang.org/book/) Tj ET Q
+q 0.48 0.48 0.48 rg BT /F1 9 Tf 307.28 802.29 Td (K\255sa Ba\220l\255k: Rust Tabanl\255 Belge \235\220leme Motorlar\255) Tj ET Q
 q 0.48 0.48 0.48 rg BT /F1 9 Tf 149.14 32.40 Td (Bilgisayar M\374hendisli\215i Ara\220t\255rma Dergisi \(2026\)  -  Sayfa 11 / 12) Tj ET Q
 endstream
 endobj
@@ -462,7 +462,6 @@ endobj
 34 0 obj
 << /Length 2299 >>
 stream
-q 0.48 0.48 0.48 rg BT /F1 9 Tf 307.28 802.29 Td (K\255sa Ba\220l\255k: Rust Tabanl\255 Belge \235\220leme Motorlar\255) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 90.00 751.89 Td (Knuth, D. E., & Plass, M. F. \(1981\). Breaking paragraphs into lines.) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 90.00 733.89 Td (Software: Practice and Experience, 11\(11\), 1119\2261184.) Tj ET Q
 q 0.100 0.120 0.150 rg BT /F1 12.0 Tf 90.00 715.89 Td (https://doi.org/10.1002/spe.4380111102) Tj ET Q
@@ -479,6 +478,7 @@ q 0.38 0.38 0.38 rg BT /F1 8.5 Tf 72.00 537.89 Td ([2] Sahiplik modeli sayesinde
 q 0.38 0.38 0.38 rg BT /F1 8.5 Tf 72.00 525.89 Td (serbest b\255rak\255l\255r.) Tj ET Q
 q 0.38 0.38 0.38 rg BT /F1 8.5 Tf 72.00 513.89 Td ([3] Sanal k\255rpma devrede olmad\255\215\255nda 120 sayfan\255n tamam\255n\255n her karede taranmas\255 kare s\374resini 8) Tj ET Q
 q 0.38 0.38 0.38 rg BT /F1 8.5 Tf 72.00 501.89 Td (kattan fazla art\255rmaktad\255r.) Tj ET Q
+q 0.48 0.48 0.48 rg BT /F1 9 Tf 307.28 802.29 Td (K\255sa Ba\220l\255k: Rust Tabanl\255 Belge \235\220leme Motorlar\255) Tj ET Q
 q 0.48 0.48 0.48 rg BT /F1 9 Tf 149.14 32.40 Td (Bilgisayar M\374hendisli\215i Ara\220t\255rma Dergisi \(2026\)  -  Sayfa 12 / 12) Tj ET Q
 endstream
 endobj

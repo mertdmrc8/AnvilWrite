@@ -4,7 +4,7 @@
 use anvilwrite_core::{
     Alignment, Block, CalloutKind, CaseTransform, ChartKind, CitationStyle, DocumentStyleSet,
     EQUATION_PRESETS, ListKind, Orientation, PageBorderStyle, PageMargins, PageSize,
-    ParagraphStyle, StyleDefinition,
+    ParagraphStyle, ShapeKind, StyleDefinition,
 };
 use egui::{
     Align2, Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, Response, Sense, Stroke, Ui,
@@ -511,8 +511,7 @@ fn draw_file_ribbon(
             app.export_pdf_dialog(false);
         }
         ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(2.0, 4.0);
-            ui.add_space(6.0);
+            ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
             if small_row_btn(
                 ui,
                 pal,
@@ -541,6 +540,19 @@ fn draw_file_ribbon(
             .clicked()
             {
                 app.export_printable_html();
+            }
+            if small_row_btn(
+                ui,
+                pal,
+                IconKind::Undo,
+                "Sürüm Geçmişi",
+                app.show_versions_modal,
+                114.0,
+                "Belge anlık görüntüleri, canlı fark karşılaştırma ve geri yükleme",
+            )
+            .clicked()
+            {
+                app.open_versions_modal();
             }
         });
     });
@@ -1115,6 +1127,18 @@ fn draw_insert_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
         );
         if eq_resp.clicked() {
             toggle_popup(app, ActivePopup::EquationPicker, eq_resp.rect);
+        }
+        let sh_resp = big_btn(
+            ui,
+            pal,
+            IconKind::PageSize,
+            "Şekiller",
+            "Diyagram",
+            app.active_popup == ActivePopup::ShapePicker,
+            "Vektörel Süreç Kutusu, Karar Baklavası, Akış Oku, Bilgi Şeridi ve 3 Adımlı Süreç ekle",
+        );
+        if sh_resp.clicked() {
+            toggle_popup(app, ActivePopup::ShapePicker, sh_resp.rect);
         }
     });
     ribbon_group(ui, pal, "Sayfalar", &mut rec, |ui| {
@@ -1940,9 +1964,35 @@ fn draw_review_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             };
         }
     });
-    ribbon_group(ui, pal, "Karşılaştır ve Yazım", &mut rec, |ui| {
+    ribbon_group(ui, pal, "Karşılaştır ve Temizlik", &mut rec, |ui| {
         if big_btn(ui, pal, IconKind::OpenFolder, "Belge", "Karşılaştır", app.show_diff_modal, "İki belge arasındaki farkları göster (Diff)").clicked() {
             app.compare_with_file_dialog();
+        }
+        if big_btn(
+            ui,
+            pal,
+            IconKind::Undo,
+            "Sürüm",
+            "Geçmişi",
+            app.show_versions_modal,
+            "Belge anlık görüntülerini yönet, canlı farkları incele ve tek tıkla geri dön",
+        )
+        .clicked()
+        {
+            app.open_versions_modal();
+        }
+        if big_btn(
+            ui,
+            pal,
+            IconKind::ClearFormat,
+            "Belgeyi",
+            "Temizle",
+            app.show_typography_cleaner_modal,
+            "Akıllı Belge & Tipografi Temizleyici (çoklu boşluk, tırnak, uzun çizgi, boş paragraf)",
+        )
+        .clicked()
+        {
+            app.show_typography_cleaner_modal = true;
         }
         if big_btn(ui, pal, IconKind::WordCount, "Belge", "İstatistikleri", app.show_word_count, "Sözcük sayımı, Ateşman okunabilirlik skoru ve en sık sözcükler").clicked() {
             app.show_word_count = true;
@@ -2815,6 +2865,101 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                 }
                             }
                         });
+                    }
+                    ActivePopup::ShapePicker => {
+                        ui.set_width(256.0);
+                        ui.label(
+                            egui::RichText::new("Vektörel Şekil ve Diyagram Ekle")
+                                .font(bold_font(11.5)),
+                        );
+                        ui.add_space(4.0);
+                        for &kind in ShapeKind::ALL {
+                            let acc = rgb_to_c32(kind.default_accent());
+                            let (r, resp) =
+                                ui.allocate_exact_size(Vec2::new(244.0, 34.0), Sense::click());
+                            if resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                paint_hover_plate(ui.painter(), r, &pal, 5);
+                            }
+                            let icon_r = Rect::from_min_size(
+                                Pos2::new(r.min.x + 8.0, r.center().y - 10.0),
+                                Vec2::new(24.0, 20.0),
+                            );
+                            match kind {
+                                ShapeKind::ProcessBox => {
+                                    ui.painter().rect_stroke(
+                                        icon_r,
+                                        CornerRadius::same(3),
+                                        Stroke::new(1.5_f32, acc),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                                ShapeKind::DecisionDiamond => {
+                                    let c = icon_r.center();
+                                    ui.painter().add(egui::Shape::closed_line(
+                                        vec![
+                                            Pos2::new(c.x, icon_r.min.y),
+                                            Pos2::new(icon_r.max.x, c.y),
+                                            Pos2::new(c.x, icon_r.max.y),
+                                            Pos2::new(icon_r.min.x, c.y),
+                                        ],
+                                        Stroke::new(1.5_f32, acc),
+                                    ));
+                                }
+                                ShapeKind::FlowArrow => {
+                                    let cy = icon_r.center().y;
+                                    ui.painter().line_segment(
+                                        [Pos2::new(icon_r.min.x + 1.0, cy), Pos2::new(icon_r.max.x - 5.0, cy)],
+                                        Stroke::new(1.8_f32, acc),
+                                    );
+                                    ui.painter().add(egui::Shape::convex_polygon(
+                                        vec![
+                                            Pos2::new(icon_r.max.x, cy),
+                                            Pos2::new(icon_r.max.x - 7.0, cy - 5.0),
+                                            Pos2::new(icon_r.max.x - 7.0, cy + 5.0),
+                                        ],
+                                        acc,
+                                        Stroke::NONE,
+                                    ));
+                                }
+                                ShapeKind::InfoBanner => {
+                                    ui.painter().rect_stroke(
+                                        icon_r,
+                                        CornerRadius::same(3),
+                                        Stroke::new(1.3_f32, acc),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    ui.painter().rect_filled(
+                                        Rect::from_min_size(icon_r.min, Vec2::new(6.0, icon_r.height())),
+                                        CornerRadius { nw: 3, sw: 3, ne: 0, se: 0 },
+                                        acc,
+                                    );
+                                }
+                                ShapeKind::ProcessSteps3 => {
+                                    for i in 0..3 {
+                                        let sr = Rect::from_min_size(
+                                            Pos2::new(icon_r.min.x + i as f32 * 8.5, icon_r.min.y + 4.0),
+                                            Vec2::new(6.5, 12.0),
+                                        );
+                                        ui.painter().rect_filled(sr, CornerRadius::same(2), acc);
+                                    }
+                                }
+                            }
+                            ui.painter().text(
+                                Pos2::new(icon_r.max.x + 10.0, r.center().y),
+                                Align2::LEFT_CENTER,
+                                kind.label_tr(),
+                                bold_font(11.2),
+                                pal.text_primary,
+                            );
+                            if resp.clicked() {
+                                app.snapshot_before_edit();
+                                let next = app.doc.insert_shape_after(app.active_block, kind);
+                                app.active_block = next;
+                                app.status_message = format!("{} eklendi.", kind.label_tr());
+                                close_now = true;
+                            }
+                        }
                     }
                     ActivePopup::SnippetsPicker => {
                         ui.set_width(300.0);

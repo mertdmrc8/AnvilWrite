@@ -2,8 +2,8 @@
 
 use anvilwrite_core::{
     evaluate_autoformat, is_horizontal_rule_trigger, Alignment, AutoFormatAction, Block,
-    CalloutKind, ColorRgb, FindReplaceOptions, ImageBorderStyle, ImagePositionMode, ListKind,
-    PageBorderStyle, ParagraphStyle, TableStylePreset, PT_PER_MM, PX_PER_PT,
+    CalloutKind, ColorRgb, Document, FindReplaceOptions, ImageBorderStyle, ImagePositionMode,
+    ListKind, PageBorderStyle, ParagraphStyle, ShapeKind, TableStylePreset, PT_PER_MM, PX_PER_PT,
 };
 use egui::{
     text::{LayoutJob, TextFormat},
@@ -414,6 +414,17 @@ pub fn draw_split_preview_pane(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                         .color(pal.text_muted),
                                 );
                             }
+                            Block::Shape(sh) => {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "[Şekil: {} — {}]",
+                                        sh.kind.label_tr(),
+                                        sh.title
+                                    ))
+                                    .font(bold_font(11.0))
+                                    .color(pal.word_blue_bright),
+                                );
+                            }
                         }
                     }
                 });
@@ -732,7 +743,7 @@ pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                                 Stroke::new(1.0_f32, Color32::from_rgb(24, 90, 189));
                                         }
 
-                                        // ── DOĞRUDAN TIKLANABİLİR ÜSTBİLGİ ALANI (MS Word Tarzı!) ──
+                                        // ── DOĞRUDAN TIKLANABİLİR ÜSTBİLGİ ALANI ──
                                         let h_rect = draw_inline_header_zone(
                                             app,
                                             ui,
@@ -741,6 +752,7 @@ pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                             base_content_w,
                                             paper_text,
                                             page_num,
+                                            total_pages,
                                             suppress_hf,
                                             is_first_page,
                                         );
@@ -1189,7 +1201,47 @@ fn split_blocks_into_pages(doc: &anvilwrite_core::Document) -> Vec<PageSheetSlic
     pages
 }
 
-/// Sayfa üstüne doğrudan tıklayıp düzenlenebilen MS Word tarzı Üstbilgi (Header) alanı.
+/// Dinamik üstbilgi / altbilgi alan tokenları için kompakt hızlı ekleme hapları.
+fn draw_hf_token_pills(ui: &mut Ui, pal: &WordPalette, target: &mut String) -> bool {
+    let mut inserted = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+        ui.label(
+            egui::RichText::new("Alan Ekle:")
+                .font(regular_font(9.2))
+                .color(pal.text_muted),
+        );
+        for &(label, token, tip) in &[
+            ("Sayfa X/Y", "Sayfa {{SAYFA}} / {{TOPLAM_SAYFA}}", "Dinamik sayfa / toplam sayfa numarası ekle"),
+            ("Tarih", "{{TARIH}}", "Güncel tarih alanı ({{TARIH}}) ekle"),
+            ("Başlık", "{{BASLIK}}", "Belge başlığı alanı ({{BASLIK}}) ekle"),
+            ("Yazar", "{{YAZAR}}", "Belge yazarı alanı ({{YAZAR}}) ekle"),
+        ] {
+            let btn = egui::Button::new(
+                egui::RichText::new(label)
+                    .font(bold_font(9.2))
+                    .color(pal.word_blue_bright),
+            )
+            .fill(pal.input_bg)
+            .stroke(Stroke::new(0.8_f32, pal.ribbon_border))
+            .corner_radius(CornerRadius::same(10));
+            let resp = ui.add(btn).on_hover_text(tip);
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                if !target.is_empty() && !target.ends_with(' ') {
+                    target.push_str("  ");
+                }
+                target.push_str(token);
+                inserted = true;
+            }
+        }
+    });
+    inserted
+}
+
+/// Sayfa üstüne doğrudan tıklayıp düzenlenebilen Üstbilgi (Header) alanı.
 #[allow(clippy::too_many_arguments)]
 fn draw_inline_header_zone(
     app: &mut AnvilWriteApp,
@@ -1199,6 +1251,7 @@ fn draw_inline_header_zone(
     base_content_w: f32,
     _paper_text: Color32,
     page_num: usize,
+    total_pages: usize,
     suppress_hf: bool,
     is_first_page: bool,
 ) -> Rect {
@@ -1212,6 +1265,8 @@ fn draw_inline_header_zone(
                 // Beyaz sayfa içindeki koyu tema UI girişlerinin siyah-üstüne-siyah olmasını önle!
                 ui.visuals_mut().override_text_color = Some(pal.text_primary);
                 ui.set_width((base_content_w - 18.0).max(180.0));
+                let before_header = app.doc.page_setup.header_text.clone();
+                let mut changed = false;
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new("Üstbilgi")
@@ -1219,26 +1274,33 @@ fn draw_inline_header_zone(
                             .color(pal.word_blue_bright),
                     );
                     let te_w = (base_content_w - 165.0).max(120.0);
-                    let before_header = app.doc.page_setup.header_text.clone();
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut app.doc.page_setup.header_text)
                             .id(egui::Id::new(("anvilwrite_inline_header_edit", page_num)))
                             .desired_width(te_w)
                             .font(regular_font(10.0 * app.zoom))
                             .text_color(pal.text_primary)
-                            .hint_text("Üstbilgi metni yazın (Ör: Makale Kısa Başlığı)..."),
+                            .hint_text("Üstbilgi metni (ör: {{BASLIK}} — {{TARIH}})..."),
                     );
-                    if resp.changed() {
-                        let after_header = std::mem::replace(&mut app.doc.page_setup.header_text, before_header);
-                        app.snapshot_before_edit();
-                        app.doc.page_setup.header_text = after_header;
-                    }
+                    changed |= resp.changed();
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Kapat (Esc)").clicked() {
+                        let close_r = ui.small_button("Kapat (Esc)");
+                        if close_r.hovered() {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if close_r.clicked() {
                             app.editing_header = false;
                         }
                     });
                 });
+                ui.add_space(3.0);
+                changed |= draw_hf_token_pills(ui, pal, &mut app.doc.page_setup.header_text);
+                if changed {
+                    let after_header =
+                        std::mem::replace(&mut app.doc.page_setup.header_text, before_header);
+                    app.snapshot_before_edit();
+                    app.doc.page_setup.header_text = after_header;
+                }
             });
         return frame_resp.response.rect;
     }
@@ -1260,7 +1322,16 @@ fn draw_inline_header_zone(
         app.context_menu_pos = None;
     }
 
-    let hdr_trimmed = app.doc.page_setup.header_text.trim();
+    let file_name = app
+        .file_path
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str());
+    let hdr_raw = app.doc.page_setup.header_text.trim();
+    let hdr_resolved =
+        app.doc
+            .resolve_header_footer_tokens(hdr_raw, page_num, total_pages, file_name);
+    let hdr_trimmed = hdr_resolved.trim();
     if !suppress_hf && !hdr_trimmed.is_empty() {
         ui.painter().text(
             Pos2::new(h_rect.max.x - 4.0, h_rect.center().y),
@@ -1286,7 +1357,7 @@ fn draw_inline_header_zone(
     h_rect
 }
 
-/// Sayfa altına doğrudan tıklayıp düzenlenebilen MS Word tarzı Altbilgi (Footer) + Sayfa No alanı.
+/// Sayfa altına doğrudan tıklayıp düzenlenebilen Altbilgi (Footer) + Sayfa No alanı.
 #[allow(clippy::too_many_arguments)]
 fn draw_inline_footer_zone(
     app: &mut AnvilWriteApp,
@@ -1308,6 +1379,8 @@ fn draw_inline_footer_zone(
             .show(ui, |ui| {
                 ui.visuals_mut().override_text_color = Some(pal.text_primary);
                 ui.set_width((base_content_w - 18.0).max(180.0));
+                let before_ps = app.doc.page_setup.clone();
+                let mut changed = false;
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         egui::RichText::new("Altbilgi")
@@ -1315,15 +1388,14 @@ fn draw_inline_footer_zone(
                             .color(pal.word_blue_bright),
                     );
                     let te_w = (base_content_w - 315.0).clamp(80.0, (base_content_w - 40.0).max(80.0));
-                    let before_ps = app.doc.page_setup.clone();
-                    let mut changed = ui
+                    changed |= ui
                         .add(
                             egui::TextEdit::singleline(&mut app.doc.page_setup.footer_text)
                                 .id(egui::Id::new(("anvilwrite_inline_footer_edit", page_num)))
                                 .desired_width(te_w)
                                 .font(regular_font(10.0 * app.zoom))
                                 .text_color(pal.text_primary)
-                                .hint_text("Altbilgi metni..."),
+                                .hint_text("Altbilgi metni ({{SAYFA}}, {{TARIH}})..."),
                         )
                         .changed();
                     changed |= ui
@@ -1335,15 +1407,21 @@ fn draw_inline_footer_zone(
                             "İlk Sayfa Farklı",
                         )
                         .changed();
-                    if changed {
-                        let after_ps = std::mem::replace(&mut app.doc.page_setup, before_ps);
-                        app.snapshot_before_edit();
-                        app.doc.page_setup = after_ps;
+                    let close_r = ui.small_button("Kapat");
+                    if close_r.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
-                    if ui.small_button("Kapat").clicked() {
+                    if close_r.clicked() {
                         app.editing_footer = false;
                     }
                 });
+                ui.add_space(3.0);
+                changed |= draw_hf_token_pills(ui, pal, &mut app.doc.page_setup.footer_text);
+                if changed {
+                    let after_ps = std::mem::replace(&mut app.doc.page_setup, before_ps);
+                    app.snapshot_before_edit();
+                    app.doc.page_setup = after_ps;
+                }
             });
         return frame_resp.response.rect;
     }
@@ -1365,20 +1443,30 @@ fn draw_inline_footer_zone(
         app.context_menu_pos = None;
     }
 
+    let file_name = app
+        .file_path
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str());
+    let raw_ft = app.doc.page_setup.footer_text.trim();
+    let resolved_ft =
+        app.doc
+            .resolve_header_footer_tokens(raw_ft, page_num, total_pages, file_name);
+    let has_page_tok = Document::template_has_page_token(raw_ft);
     let footer_str = if suppress_hf {
         String::new()
     } else {
         match (
-            app.doc.page_setup.footer_text.trim().is_empty(),
-            app.doc.page_setup.show_page_numbers,
+            resolved_ft.trim().is_empty(),
+            app.doc.page_setup.show_page_numbers && !has_page_tok,
         ) {
             (false, true) => format!(
                 "{}  —  Sayfa {} / {}",
-                app.doc.page_setup.footer_text.trim(),
+                resolved_ft.trim(),
                 page_num,
                 total_pages
             ),
-            (false, false) => app.doc.page_setup.footer_text.trim().to_string(),
+            (false, false) => resolved_ft.trim().to_string(),
             (true, true) => format!("Sayfa {} / {}", page_num, total_pages),
             (true, false) => String::new(),
         }
@@ -1473,6 +1561,7 @@ fn split_blocks_into_columns(
             Some(Block::Image(im)) => (im.height_pt / 24.0).max(4.0),
             Some(Block::Chart(_)) => 8.0,
             Some(Block::Callout(cb)) => (cb.body.chars().count() as f32 / 40.0).ceil().max(2.5),
+            Some(Block::Shape(_)) => 4.5,
             _ => 1.5,
         })
         .collect();
@@ -1622,6 +1711,12 @@ fn draw_document_blocks(
             }
             Block::Equation(_) => {
                 if let Some(rm) = draw_equation_block(app, ui, pal, idx, content_w, paper_text, is_active) {
+                    action = rm;
+                }
+                continue;
+            }
+            Block::Shape(_) => {
+                if let Some(rm) = draw_shape_block(app, ui, ctx, pal, idx, content_w, is_active) {
                     action = rm;
                 }
                 continue;
@@ -3553,6 +3648,388 @@ fn draw_callout_block(
     if dirty {
         app.snapshot_before_edit();
         app.doc.blocks[idx] = Block::Callout(cb);
+    }
+    act
+}
+
+/// Vektörel Şekil ve Diyagram bloğu (`Block::Shape` — A4 tuval üzerinde etkileşimli vektör çizim + düzenleme araç çubuğu).
+fn draw_shape_block(
+    app: &mut AnvilWriteApp,
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    pal: &WordPalette,
+    idx: usize,
+    content_w: f32,
+    is_active: bool,
+) -> Option<BlockAction> {
+    let mut act = None;
+    let Some(mut sh) = app.doc.blocks[idx].as_shape().cloned() else {
+        return None;
+    };
+    let mut dirty = false;
+
+    ui.add_space(6.0);
+    if is_active && !app.doc.read_only {
+        draw_inline_block_toolbar(ui, pal, |ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new("Şekil:")
+                            .font(bold_font(10.2))
+                            .color(pal.word_blue_bright),
+                    );
+                    for &k in ShapeKind::ALL {
+                        let sel = sh.kind == k;
+                        let r = ui.selectable_label(
+                            sel,
+                            egui::RichText::new(k.label_tr())
+                                .font(if sel { bold_font(10.0) } else { regular_font(10.0) })
+                                .color(if sel { Color32::WHITE } else { pal.text_primary }),
+                        );
+                        if r.hovered() {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if r.clicked() {
+                            sh.kind = k;
+                            let (_, def_h) = k.default_dimensions_pt();
+                            sh.height_pt = def_h;
+                            dirty = true;
+                        }
+                    }
+                    ui.separator();
+                    for &col in &[
+                        ColorRgb::WORD_BLUE,
+                        ColorRgb::new(16, 124, 65),
+                        ColorRgb::new(180, 83, 9),
+                        ColorRgb::new(67, 56, 202),
+                        ColorRgb::new(15, 118, 110),
+                        ColorRgb::new(185, 28, 28),
+                    ] {
+                        let sel = sh.accent == col;
+                        let (sr, sresp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
+                        if sresp.hovered() {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        ui.painter().rect_filled(sr, CornerRadius::same(3), rgb_to_c32(col));
+                        if sel {
+                            ui.painter().rect_stroke(
+                                sr,
+                                CornerRadius::same(3),
+                                Stroke::new(1.8_f32, pal.text_primary),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        if sresp.clicked() {
+                            sh.accent = col;
+                            dirty = true;
+                        }
+                    }
+                    let del_r = ui.small_button("Sil");
+                    if del_r.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if del_r.clicked() {
+                        act = Some(BlockAction::RemoveBlock(idx));
+                    }
+                });
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("Başlık:").font(regular_font(10.0)).color(pal.text_muted));
+                    let r_t = ui.add(
+                        egui::TextEdit::singleline(&mut sh.title)
+                            .id(egui::Id::new(("anvilwrite_shape_title", sh.id)))
+                            .desired_width(150.0)
+                            .font(regular_font(10.5)),
+                    );
+                    let sub_lbl = if sh.kind == ShapeKind::ProcessSteps3 {
+                        "Adımlar (|):"
+                    } else {
+                        "Alt Metin:"
+                    };
+                    ui.label(egui::RichText::new(sub_lbl).font(regular_font(10.0)).color(pal.text_muted));
+                    let r_s = ui.add(
+                        egui::TextEdit::singleline(&mut sh.subtitle)
+                            .id(egui::Id::new(("anvilwrite_shape_sub", sh.id)))
+                            .desired_width(210.0)
+                            .font(regular_font(10.5)),
+                    );
+                    if r_t.changed() || r_s.changed() {
+                        dirty = true;
+                    }
+                });
+            });
+        });
+        ui.add_space(4.0);
+    }
+
+    let box_w = (sh.width_pt * PX_PER_PT * app.zoom)
+        .clamp(180.0, content_w)
+        .min(content_w);
+    let box_h = (sh.height_pt * PX_PER_PT * app.zoom).clamp(64.0, 260.0);
+    let (outer_rect, resp) = ui.allocate_exact_size(Vec2::new(content_w, box_h), Sense::click());
+    let shape_rect = Rect::from_center_size(outer_rect.center(), Vec2::new(box_w, box_h));
+
+    if resp.hovered() {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if resp.clicked() {
+        app.active_block = idx;
+        app.editing_header = false;
+        app.editing_footer = false;
+        app.context_menu_pos = None;
+    }
+    if resp.secondary_clicked() {
+        app.active_block = idx;
+        app.context_menu_pos = resp.interact_pointer_pos();
+        app.context_menu_block = idx;
+    }
+    if is_active
+        && !app.doc.read_only
+        && !ctx.wants_keyboard_input()
+        && ctx.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
+    {
+        act = Some(BlockAction::RemoveBlock(idx));
+    }
+
+    let acc = rgb_to_c32(sh.accent);
+    let tint = Color32::from_rgb(
+        (232u16 + (sh.accent.r as u16 * 23 / 255)).min(255) as u8,
+        (232u16 + (sh.accent.g as u16 * 23 / 255)).min(255) as u8,
+        (232u16 + (sh.accent.b as u16 * 23 / 255)).min(255) as u8,
+    );
+    let dark_ink = Color32::from_rgb(30, 41, 59);
+    let stroke_w = if is_active { 2.0_f32 } else { 1.4_f32 };
+    let painter = ui.painter();
+    let title_str = if sh.title.trim().is_empty() {
+        sh.kind.label_tr()
+    } else {
+        sh.title.trim()
+    };
+    let sub_str = sh.subtitle.trim();
+
+    match sh.kind {
+        ShapeKind::ProcessBox => {
+            painter.rect_filled(shape_rect, CornerRadius::same(8), tint);
+            painter.rect_stroke(
+                shape_rect,
+                CornerRadius::same(8),
+                Stroke::new(stroke_w, acc),
+                egui::StrokeKind::Inside,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(
+                    shape_rect.min,
+                    Pos2::new(shape_rect.min.x + 6.0, shape_rect.max.y),
+                ),
+                CornerRadius { nw: 8, sw: 8, ne: 0, se: 0 },
+                acc,
+            );
+            painter.text(
+                Pos2::new(shape_rect.center().x + 3.0, shape_rect.min.y + box_h * 0.36),
+                egui::Align2::CENTER_CENTER,
+                title_str,
+                bold_font((12.5 * app.zoom).clamp(10.0, 22.0)),
+                acc,
+            );
+            if !sub_str.is_empty() {
+                painter.text(
+                    Pos2::new(shape_rect.center().x + 3.0, shape_rect.min.y + box_h * 0.68),
+                    egui::Align2::CENTER_CENTER,
+                    sub_str,
+                    regular_font((10.5 * app.zoom).clamp(8.5, 18.0)),
+                    dark_ink,
+                );
+            }
+        }
+        ShapeKind::DecisionDiamond => {
+            let c = shape_rect.center();
+            let rx = shape_rect.width() * 0.48;
+            let ry = shape_rect.height() * 0.48;
+            let pts = vec![
+                Pos2::new(c.x, c.y - ry),
+                Pos2::new(c.x + rx, c.y),
+                Pos2::new(c.x, c.y + ry),
+                Pos2::new(c.x - rx, c.y),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                pts,
+                tint,
+                Stroke::new(stroke_w, acc),
+            ));
+            painter.text(
+                Pos2::new(c.x, c.y - 8.0 * app.zoom),
+                egui::Align2::CENTER_CENTER,
+                title_str,
+                bold_font((11.8 * app.zoom).clamp(9.5, 20.0)),
+                acc,
+            );
+            if !sub_str.is_empty() {
+                painter.text(
+                    Pos2::new(c.x, c.y + 11.0 * app.zoom),
+                    egui::Align2::CENTER_CENTER,
+                    sub_str,
+                    regular_font((9.5 * app.zoom).clamp(8.0, 16.0)),
+                    dark_ink,
+                );
+            }
+        }
+        ShapeKind::FlowArrow => {
+            let head_w = (shape_rect.width() * 0.16).clamp(28.0, 60.0);
+            let sx = shape_rect.min.x;
+            let ex = shape_rect.max.x;
+            let shaft_x = ex - head_w;
+            let iy = shape_rect.height() * 0.16;
+            // Shaft + arrowhead çizimi (iki konveks parça ile pürüzsüz dolgu!)
+            let shaft_rect = Rect::from_min_max(
+                Pos2::new(sx, shape_rect.min.y + iy),
+                Pos2::new(shaft_x + 1.0, shape_rect.max.y - iy),
+            );
+            painter.rect_filled(shaft_rect, CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, tint);
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(shaft_x, shape_rect.min.y),
+                    Pos2::new(ex, shape_rect.center().y),
+                    Pos2::new(shaft_x, shape_rect.max.y),
+                ],
+                tint,
+                Stroke::NONE,
+            ));
+            painter.add(egui::Shape::closed_line(
+                vec![
+                    Pos2::new(sx, shape_rect.min.y + iy),
+                    Pos2::new(shaft_x, shape_rect.min.y + iy),
+                    Pos2::new(shaft_x, shape_rect.min.y),
+                    Pos2::new(ex, shape_rect.center().y),
+                    Pos2::new(shaft_x, shape_rect.max.y),
+                    Pos2::new(shaft_x, shape_rect.max.y - iy),
+                    Pos2::new(sx, shape_rect.max.y - iy),
+                ],
+                Stroke::new(stroke_w, acc),
+            ));
+            painter.text(
+                Pos2::new(sx + 16.0, shape_rect.center().y - 9.0 * app.zoom),
+                egui::Align2::LEFT_CENTER,
+                title_str,
+                bold_font((12.0 * app.zoom).clamp(9.5, 20.0)),
+                acc,
+            );
+            if !sub_str.is_empty() {
+                painter.text(
+                    Pos2::new(sx + 16.0, shape_rect.center().y + 9.0 * app.zoom),
+                    egui::Align2::LEFT_CENTER,
+                    sub_str,
+                    regular_font((10.0 * app.zoom).clamp(8.5, 17.0)),
+                    dark_ink,
+                );
+            }
+        }
+        ShapeKind::InfoBanner => {
+            painter.rect_filled(shape_rect, CornerRadius::same(8), tint);
+            let badge_w = 34.0 * app.zoom;
+            let badge_rect = Rect::from_min_max(
+                shape_rect.min,
+                Pos2::new(shape_rect.min.x + badge_w, shape_rect.max.y),
+            );
+            painter.rect_filled(badge_rect, CornerRadius { nw: 8, sw: 8, ne: 0, se: 0 }, acc);
+            painter.rect_stroke(
+                shape_rect,
+                CornerRadius::same(8),
+                Stroke::new(stroke_w, acc),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                badge_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "i",
+                bold_font((15.0 * app.zoom).clamp(11.0, 24.0)),
+                Color32::WHITE,
+            );
+            painter.text(
+                Pos2::new(badge_rect.max.x + 12.0, shape_rect.min.y + box_h * 0.35),
+                egui::Align2::LEFT_CENTER,
+                title_str,
+                bold_font((12.0 * app.zoom).clamp(9.5, 20.0)),
+                acc,
+            );
+            if !sub_str.is_empty() {
+                painter.text(
+                    Pos2::new(badge_rect.max.x + 12.0, shape_rect.min.y + box_h * 0.68),
+                    egui::Align2::LEFT_CENTER,
+                    sub_str,
+                    regular_font((10.2 * app.zoom).clamp(8.5, 17.0)),
+                    dark_ink,
+                );
+            }
+        }
+        ShapeKind::ProcessSteps3 => {
+            let steps = sh.process_steps();
+            let header_h = 20.0 * app.zoom;
+            painter.text(
+                Pos2::new(shape_rect.center().x, shape_rect.min.y + header_h * 0.5),
+                egui::Align2::CENTER_CENTER,
+                title_str,
+                bold_font((11.5 * app.zoom).clamp(9.5, 19.0)),
+                acc,
+            );
+            let gap = 22.0 * app.zoom;
+            let card_w = ((shape_rect.width() - gap * 2.0) / 3.0).max(52.0);
+            let card_top = shape_rect.min.y + header_h + 4.0;
+            let card_h = (shape_rect.max.y - card_top).max(36.0);
+            for (si, step_txt) in steps.iter().enumerate() {
+                let cx = shape_rect.min.x + si as f32 * (card_w + gap);
+                let cr = Rect::from_min_size(Pos2::new(cx, card_top), Vec2::new(card_w, card_h));
+                painter.rect_filled(cr, CornerRadius::same(6), tint);
+                painter.rect_filled(
+                    Rect::from_min_size(cr.min, Vec2::new(card_w, 5.0)),
+                    CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 },
+                    acc,
+                );
+                painter.rect_stroke(
+                    cr,
+                    CornerRadius::same(6),
+                    Stroke::new(stroke_w * 0.85, acc),
+                    egui::StrokeKind::Inside,
+                );
+                painter.with_clip_rect(cr.shrink(4.0)).text(
+                    Pos2::new(cr.center().x, cr.center().y + 2.0),
+                    egui::Align2::CENTER_CENTER,
+                    step_txt,
+                    bold_font((10.2 * app.zoom).clamp(8.5, 16.0)),
+                    dark_ink,
+                );
+                if si < 2 {
+                    let ax0 = cr.max.x + 3.0;
+                    let ax1 = cr.max.x + gap - 3.0;
+                    let ay = cr.center().y;
+                    painter.line_segment([Pos2::new(ax0, ay), Pos2::new(ax1 - 5.0, ay)], Stroke::new(1.8_f32, acc));
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            Pos2::new(ax1, ay),
+                            Pos2::new(ax1 - 6.0, ay - 4.5),
+                            Pos2::new(ax1 - 6.0, ay + 4.5),
+                        ],
+                        acc,
+                        Stroke::NONE,
+                    ));
+                }
+            }
+        }
+    }
+
+    if is_active {
+        painter.rect_stroke(
+            shape_rect.expand(3.0),
+            CornerRadius::same(8),
+            Stroke::new(1.2_f32, pal.word_blue_bright),
+            egui::StrokeKind::Outside,
+        );
+    }
+
+    ui.add_space(6.0);
+    if dirty {
+        app.snapshot_before_edit();
+        app.doc.blocks[idx] = Block::Shape(sh);
     }
     act
 }

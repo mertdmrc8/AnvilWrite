@@ -2,8 +2,8 @@
 
 use anvilwrite_core::{
     merge_all_rows_into_document, merge_document_for_row, Alignment, Block, CalloutKind,
-    CitationStyle, ColorRgb, CrossRefKind, DiffLine, DocumentTemplate, MailMergeData, PageSize,
-    ParagraphStyle, TextRun, TextStyle, Watermark,
+    CitationStyle, ColorRgb, CrossRefKind, DiffLine, Document, DocumentTemplate, MailMergeData,
+    PageSize, ParagraphStyle, ShapeKind, TextRun, TextStyle, Watermark,
 };
 use egui::{Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, Sense, Stroke, Vec2};
 
@@ -36,6 +36,8 @@ pub fn draw_all_modals(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     draw_shortcuts_modal(app, ctx);
     draw_bookmark_modal(app, ctx);
     draw_diff_modal(app, ctx);
+    draw_versions_modal(app, ctx);
+    draw_typography_cleaner_modal(app, ctx);
     draw_password_modals(app, ctx);
     draw_print_modal(app, ctx);
     draw_settings_modal(app, ctx);
@@ -406,19 +408,67 @@ fn draw_header_footer_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
             changed |= ui
                 .add(
                     egui::TextEdit::singleline(&mut app.doc.page_setup.header_text)
-                        .hint_text("Ör: Anvil Forge — Kurumsal Rapor")
+                        .hint_text("Ör: {{BASLIK}} — {{TARIH}}")
                         .desired_width(360.0),
                 )
                 .changed();
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+                for &(lbl, tok) in &[
+                    ("Sayfa X/Y", "Sayfa {{SAYFA}} / {{TOPLAM_SAYFA}}"),
+                    ("Tarih", "{{TARIH}}"),
+                    ("Başlık", "{{BASLIK}}"),
+                    ("Yazar", "{{YAZAR}}"),
+                    ("Dosya", "{{DOSYA}}"),
+                ] {
+                    let r = ui.small_button(lbl);
+                    if r.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if r.clicked() {
+                        if !app.doc.page_setup.header_text.is_empty()
+                            && !app.doc.page_setup.header_text.ends_with(' ')
+                        {
+                            app.doc.page_setup.header_text.push_str("  ");
+                        }
+                        app.doc.page_setup.header_text.push_str(tok);
+                        changed = true;
+                    }
+                }
+            });
             ui.add_space(6.0);
             ui.label(egui::RichText::new("Altbilgi Metni:").font(bold_font(11.5)));
             changed |= ui
                 .add(
                     egui::TextEdit::singleline(&mut app.doc.page_setup.footer_text)
-                        .hint_text("Ör: Gizli Belge")
+                        .hint_text("Ör: {{YAZAR}} — Sayfa {{SAYFA}} / {{TOPLAM_SAYFA}}")
                         .desired_width(360.0),
                 )
                 .changed();
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+                for &(lbl, tok) in &[
+                    ("Sayfa X/Y", "Sayfa {{SAYFA}} / {{TOPLAM_SAYFA}}"),
+                    ("Tarih", "{{TARIH}}"),
+                    ("Başlık", "{{BASLIK}}"),
+                    ("Yazar", "{{YAZAR}}"),
+                    ("Dosya", "{{DOSYA}}"),
+                ] {
+                    let r = ui.small_button(lbl);
+                    if r.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if r.clicked() {
+                        if !app.doc.page_setup.footer_text.is_empty()
+                            && !app.doc.page_setup.footer_text.ends_with(' ')
+                        {
+                            app.doc.page_setup.footer_text.push_str("  ");
+                        }
+                        app.doc.page_setup.footer_text.push_str(tok);
+                        changed = true;
+                    }
+                }
+            });
             ui.add_space(6.0);
             changed |= ui
                 .checkbox(
@@ -1124,6 +1174,26 @@ fn draw_live_template_a4_preview(ui: &mut egui::Ui, doc: &anvilwrite_core::Docum
                                     .font(bold_font(9.0))
                                     .color(ink),
                             );
+                        }
+                        Block::Shape(sh) => {
+                            let acc = Color32::from_rgb(sh.accent.r, sh.accent.g, sh.accent.b);
+                            Frame::new()
+                                .fill(Color32::from_rgb(241, 245, 252))
+                                .stroke(Stroke::new(0.8_f32, acc))
+                                .corner_radius(CornerRadius::same(3))
+                                .inner_margin(Margin::symmetric(6, 4))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "[{}] {}",
+                                            sh.kind.label_tr(),
+                                            sh.title
+                                        ))
+                                        .font(bold_font(8.0))
+                                        .color(acc),
+                                    );
+                                });
+                            ui.add_space(4.0);
                         }
                     }
                 }
@@ -2471,6 +2541,9 @@ fn draw_tell_me_palette(app: &mut AnvilWriteApp, ctx: &egui::Context) {
         ("settings", "AnvilWrite Seçenekleri ve Temalar", "Ctrl+,"),
         ("shortcuts", "Klavye Kısayolları Rehberi", "F1"),
         ("anvilgrid_table", "AnvilGrid Canlı Bağlı Tablo Ekle", "Ekle"),
+        ("versions", "Sürüm Geçmişi ve Anlık Görüntüler", "Gözden Geçir"),
+        ("typography_cleaner", "Akıllı Belge ve Tipografi Temizleyici", "Gözden Geçir"),
+        ("shape", "Vektörel Şekil / Diyagram Ekle", "Ekle"),
         ("feedback", "Sorun Bildir / Geri Bildirim Gönder", "Yardım"),
     ];
 
@@ -2640,6 +2713,14 @@ fn draw_tell_me_palette(app: &mut AnvilWriteApp, ctx: &egui::Context) {
             }
             "watermark" => app.show_watermark_modal = true,
             "spellcheck" => app.run_spellcheck_and_open(),
+            "versions" => app.open_versions_modal(),
+            "typography_cleaner" => app.show_typography_cleaner_modal = true,
+            "shape" => {
+                app.snapshot_before_edit();
+                let next = app.doc.insert_shape_after(app.active_block, ShapeKind::ProcessBox);
+                app.active_block = next;
+                app.status_message = "Vektörel şekil bloğu eklendi.".to_string();
+            }
             "mail_merge" => app.show_mail_merge_modal = true,
             "find" => {
                 app.show_find_replace = true;
@@ -2874,6 +2955,509 @@ fn draw_diff_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
         });
     if !open {
         app.show_diff_modal = false;
+    }
+}
+
+/// Canlı Belge Sürüm Geçmişi ve Anlık Görüntü (Snapshot) Karşılaştırma penceresi.
+fn draw_versions_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_versions_modal {
+        return;
+    }
+    let pal = app.palette();
+    let screen = ctx.screen_rect();
+    let modal_w = (screen.width() - 48.0).clamp(520.0, 760.0);
+    let list_w = (modal_w * 0.34).clamp(185.0, 248.0);
+    let diff_w = (modal_w - list_w - 28.0).max(260.0);
+    let body_h = (screen.height() - 210.0).clamp(210.0, 340.0);
+
+    let mut open = true;
+    let mut trigger_save = false;
+    let mut trigger_select: Option<String> = None;
+    let mut trigger_restore: Option<String> = None;
+    let mut trigger_delete: Option<String> = None;
+
+    let resp = egui::Window::new("Sürüm Geçmişi ve Anlık Görüntüler")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .auto_sized()
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(modal_w);
+
+            // Üst anlık görüntü kaydetme çubuğu
+            Frame::new()
+                .fill(pal.input_bg)
+                .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Yeni Anlık Görüntü:")
+                                .font(bold_font(11.0))
+                                .color(pal.text_primary),
+                        );
+                        let te_w = (modal_w - 310.0).max(160.0);
+                        let te = ui.add(
+                            egui::TextEdit::singleline(&mut app.version_label_draft)
+                                .desired_width(te_w)
+                                .hint_text("Ör: Taslak 1, Hakem Öncesi, Final..."),
+                        );
+                        if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            trigger_save = true;
+                        }
+                        if fluent_primary_btn(ui, &pal, "Anlık Görüntü Kaydet").clicked() {
+                            trigger_save = true;
+                        }
+                    });
+                });
+
+            ui.add_space(8.0);
+
+            // İki sütunlu sürüm listesi + canlı fark (diff) görünümü
+            ui.horizontal_top(|ui| {
+                // Sol sütun: Kayıtlı sürümler listesi
+                Frame::new()
+                    .fill(pal.ribbon_card_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(list_w);
+                        ui.set_min_height(body_h);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Kayıtlı Sürümler ({} / {})",
+                                    app.version_snapshots.len(),
+                                    crate::versions::MAX_VERSION_SNAPSHOTS
+                                ))
+                                .font(bold_font(11.0))
+                                .color(pal.word_blue_bright),
+                            );
+                        });
+                        ui.separator();
+                        if app.version_snapshots.is_empty() {
+                            ui.add_space(12.0);
+                            ui.label(
+                                egui::RichText::new(
+                                    "Henüz kayıtlı sürüm yok. Yukarıdan bu belgenin bir anlık görüntüsünü kaydedebilirsiniz.",
+                                )
+                                .font(regular_font(10.5))
+                                .color(pal.text_muted),
+                            );
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .id_salt("anvilwrite_versions_list_scroll")
+                                .max_height(body_h - 32.0)
+                                .show(ui, |ui| {
+                                    for (_, snap) in &app.version_snapshots {
+                                        let is_sel = app.selected_version_id.as_deref()
+                                            == Some(snap.id.as_str());
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            Vec2::new(list_w - 8.0, 48.0),
+                                            Sense::click(),
+                                        );
+                                        if resp.hovered() {
+                                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+                                        let fill = if is_sel {
+                                            pal.btn_active_bg
+                                        } else if resp.hovered() {
+                                            pal.btn_hover_bg
+                                        } else {
+                                            pal.input_bg
+                                        };
+                                        let stroke = if is_sel {
+                                            Stroke::new(1.3_f32, pal.word_blue_bright)
+                                        } else {
+                                            Stroke::new(0.8_f32, pal.ribbon_border)
+                                        };
+                                        ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
+                                        ui.painter().rect_stroke(
+                                            rect,
+                                            CornerRadius::same(5),
+                                            stroke,
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        ui.painter()
+                                            .with_clip_rect(rect.shrink2(Vec2::new(6.0, 2.0)))
+                                            .text(
+                                                Pos2::new(rect.min.x + 8.0, rect.min.y + 15.0),
+                                                Align2::LEFT_CENTER,
+                                                &snap.label,
+                                                bold_font(11.0),
+                                                if is_sel {
+                                                    pal.word_blue_bright
+                                                } else {
+                                                    pal.text_primary
+                                                },
+                                            );
+                                        ui.painter()
+                                            .with_clip_rect(rect.shrink2(Vec2::new(6.0, 2.0)))
+                                            .text(
+                                                Pos2::new(rect.min.x + 8.0, rect.min.y + 33.0),
+                                                Align2::LEFT_CENTER,
+                                                format!(
+                                                    "{}  ·  {} sözcük, {} blok",
+                                                    snap.timestamp_str,
+                                                    snap.word_count,
+                                                    snap.block_count
+                                                ),
+                                                regular_font(9.5),
+                                                pal.text_muted,
+                                            );
+                                        if resp.clicked() {
+                                            trigger_select = Some(snap.id.clone());
+                                        }
+                                        ui.add_space(4.0);
+                                    }
+                                });
+                        }
+                    });
+
+                ui.add_space(6.0);
+
+                // Sağ sütun: Seçili sürüm ile güncel belgenin satır bazlı farkı (Diff)
+                Frame::new()
+                    .fill(pal.ribbon_card_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(diff_w);
+                        ui.set_min_height(body_h);
+                        let selected_snap = app.selected_version_id.as_deref().and_then(|id| {
+                            app.version_snapshots
+                                .iter()
+                                .find(|(_, s)| s.id == id)
+                                .map(|(_, s)| s.clone())
+                        });
+                        if let Some(snap) = selected_snap {
+                            let added = app
+                                .version_diff_cache
+                                .iter()
+                                .filter(|d| {
+                                    matches!(d, DiffLine::Added(_) | DiffLine::Modified { .. })
+                                })
+                                .count();
+                            let removed = app
+                                .version_diff_cache
+                                .iter()
+                                .filter(|d| {
+                                    matches!(d, DiffLine::Removed(_) | DiffLine::Modified { .. })
+                                })
+                                .count();
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(format!("Fark: \"{}\" -> Güncel Belge", snap.label))
+                                        .font(bold_font(11.0))
+                                        .color(pal.text_primary),
+                                );
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!("+{} / -{}", added, removed))
+                                            .font(bold_font(10.5))
+                                            .color(pal.word_blue_bright),
+                                    );
+                                });
+                            });
+                            ui.separator();
+                            egui::ScrollArea::vertical()
+                                .id_salt("anvilwrite_versions_diff_scroll")
+                                .max_height(body_h - 72.0)
+                                .show(ui, |ui| {
+                                    if added == 0 && removed == 0 {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Seçili sürüm güncel belge ile birebir aynı.",
+                                            )
+                                            .font(regular_font(10.8))
+                                            .color(Color32::from_rgb(34, 197, 94)),
+                                        );
+                                        ui.add_space(4.0);
+                                    }
+                                    for line in &app.version_diff_cache {
+                                        match line {
+                                            DiffLine::Unchanged(s) => {
+                                                ui.label(
+                                                    egui::RichText::new(format!("  {}", s))
+                                                        .font(regular_font(10.2))
+                                                        .color(pal.text_muted),
+                                                );
+                                            }
+                                            DiffLine::Added(s) => {
+                                                ui.label(
+                                                    egui::RichText::new(format!("+ {}", s))
+                                                        .font(bold_font(10.2))
+                                                        .color(Color32::from_rgb(22, 163, 74)),
+                                                );
+                                            }
+                                            DiffLine::Removed(s) => {
+                                                ui.label(
+                                                    egui::RichText::new(format!("- {}", s))
+                                                        .font(bold_font(10.2))
+                                                        .color(Color32::from_rgb(220, 38, 38)),
+                                                );
+                                            }
+                                            DiffLine::Modified { left, right } => {
+                                                ui.label(
+                                                    egui::RichText::new(format!("- {}", left))
+                                                        .font(bold_font(10.2))
+                                                        .color(Color32::from_rgb(220, 38, 38)),
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(format!("+ {}", right))
+                                                        .font(bold_font(10.2))
+                                                        .color(Color32::from_rgb(22, 163, 74)),
+                                                );
+                                            }
+                                        }
+                                    }
+                                });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                if fluent_primary_btn(ui, &pal, "Bu Sürüme Geri Dön").clicked() {
+                                    trigger_restore = Some(snap.id.clone());
+                                }
+                                ui.add_space(6.0);
+                                if fluent_danger_btn(ui, &pal, "Sil").clicked() {
+                                    trigger_delete = Some(snap.id.clone());
+                                }
+                            });
+                        } else {
+                            ui.label(
+                                egui::RichText::new("Fark Önizlemesi")
+                                    .font(bold_font(11.0))
+                                    .color(pal.text_primary),
+                            );
+                            ui.separator();
+                            ui.label(
+                                egui::RichText::new(
+                                    "Karşılaştırmak veya geri dönmek için soldan bir sürüm seçin.",
+                                )
+                                .font(regular_font(10.8))
+                                .color(pal.text_muted),
+                            );
+                        }
+                    });
+            });
+
+            ui.add_space(8.0);
+            modal_footer_row(ui, |ui| {
+                if fluent_secondary_btn(ui, &pal, "Kapat").clicked() {
+                    app.show_versions_modal = false;
+                }
+            });
+        });
+
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
+    if trigger_save {
+        let lbl = app.version_label_draft.clone();
+        if let Err(e) = app.save_current_version_snapshot(&lbl) {
+            app.status_message = e;
+        }
+    }
+    if let Some(id) = trigger_select {
+        app.select_version_snapshot(&id);
+    }
+    if let Some(id) = trigger_restore {
+        app.restore_version_snapshot(&id);
+    }
+    if let Some(id) = trigger_delete {
+        app.delete_version_snapshot_by_id(&id);
+    }
+    if !open {
+        app.show_versions_modal = false;
+    }
+}
+
+/// Akıllı Belge & Tipografi Temizleyici penceresi (`Gözden Geçir → Belgeyi Temizle`).
+fn draw_typography_cleaner_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_typography_cleaner_modal {
+        return;
+    }
+    let pal = app.palette();
+    let report = app.doc.audit_typography();
+    let mut open = true;
+    let mut trigger_clean = false;
+
+    let resp = egui::Window::new("Belge Temizleyici")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .auto_sized()
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(470.0);
+
+            // Özet durum kartı
+            let total = report.total_issues();
+            let (badge_bg, badge_fg, summary_txt) = if total == 0 {
+                (
+                    Color32::from_rgba_unmultiplied(22, 163, 74, 28),
+                    Color32::from_rgb(22, 163, 74),
+                    "Belge tipografisi tertemiz — düzeltilecek öğe bulunmadı.".to_string(),
+                )
+            } else {
+                (
+                    Color32::from_rgba_unmultiplied(24, 90, 189, 24),
+                    pal.word_blue_bright,
+                    format!(
+                        "Toplam {} tipografi ve biçim iyileştirmesi tespit edildi (Kod blokları korunur).",
+                        total
+                    ),
+                )
+            };
+            Frame::new()
+                .fill(badge_bg)
+                .stroke(Stroke::new(1.0_f32, badge_fg.gamma_multiply(0.45)))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.set_width(448.0);
+                    ui.label(
+                        egui::RichText::new(summary_txt)
+                            .font(bold_font(11.0))
+                            .color(badge_fg),
+                    );
+                });
+
+            ui.add_space(8.0);
+
+            let rows: [(&str, &str, usize, &mut bool); 5] = [
+                (
+                    "Çoklu Ardışık Boşluklar",
+                    "\"  \" ardışık boşluklarını tek boşluğa indirger",
+                    report.multiple_spaces,
+                    &mut app.typography_clean_opts.fix_multiple_spaces,
+                ),
+                (
+                    "Paragraf Sonu Boşlukları",
+                    "Satır/paragraf sonundaki gereksiz boşluk ve sekmeleri temizler",
+                    report.trailing_whitespace,
+                    &mut app.typography_clean_opts.fix_trailing_whitespace,
+                ),
+                (
+                    "Düz Çift Tırnaklar (\"...\")",
+                    "Türkçe tipografik tırnaklara (“…”) dönüştürür",
+                    report.straight_quotes,
+                    &mut app.typography_clean_opts.fix_straight_quotes,
+                ),
+                (
+                    "Çift Tire (--) ve Üç Nokta (...)",
+                    "Uzun çizgi (—) ve tipografik üç nokta (…) karakterine çevirir",
+                    report.dashes_and_ellipsis,
+                    &mut app.typography_clean_opts.fix_dashes_and_ellipsis,
+                ),
+                (
+                    "Ardışık Boş Paragraflar",
+                    "Birden fazla boş paragrafı en fazla 1 boş satıra indirger",
+                    report.consecutive_empty_paragraphs,
+                    &mut app.typography_clean_opts.fix_consecutive_empty_paragraphs,
+                ),
+            ];
+
+            let mut selected_count = 0usize;
+            for (title, desc, count, flag) in rows {
+                if *flag {
+                    selected_count += count;
+                }
+                Frame::new()
+                    .fill(pal.input_bg)
+                    .stroke(Stroke::new(0.8_f32, pal.ribbon_border))
+                    .corner_radius(CornerRadius::same(5))
+                    .inner_margin(Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.set_width(448.0);
+                        ui.horizontal(|ui| {
+                            let cb = ui.checkbox(flag, "");
+                            if cb.hovered() {
+                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.label(
+                                    egui::RichText::new(title)
+                                        .font(bold_font(11.0))
+                                        .color(pal.text_primary),
+                                );
+                                ui.label(
+                                    egui::RichText::new(desc)
+                                        .font(regular_font(9.8))
+                                        .color(pal.text_muted),
+                                );
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let (pill_bg, pill_fg) = if count > 0 {
+                                    (
+                                        Color32::from_rgba_unmultiplied(24, 90, 189, 28),
+                                        pal.word_blue_bright,
+                                    )
+                                } else {
+                                    (
+                                        Color32::from_rgba_unmultiplied(100, 116, 139, 24),
+                                        pal.text_muted,
+                                    )
+                                };
+                                Frame::new()
+                                    .fill(pill_bg)
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::symmetric(8, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!("{} adet", count))
+                                                .font(bold_font(10.0))
+                                                .color(pill_fg),
+                                        );
+                                    });
+                            });
+                        });
+                    });
+                ui.add_space(4.0);
+            }
+
+            ui.add_space(6.0);
+            modal_footer_row(ui, |ui| {
+                let btn_lbl = if selected_count > 0 {
+                    format!("Seçilenleri Temizle ({})", selected_count)
+                } else {
+                    "Seçilenleri Temizle".to_string()
+                };
+                let clean_r = ui.add_enabled(
+                    selected_count > 0 && !app.doc.read_only,
+                    egui::Button::new(
+                        egui::RichText::new(btn_lbl)
+                            .font(bold_font(11.5))
+                            .color(Color32::WHITE),
+                    )
+                    .fill(pal.word_blue)
+                    .corner_radius(CornerRadius::same(5))
+                    .min_size(Vec2::new(156.0, 28.0)),
+                );
+                if clean_r.hovered() && selected_count > 0 {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if clean_r.clicked() {
+                    trigger_clean = true;
+                }
+                if fluent_secondary_btn(ui, &pal, "Kapat").clicked() {
+                    app.show_typography_cleaner_modal = false;
+                }
+            });
+        });
+
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
+    if trigger_clean {
+        app.apply_typography_cleanup();
+    }
+    if !open {
+        app.show_typography_cleaner_modal = false;
     }
 }
 
@@ -4797,15 +5381,29 @@ fn draw_real_print_page_preview(
     }
     let suppress_hf = page_num == 1 && app.doc.page_setup.different_first_page;
 
-    // Gerçek Üstbilgi (yalnızca belgede varsa!)
+    let print_file_name: Option<String> = app
+        .file_path
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .map(str::to_string);
+    // Gerçek Üstbilgi (dinamik alan tokenları çözümlü!)
     if !suppress_hf && !app.doc.page_setup.header_text.trim().is_empty() {
-        painter.text(
-            Pos2::new(inner.max.x, paper_rect.min.y + pad_y * 0.48),
-            Align2::RIGHT_CENTER,
+        let resolved_hdr = app.doc.resolve_header_footer_tokens(
             app.doc.page_setup.header_text.trim(),
-            regular_font(6.8),
-            Color32::from_gray(120),
+            page_num,
+            total_pages,
+            print_file_name.as_deref(),
         );
+        if !resolved_hdr.trim().is_empty() {
+            painter.text(
+                Pos2::new(inner.max.x, paper_rect.min.y + pad_y * 0.48),
+                Align2::RIGHT_CENTER,
+                resolved_hdr.trim(),
+                regular_font(6.8),
+                Color32::from_gray(120),
+            );
+        }
     }
 
     // Sayfadaki henüz açılmamış görsellerin GPU dokularını baskı önizlemeden önce tembel yükle!
@@ -5051,18 +5649,72 @@ fn draw_real_print_page_preview(
                 inner_painter.text(er.center(), Align2::CENTER_CENTER, eq.pretty_unicode(), bold_font(7.0), Color32::from_rgb(24, 28, 34));
                 y += h + 5.0;
             }
+            Block::Shape(sh) => {
+                let h = (sh.height_pt * scale * 0.72).clamp(24.0, 56.0);
+                let sr = Rect::from_min_size(Pos2::new(inner.min.x + 8.0, y), Vec2::new((inner.width() - 16.0).max(40.0), h));
+                let acc = Color32::from_rgb(sh.accent.r, sh.accent.g, sh.accent.b);
+                let tint = Color32::from_rgb(
+                    (232u16 + (sh.accent.r as u16 * 23 / 255)).min(255) as u8,
+                    (232u16 + (sh.accent.g as u16 * 23 / 255)).min(255) as u8,
+                    (232u16 + (sh.accent.b as u16 * 23 / 255)).min(255) as u8,
+                );
+                match sh.kind {
+                    ShapeKind::DecisionDiamond => {
+                        let c = sr.center();
+                        inner_painter.add(egui::Shape::convex_polygon(
+                            vec![
+                                Pos2::new(c.x, sr.min.y),
+                                Pos2::new(sr.max.x, c.y),
+                                Pos2::new(c.x, sr.max.y),
+                                Pos2::new(sr.min.x, c.y),
+                            ],
+                            tint,
+                            Stroke::new(0.8_f32, acc),
+                        ));
+                    }
+                    ShapeKind::ProcessSteps3 => {
+                        let gap = 6.0;
+                        let cw = ((sr.width() - gap * 2.0) / 3.0).max(16.0);
+                        for i in 0..3 {
+                            let cr = Rect::from_min_size(Pos2::new(sr.min.x + i as f32 * (cw + gap), sr.min.y), Vec2::new(cw, h));
+                            inner_painter.rect_filled(cr, CornerRadius::same(2), tint);
+                            inner_painter.rect_stroke(cr, CornerRadius::same(2), Stroke::new(0.7_f32, acc), egui::StrokeKind::Inside);
+                        }
+                    }
+                    _ => {
+                        inner_painter.rect_filled(sr, CornerRadius::same(3), tint);
+                        inner_painter.rect_stroke(sr, CornerRadius::same(3), Stroke::new(0.8_f32, acc), egui::StrokeKind::Inside);
+                    }
+                }
+                inner_painter.text(
+                    sr.center(),
+                    Align2::CENTER_CENTER,
+                    if sh.title.trim().is_empty() { sh.kind.label_tr() } else { sh.title.trim() },
+                    bold_font(6.0),
+                    acc,
+                );
+                y += h + 5.0;
+            }
             Block::PageBreak => {}
         }
     }
 
-    // Gerçek Altbilgi ve Sayfa Numarası (pad_b kullanarak alt kenara tam hizalı!)
+    // Gerçek Altbilgi ve Sayfa Numarası (dinamik alan tokenları çözümlü!)
     if !suppress_hf {
+        let raw_ft = app.doc.page_setup.footer_text.trim();
+        let resolved_ft = app.doc.resolve_header_footer_tokens(
+            raw_ft,
+            page_num,
+            total_pages,
+            print_file_name.as_deref(),
+        );
+        let has_page_tok = Document::template_has_page_token(raw_ft);
         let ftr = match (
-            app.doc.page_setup.footer_text.trim().is_empty(),
-            app.doc.page_setup.show_page_numbers,
+            resolved_ft.trim().is_empty(),
+            app.doc.page_setup.show_page_numbers && !has_page_tok,
         ) {
-            (false, true) => format!("{} — Sayfa {} / {}", app.doc.page_setup.footer_text.trim(), page_num, total_pages),
-            (false, false) => app.doc.page_setup.footer_text.trim().to_string(),
+            (false, true) => format!("{} — Sayfa {} / {}", resolved_ft.trim(), page_num, total_pages),
+            (false, false) => resolved_ft.trim().to_string(),
             (true, true) => format!("Sayfa {} / {}", page_num, total_pages),
             (true, false) => String::new(),
         };

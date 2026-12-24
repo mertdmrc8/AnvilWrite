@@ -2427,7 +2427,11 @@ fn test_v370_multicolumn_snippets_crossref_atesman_grid_bridge_and_feedback() {
         app.settings.theme.label_tr(),
         app.ram_mb,
     );
-    assert!(fb_md.contains("AnvilWrite v3.7.0"), "fb_md={}", fb_md);
+    assert!(
+        fb_md.contains(&format!("AnvilWrite v{}", crate::updater::CURRENT_VERSION)),
+        "fb_md={}",
+        fb_md
+    );
     assert!(fb_md.contains("Windows"));
     assert!(fb_md.contains("multisampling=0"));
     let gh_url = crate::modals::build_github_issue_url(
@@ -2500,4 +2504,212 @@ fn test_v370_multicolumn_snippets_crossref_atesman_grid_bridge_and_feedback() {
         run_frame_at(&mut app, &ctx, Vec2::new(920.0, 560.0));
     }
     app.show_settings = false;
+}
+
+#[test]
+fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
+    use anvilwrite_core::{Block, DiffLine, ShapeKind};
+    use crate::app::ActivePopup;
+    use crate::versions::{
+        delete_version_snapshot, list_version_snapshots_in_dir, load_version_snapshot_from_path,
+        save_version_snapshot_to_dir, MAX_VERSION_SNAPSHOTS,
+    };
+
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.8.0");
+
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let ver_dir = tmp_dir.path().join("versions_test");
+    app.version_dir_override = Some(ver_dir.clone());
+
+    // ── 1. Canlı Belge Sürüm Geçmişi / Anlık Görüntüler (Max 25 budama + canlı diff + Undo destekli geri dönüş) ──
+    app.doc.title = "AnvilWrite v3.8.0 Raporu".to_string();
+    app.doc.author = "Dr. Mert Kaya".to_string();
+    app.doc.blocks.clear();
+    app.doc.push_paragraph("Birinci taslak satırı.", ParagraphStyle::Normal);
+
+    let snap1 = app.save_current_version_snapshot("Taslak 1").unwrap();
+    assert_eq!(snap1.label, "Taslak 1");
+    assert_eq!(snap1.block_count, 1);
+
+    // Belgeyi değiştirip ikinci anlık görüntü al ve canlı diff'i doğrula
+    app.doc.push_paragraph("Hakem sonrası eklenen ikinci satır.", ParagraphStyle::Normal);
+    app.open_versions_modal();
+    app.select_version_snapshot(&snap1.id);
+    assert!(
+        app.version_diff_cache
+            .iter()
+            .any(|d| matches!(d, DiffLine::Added(s) if s.contains("Hakem sonrası"))),
+        "Canlı diff eklenen satırı göstermeli: {:?}",
+        app.version_diff_cache
+    );
+    // Sürüm Geçmişi modalı hem 1360x820 hem 920x560 boyutunda paniksiz çizilmeli
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    run_frame_at(&mut app, &ctx, Vec2::new(920.0, 560.0));
+    assert!(app.telemetry.last_modal_rect.is_some());
+
+    // Geri dön -> belge eski haline dönmeli, Ctrl+Z (undo) ile geri alınabilmeli!
+    assert!(app.restore_version_snapshot(&snap1.id));
+    assert_eq!(app.doc.blocks.len(), 1);
+    assert!(!app.doc.to_plain_text().contains("Hakem sonrası"));
+    app.undo();
+    assert_eq!(app.doc.blocks.len(), 2, "Sürüm geri yükleme işlemi Undo ile geri alınabilmeli!");
+    assert!(app.doc.to_plain_text().contains("Hakem sonrası"));
+
+    // Tek tek yükle + sil + 27 anlık görüntüde max 25 sınırı testi
+    let listed = list_version_snapshots_in_dir(&ver_dir);
+    assert_eq!(listed.len(), 1);
+    let loaded_snap = load_version_snapshot_from_path(&listed[0].0).unwrap();
+    assert_eq!(loaded_snap.id, snap1.id);
+    delete_version_snapshot(&listed[0].0).unwrap();
+    assert!(list_version_snapshots_in_dir(&ver_dir).is_empty());
+
+    for i in 1..=(MAX_VERSION_SNAPSHOTS + 3) {
+        save_version_snapshot_to_dir(&ver_dir, &app.doc, &format!("Sürüm {}", i)).unwrap();
+    }
+    let after_cap = list_version_snapshots_in_dir(&ver_dir);
+    assert_eq!(
+        after_cap.len(),
+        MAX_VERSION_SNAPSHOTS,
+        "Klasörde en fazla {} anlık görüntü tutulmalı",
+        MAX_VERSION_SNAPSHOTS
+    );
+    assert_eq!(after_cap[0].1.label, format!("Sürüm {}", MAX_VERSION_SNAPSHOTS + 3));
+    app.show_versions_modal = false;
+
+    // ── 2. Akıllı Belge & Tipografi Temizleyici + Modal + Undo ──
+    app.doc.blocks.clear();
+    app.doc.push_paragraph(
+        "Akıllı  temizlik   \"harika\" -- çalışıyor...   ",
+        ParagraphStyle::Normal,
+    );
+    app.doc.push_paragraph("", ParagraphStyle::Normal);
+    app.doc.push_paragraph("", ParagraphStyle::Normal);
+    app.doc.push_paragraph("İkinci paragraf.", ParagraphStyle::Normal);
+
+    let audit_before = app.doc.audit_typography();
+    assert!(audit_before.total_issues() >= 6);
+
+    app.show_typography_cleaner_modal = true;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    run_frame_at(&mut app, &ctx, Vec2::new(920.0, 560.0));
+    assert!(app.telemetry.last_modal_rect.is_some());
+
+    let fixed_cnt = app.apply_typography_cleanup();
+    assert!(fixed_cnt >= 6);
+    assert_eq!(
+        app.doc.blocks[0].as_paragraph().unwrap().plain_text(),
+        "Akıllı temizlik “harika” — çalışıyor…"
+    );
+    assert_eq!(app.doc.audit_typography().total_issues(), 0);
+    // Undo ile eski kirli metne dönebilmeli!
+    app.undo();
+    assert!(app.doc.audit_typography().total_issues() >= 6);
+    app.redo();
+    assert_eq!(app.doc.audit_typography().total_issues(), 0);
+    app.show_typography_cleaner_modal = false;
+
+    // ── 3. Dinamik Üstbilgi / Altbilgi Alan Tokenları (Tuval, Baskı Önizleme, PDF, DOCX, HTML) ──
+    app.doc.page_setup.header_text = "{{BASLIK}} | {{YAZAR}} | {{TARIH}}".to_string();
+    app.doc.page_setup.footer_text = "{{DOSYA}} — Sayfa {{SAYFA}} / {{TOPLAM_SAYFA}}".to_string();
+    app.editing_header = true;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    app.editing_header = false;
+    app.editing_footer = true;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    app.editing_footer = false;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+
+    // ── 4. Vektörel Şekil & Diyagram Blokları (5 tür + tuval + ShapePicker + Del + PDF/DOCX/ODT/HTML/RTF) ──
+    app.active_tab = RibbonTab::Insert;
+    app.active_popup = ActivePopup::ShapePicker;
+    app.popup_anchor = Pos2::new(360.0, 130.0);
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    app.active_popup = ActivePopup::None;
+
+    let mut last_shape_idx = 0usize;
+    for &kind in ShapeKind::ALL {
+        let idx = app.doc.insert_shape_after(app.doc.blocks.len() - 1, kind);
+        assert!(matches!(app.doc.blocks[idx], Block::Shape(_)));
+        app.active_block = idx;
+        last_shape_idx = idx;
+        run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    }
+
+    // Print Preview (dinamik üst/altbilgi + vektörel şekiller)
+    app.show_print_modal = true;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    assert!(app.telemetry.last_print_paper_rect.is_some());
+    app.show_print_modal = false;
+
+    // PDF, DOCX, ODT, HTML ve RTF dışa aktarma doğrulaması
+    let pdf_p = tmp_dir.path().join("v380_export.pdf");
+    let docx_p = tmp_dir.path().join("v380_export.docx");
+    let odt_p = tmp_dir.path().join("v380_export.odt");
+    let html_p = tmp_dir.path().join("v380_export.html");
+    let rtf_p = tmp_dir.path().join("v380_export.rtf");
+
+    anvilwrite_io::save_document(&app.doc, &pdf_p).unwrap();
+    anvilwrite_io::save_document(&app.doc, &docx_p).unwrap();
+    anvilwrite_io::save_document(&app.doc, &odt_p).unwrap();
+    anvilwrite_io::save_document(&app.doc, &html_p).unwrap();
+    anvilwrite_io::save_document(&app.doc, &rtf_p).unwrap();
+
+    // PDF: dinamik tokenlar çözümlenmiş olmalı ve şekil metinleri yer almalı
+    let pdf_raw = String::from_utf8_lossy(&std::fs::read(&pdf_p).unwrap()).into_owned();
+    assert!(!pdf_raw.contains("{{BASLIK}}") && !pdf_raw.contains("{{SAYFA}}"));
+    assert!(pdf_raw.contains("v3.8.0_export.pdf") || pdf_raw.contains("v380_export.pdf"));
+    assert!(pdf_raw.contains("AnvilWrite v3.8.0 Raporu"));
+
+    // HTML: dinamik tokenlar çözümlenmiş + 5 SVG şekil blokları yer almalı
+    let html_s = std::fs::read_to_string(&html_p).unwrap();
+    assert!(!html_s.contains("{{BASLIK}}") && !html_s.contains("{{SAYFA}}"));
+    assert!(html_s.contains("AnvilWrite v3.8.0 Raporu"));
+    assert!(html_s.contains("Dr. Mert Kaya"));
+    assert!(html_s.contains("v380_export.html"));
+    assert!(html_s.contains("<svg viewBox=\"0 0 520 120\""));
+    assert!(html_s.contains("1. Planlama") && html_s.contains("3. Değerlendirme"));
+
+    // ODT: şekil blokları ODT'de okunabilir olmalı
+    let odt_doc = anvilwrite_io::open_document(&odt_p).unwrap();
+    let odt_txt = odt_doc.to_plain_text();
+    assert!(odt_txt.contains("Süreç Adımı") && odt_txt.contains("1. Planlama"));
+
+    // DOCX: dinamik üstbilgi/altbilgi + şekil çerçeve tabloları bozulmadan açılmalı
+    let docx_doc = anvilwrite_io::open_document(&docx_p).unwrap();
+    let docx_txt = docx_doc.to_plain_text();
+    assert!(docx_txt.contains("Süreç Adımı") && docx_txt.contains("1. Planlama"));
+    assert!(docx_doc.page_setup.header_text.contains("AnvilWrite v3.8.0 Raporu"));
+    assert!(!docx_doc.page_setup.header_text.contains("{{BASLIK}}"));
+
+    // Del tuşu aktif şekil bloğunu silebilmeli
+    let count_before_del = app.doc.blocks.len();
+    app.active_block = last_shape_idx;
+    let del_raw = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+        events: vec![egui::Event::Key {
+            key: egui::Key::Delete,
+            physical_key: Some(egui::Key::Delete),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    let _ = ctx.run(del_raw, |c| app.render_frame(c));
+    assert_eq!(app.doc.blocks.len(), count_before_del - 1, "Del tuşu seçili şekli silmeli!");
+
+    // Tüm sekmelerde 920x560 ve 1360x820 sıfır çakışma + kompakt şerit doğrulaması
+    for &tab in RibbonTab::ALL {
+        app.active_tab = tab;
+        run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+        for (name, rect) in &app.telemetry.ribbon_group_rects {
+            assert!(rect.width() < 520.0, "tab={:?} group='{}' width={:.1}", tab, name, rect.width());
+            assert!(rect.max.x <= 1355.0, "tab={:?} group='{}' max_x={:.1}", tab, name, rect.max.x);
+        }
+        run_frame_at(&mut app, &ctx, Vec2::new(920.0, 560.0));
+        assert!(app.telemetry.top_bar_left_end_x <= app.telemetry.top_bar_right_start_x + 1.0);
+        assert!(app.telemetry.status_left_end_x <= app.telemetry.status_right_start_x + 1.0);
+    }
 }

@@ -222,6 +222,18 @@ pub fn write_markdown(doc: &Document, path: &Path) -> Result<(), IoError> {
             Block::Equation(eq) => {
                 out.push_str(&format!("$$\n{}\n$$\n\n", eq.latex));
             }
+            Block::Shape(sh) => {
+                if sh.subtitle.trim().is_empty() {
+                    out.push_str(&format!("> **[{}] {}**\n\n", sh.kind.label_tr(), sh.title));
+                } else {
+                    out.push_str(&format!(
+                        "> **[{}] {}** — {}\n\n",
+                        sh.kind.label_tr(),
+                        sh.title,
+                        sh.subtitle
+                    ));
+                }
+            }
             Block::Paragraph(p) => {
                 let prefix = match p.style {
                     ParagraphStyle::Title | ParagraphStyle::Heading1 => "# ".to_string(),
@@ -468,9 +480,16 @@ pub fn write_printable_html_with_meta(
             html.push_str("</div>");
         }
 
+        let html_file_name = path.file_name().and_then(|s| s.to_str());
         if !suppress_hf && !doc.page_setup.header_text.trim().is_empty() {
+            let resolved_hdr = doc.resolve_header_footer_tokens(
+                doc.page_setup.header_text.trim(),
+                orig_page_num,
+                total_display_pages,
+                html_file_name,
+            );
             html.push_str("<div class=\"doc-header\">");
-            push_xml_escaped(&mut html, doc.page_setup.header_text.trim());
+            push_xml_escaped(&mut html, resolved_hdr.trim());
             html.push_str("</div>");
         }
         html.push_str("<div class=\"content\">");
@@ -637,6 +656,9 @@ pub fn write_printable_html_with_meta(
                     push_xml_escaped(&mut html, &eq_num);
                     html.push_str("</span></div>");
                 }
+                Block::Shape(sh) => {
+                    html.push_str(&render_shape_svg_html(sh));
+                }
                 Block::Paragraph(p) => {
                     if let Some((toc_title, toc_page)) = p.parse_toc_entry() {
                         let st = p.primary_style();
@@ -796,8 +818,16 @@ pub fn write_printable_html_with_meta(
         }
 
         if !suppress_hf {
-            let ft_trim = doc.page_setup.footer_text.trim();
-            let ftr = match (ft_trim.is_empty(), doc.page_setup.show_page_numbers) {
+            let raw_ft = doc.page_setup.footer_text.trim();
+            let resolved_ft = doc.resolve_header_footer_tokens(
+                raw_ft,
+                orig_page_num,
+                total_display_pages,
+                html_file_name,
+            );
+            let ft_trim = resolved_ft.trim();
+            let has_page_tok = Document::template_has_page_token(raw_ft);
+            let ftr = match (ft_trim.is_empty(), doc.page_setup.show_page_numbers && !has_page_tok) {
                 (false, true) => format!("{} — Sayfa {} / {}", ft_trim, orig_page_num, total_display_pages),
                 (false, false) => ft_trim.to_string(),
                 (true, true) => format!("Sayfa {} / {}", orig_page_num, total_display_pages),
@@ -819,6 +849,104 @@ pub fn write_printable_html_with_meta(
     html.push_str("</body></html>");
     fs::write(path, html)?;
     Ok(())
+}
+
+fn render_shape_svg_html(sh: &anvilwrite_core::ShapeBlock) -> String {
+    use anvilwrite_core::ShapeKind;
+    let acc = sh.accent.to_hex();
+    let tint = anvilwrite_core::ColorRgb::new(
+        (228u16 + (sh.accent.r as u16 * 27 / 255)).min(255) as u8,
+        (228u16 + (sh.accent.g as u16 * 27 / 255)).min(255) as u8,
+        (228u16 + (sh.accent.b as u16 * 27 / 255)).min(255) as u8,
+    )
+    .to_hex();
+    let title = if sh.title.trim().is_empty() {
+        sh.kind.label_tr()
+    } else {
+        sh.title.trim()
+    };
+    let sub = sh.subtitle.trim();
+    let mut s = String::with_capacity(1024);
+    s.push_str("<div style=\"text-align:center;margin:12pt 0;\"><svg viewBox=\"0 0 520 120\" style=\"width:100%;max-width:520px;height:auto;\">");
+    match sh.kind {
+        ShapeKind::ProcessBox => {
+            s.push_str(&format!(
+                "<rect x=\"20\" y=\"12\" width=\"480\" height=\"96\" rx=\"10\" fill=\"#{t}\" stroke=\"#{a}\" stroke-width=\"2\"/>\
+                 <rect x=\"20\" y=\"12\" width=\"8\" height=\"96\" rx=\"3\" fill=\"#{a}\"/>\
+                 <text x=\"260\" y=\"52\" text-anchor=\"middle\" font-size=\"15\" font-weight=\"700\" fill=\"#{a}\">",
+                t = tint, a = acc
+            ));
+            push_xml_escaped(&mut s, title);
+            s.push_str("</text><text x=\"260\" y=\"78\" text-anchor=\"middle\" font-size=\"12\" fill=\"#334155\">");
+            push_xml_escaped(&mut s, sub);
+            s.push_str("</text>");
+        }
+        ShapeKind::DecisionDiamond => {
+            s.push_str(&format!(
+                "<polygon points=\"260,6 490,60 260,114 30,60\" fill=\"#{t}\" stroke=\"#{a}\" stroke-width=\"2\"/>\
+                 <text x=\"260\" y=\"54\" text-anchor=\"middle\" font-size=\"14\" font-weight=\"700\" fill=\"#{a}\">",
+                t = tint, a = acc
+            ));
+            push_xml_escaped(&mut s, title);
+            s.push_str("</text><text x=\"260\" y=\"74\" text-anchor=\"middle\" font-size=\"11\" fill=\"#334155\">");
+            push_xml_escaped(&mut s, sub);
+            s.push_str("</text>");
+        }
+        ShapeKind::FlowArrow => {
+            s.push_str(&format!(
+                "<polygon points=\"20,28 410,28 410,10 500,60 410,110 410,92 20,92\" fill=\"#{t}\" stroke=\"#{a}\" stroke-width=\"2\"/>\
+                 <text x=\"42\" y=\"54\" font-size=\"14\" font-weight=\"700\" fill=\"#{a}\">",
+                t = tint, a = acc
+            ));
+            push_xml_escaped(&mut s, title);
+            s.push_str("</text><text x=\"42\" y=\"76\" font-size=\"11.5\" fill=\"#334155\">");
+            push_xml_escaped(&mut s, sub);
+            s.push_str("</text>");
+        }
+        ShapeKind::InfoBanner => {
+            s.push_str(&format!(
+                "<rect x=\"16\" y=\"16\" width=\"488\" height=\"88\" rx=\"8\" fill=\"#{t}\" stroke=\"#{a}\" stroke-width=\"1.6\"/>\
+                 <rect x=\"16\" y=\"16\" width=\"34\" height=\"88\" rx=\"8\" fill=\"#{a}\"/>\
+                 <text x=\"33\" y=\"65\" text-anchor=\"middle\" font-size=\"16\" font-weight=\"700\" fill=\"#ffffff\">i</text>\
+                 <text x=\"66\" y=\"50\" font-size=\"14.5\" font-weight=\"700\" fill=\"#{a}\">",
+                t = tint, a = acc
+            ));
+            push_xml_escaped(&mut s, title);
+            s.push_str("</text><text x=\"66\" y=\"76\" font-size=\"12\" fill=\"#334155\">");
+            push_xml_escaped(&mut s, sub);
+            s.push_str("</text>");
+        }
+        ShapeKind::ProcessSteps3 => {
+            let steps = sh.process_steps();
+            s.push_str(&format!(
+                "<text x=\"260\" y=\"20\" text-anchor=\"middle\" font-size=\"13.5\" font-weight=\"700\" fill=\"#{a}\">",
+                a = acc
+            ));
+            push_xml_escaped(&mut s, title);
+            s.push_str("</text>");
+            for (i, st) in steps.iter().enumerate() {
+                let x = 16 + i * 170;
+                s.push_str(&format!(
+                    "<rect x=\"{x}\" y=\"32\" width=\"148\" height=\"76\" rx=\"8\" fill=\"#{t}\" stroke=\"#{a}\" stroke-width=\"1.6\"/>\
+                     <rect x=\"{x}\" y=\"32\" width=\"148\" height=\"6\" rx=\"3\" fill=\"#{a}\"/>\
+                     <text x=\"{tx}\" y=\"74\" text-anchor=\"middle\" font-size=\"12\" font-weight=\"600\" fill=\"#1e293b\">",
+                    x = x, tx = x + 74, t = tint, a = acc
+                ));
+                push_xml_escaped(&mut s, st);
+                s.push_str("</text>");
+                if i < 2 {
+                    let ax = x + 150;
+                    s.push_str(&format!(
+                        "<line x1=\"{ax}\" y1=\"70\" x2=\"{ax2}\" y2=\"70\" stroke=\"#{a}\" stroke-width=\"2\"/>\
+                         <polygon points=\"{ax2},70 {ax3},64 {ax3},76\" fill=\"#{a}\"/>",
+                        ax = ax, ax2 = ax + 16, ax3 = ax + 10, a = acc
+                    ));
+                }
+            }
+        }
+    }
+    s.push_str("</svg></div>");
+    s
 }
 
 fn render_chart_svg_html(ch: &anvilwrite_core::ChartBlock) -> String {
