@@ -46,6 +46,7 @@ pub enum IconKind {
     Image,
     Symbol,
     Template,
+    DropCap,
 }
 
 /// Küçük keskin aşağı ok (`chevron`) çizer — Unicode `▾` yerine asla `?` görünmez!
@@ -811,6 +812,34 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32,
             );
             painter.line_segment(
                 [Pos2::new(r.min.x + 2.0 * u, r.min.y + 10.2 * u), Pos2::new(r.max.x - 3.5 * u, r.min.y + 10.2 * u)],
+                stroke,
+            );
+        }
+        IconKind::DropCap => {
+            // Büyük editoryal baş harf kutusu (sol üst) + sağ/altta metin satırları
+            let box_r = Rect::from_min_size(
+                Pos2::new(c.x - 6.0 * u, c.y - 5.5 * u),
+                Vec2::new(5.6 * u, 6.8 * u),
+            );
+            painter.rect_stroke(box_r, CornerRadius::same(1), accent_stroke, egui::StrokeKind::Inside);
+            painter.line_segment(
+                [Pos2::new(box_r.min.x + 1.2 * u, box_r.max.y - 1.2 * u), Pos2::new(box_r.center().x, box_r.min.y + 1.2 * u)],
+                accent_stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(box_r.center().x, box_r.min.y + 1.2 * u), Pos2::new(box_r.max.x - 1.2 * u, box_r.max.y - 1.2 * u)],
+                accent_stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x + 1.4 * u, c.y - 4.0 * u), Pos2::new(c.x + 6.2 * u, c.y - 4.0 * u)],
+                stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x + 1.4 * u, c.y - 0.5 * u), Pos2::new(c.x + 6.2 * u, c.y - 0.5 * u)],
+                stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x - 6.0 * u, c.y + 4.2 * u), Pos2::new(c.x + 6.2 * u, c.y + 4.2 * u)],
                 stroke,
             );
         }

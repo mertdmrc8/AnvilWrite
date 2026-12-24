@@ -219,6 +219,8 @@ pub struct PageSetup {
     pub page_border: PageBorderStyle,
     pub page_border_color: ColorRgb,
     pub column_count: u8,
+    #[serde(default)]
+    pub show_line_numbers: bool,
 }
 
 impl Default for PageSetup {
@@ -236,6 +238,7 @@ impl Default for PageSetup {
             page_border: PageBorderStyle::None,
             page_border_color: ColorRgb::WORD_BLUE,
             column_count: 1,
+            show_line_numbers: false,
         }
     }
 }

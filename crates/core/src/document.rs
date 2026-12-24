@@ -54,6 +54,8 @@ pub struct Paragraph {
     pub shading: Option<ColorRgb>,
     pub border_bottom: bool,
     pub page_break_before: bool,
+    #[serde(default)]
+    pub drop_cap: bool,
 }
 
 impl Paragraph {
@@ -73,6 +75,7 @@ impl Paragraph {
             shading: None,
             border_bottom: false,
             page_break_before: false,
+            drop_cap: false,
         }
     }
 

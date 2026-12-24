@@ -985,6 +985,31 @@ fn draw_insert_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
         if big_btn(ui, pal, IconKind::Image, "Resim", "Ekle", false, "PNG/JPG görsel ekle (.docx uyumlu)").clicked() {
             app.insert_image_dialog();
         }
+        let dc_on = app
+            .doc
+            .blocks
+            .get(app.active_block)
+            .and_then(|b| b.as_paragraph())
+            .map(|p| p.drop_cap)
+            .unwrap_or(false);
+        if big_btn(
+            ui,
+            pal,
+            IconKind::DropCap,
+            "Baş Harf",
+            "Büyüt",
+            dc_on,
+            "Paragrafın ilk harfini büyük editoryal baş harf (Drop Cap) yap",
+        )
+        .clicked()
+        {
+            if let Some(Block::Paragraph(_)) = app.doc.blocks.get(app.active_block) {
+                app.snapshot_before_edit();
+                if let Some(p) = app.doc.blocks[app.active_block].as_paragraph_mut() {
+                    p.drop_cap = !p.drop_cap;
+                }
+            }
+        }
         let cb_resp = big_btn(
             ui,
             pal,
@@ -1241,6 +1266,20 @@ fn draw_layout_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                 Orientation::Portrait => Orientation::Landscape,
                 Orientation::Landscape => Orientation::Portrait,
             };
+        }
+        if big_btn(
+            ui,
+            pal,
+            IconKind::NumberList,
+            "Satır",
+            "Numaraları",
+            app.doc.page_setup.show_line_numbers,
+            "Sol sayfa kenarında satır / paragraf numaralarını göster",
+        )
+        .clicked()
+        {
+            app.snapshot_before_edit();
+            app.doc.page_setup.show_line_numbers = !app.doc.page_setup.show_line_numbers;
         }
         let s_lbl = format!("({:?})", app.doc.page_setup.size);
         let s_resp = big_btn(

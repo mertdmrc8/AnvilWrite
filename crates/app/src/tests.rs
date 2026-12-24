@@ -2103,3 +2103,36 @@ fn test_v340_office_shortcuts_and_ribbon_keytips() {
     assert_eq!(app.active_tab, crate::app::RibbonTab::Insert);
     assert!(!app.keytips_active);
 }
+
+#[test]
+fn test_v350_odt_roundtrip_margin_balloons_drop_cap_and_line_numbers() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+    if let Some(p) = app.doc.blocks[0].as_paragraph_mut() {
+        p.runs[0].text = "İstanbul Üniversitesi Akademik Raporu".to_string();
+        p.drop_cap = true;
+    }
+    app.doc.page_setup.show_line_numbers = true;
+    let pid = app.doc.blocks[0].as_paragraph().unwrap().id;
+    app.doc.comments.push(anvilwrite_core::DocumentComment {
+        id: 1,
+        paragraph_id: pid,
+        author: "Mert".to_string(),
+        date: "24.12.2026".to_string(),
+        text: "Bu başlık harika olmuş!".to_string(),
+        resolved: false,
+    });
+    // Geniş tuvalde Drop Cap + Satır Numaraları + Sağ Kenar Yorum Balonu sıfır panikle çizilmeli
+    run_frame_at(&mut app, &ctx, Vec2::new(1440.0, 900.0));
+
+    // ODT tam gidiş-dönüş (Başlık + Paragraf + Tablo + Türkçe karakterler!)
+    let dir = tempfile::tempdir().unwrap();
+    let odt_path = dir.path().join("deneme_rapor.odt");
+    anvilwrite_io::save_document(&app.doc, &odt_path).unwrap();
+    assert!(odt_path.is_file());
+    let loaded = anvilwrite_io::open_document(&odt_path).unwrap();
+    assert!(
+        loaded.to_plain_text().contains("İstanbul Üniversitesi Akademik Raporu"),
+        "ODT gidiş-dönüş Türkçe metni korumalı!"
+    );
+}

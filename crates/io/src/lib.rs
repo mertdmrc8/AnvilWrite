@@ -3,6 +3,7 @@
 pub mod crypto;
 pub mod docx_reader;
 pub mod docx_writer;
+pub mod odt_io;
 pub mod pdf_writer;
 pub mod rtf_io;
 pub mod text_formats;
@@ -55,6 +56,7 @@ pub fn open_document(path: &Path) -> Result<Document, IoError> {
         .to_ascii_lowercase();
     match ext.as_str() {
         "docx" => docx_reader::read_docx(path),
+        "odt" => odt_io::read_odt(path),
         "rtf" => rtf_io::read_rtf(path),
         "md" | "markdown" => text_formats::read_markdown(path),
         "txt" | "log" | "csv" | "json" | "rs" | "toml" => text_formats::read_txt(path),
@@ -78,6 +80,7 @@ pub fn save_document(doc: &Document, path: &Path) -> Result<(), IoError> {
                 .to_string(),
         )),
         "docx" => docx_writer::write_docx(doc, path),
+        "odt" => odt_io::write_odt(doc, path),
         "pdf" => pdf_writer::write_pdf(doc, path),
         "rtf" => rtf_io::write_rtf(doc, path),
         "md" | "markdown" => text_formats::write_markdown(doc, path),

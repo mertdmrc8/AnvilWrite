@@ -1156,9 +1156,10 @@ impl AnvilWriteApp {
             .set_title("Belge Aç")
             .add_filter(
                 "Desteklenen Belgeler",
-                &["docx", "awdoc", "rtf", "md", "markdown", "txt"],
+                &["docx", "odt", "awdoc", "rtf", "md", "markdown", "txt"],
             )
             .add_filter("DOCX Belgesi (*.docx)", &["docx"])
+            .add_filter("OpenDocument Metin (*.odt)", &["odt"])
             .add_filter("Şifreli AnvilWrite (*.awdoc)", &["awdoc"])
             .add_filter("Zengin Metin (*.rtf)", &["rtf"])
             .add_filter("Markdown (*.md)", &["md", "markdown"])
@@ -1696,6 +1697,7 @@ impl AnvilWriteApp {
             .set_title("Belgeyi Kaydet")
             .set_file_name(&suggested)
             .add_filter("DOCX Belgesi (*.docx)", &["docx"])
+            .add_filter("OpenDocument Metin (*.odt)", &["odt"])
             .add_filter("PDF Belgesi (*.pdf)", &["pdf"])
             .add_filter("Zengin Metin (*.rtf)", &["rtf"])
             .add_filter("Markdown (*.md)", &["md"])

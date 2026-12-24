@@ -1570,7 +1570,40 @@ fn draw_document_blocks(
                     0.0
                 };
 
-                let text_w = (content_w - indent_px - quote_pad - marker_w - 6.0).max(120.0);
+                // Paragraf Baş Harf Büyütme (Drop Cap — WordCraft tarzı editoryal büyük baş harf!)
+                let drop_cap_w = if p_clone.drop_cap {
+                    let plain_dc = p_clone.plain_text();
+                    if let Some(first_ch) = plain_dc.trim_start().chars().next() {
+                        let dc_px = (p_clone.primary_style().font_size * PX_PER_PT * zoom * 2.15)
+                            .clamp(22.0, 62.0);
+                        let dc_sz = Vec2::new(dc_px * 0.92, dc_px * 1.05);
+                        let (dc_rect, _) = ui.allocate_exact_size(dc_sz, Sense::hover());
+                        ui.painter().rect_filled(
+                            dc_rect,
+                            CornerRadius::same(4),
+                            Color32::from_rgba_unmultiplied(
+                                pal.word_blue.r(),
+                                pal.word_blue.g(),
+                                pal.word_blue.b(),
+                                20,
+                            ),
+                        );
+                        ui.painter().text(
+                            dc_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            first_ch.to_uppercase().to_string(),
+                            bold_font(dc_px),
+                            pal.word_blue,
+                        );
+                        dc_sz.x + 6.0
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                };
+
+                let text_w = (content_w - indent_px - quote_pad - marker_w - drop_cap_w - 6.0).max(120.0);
 
                 // ── GERÇEK MS WORD / APA 7 İÇİNDEKİLER (TOC) SATIRI: Sağa hizalı noktalı lider + TEK TIKLA BAŞLIĞA GİT! ──
                 // Yalnızca gerçek TOC bölümü altındaki satırlar (veya açık noktalı liderliler) tıklanabilir olur;
@@ -1971,6 +2004,89 @@ fn draw_document_blocks(
                 [Pos2::new(r.min.x, r.max.y + 1.0), Pos2::new(r.max.x, r.max.y + 1.0)],
                 Stroke::new(1.2_f32, pal.word_blue_bright),
             );
+        }
+
+        // Sol Kenar Satır Numaraları (WordCraft Layout görünümü!)
+        if app.doc.page_setup.show_line_numbers {
+            let r = row_resp.response.rect;
+            let num_x = r.min.x - 16.0 * zoom;
+            ui.painter().text(
+                Pos2::new(num_x, r.min.y + 8.5 * zoom),
+                egui::Align2::RIGHT_CENTER,
+                format!("{}", idx + 1),
+                regular_font((9.0 * zoom).clamp(7.5, 13.0)),
+                Color32::from_rgb(138, 148, 166),
+            );
+        }
+
+        // Sayfa Sağ Kenar Boşluğunda Konuşma Balonu Yorumlar (WordCraft Review görünümü!)
+        if !app.doc.comments.is_empty() && app.view_mode == ViewMode::PrintLayout {
+            let r = row_resp.response.rect;
+            let screen_max_x = ctx.screen_rect().max.x;
+            let balloon_x = r.max.x + 36.0 * zoom;
+            let balloon_w = 172.0_f32;
+            if balloon_x + balloon_w + 8.0 < screen_max_x {
+                let mut offset_y = 0.0_f32;
+                let overlay = ctx.layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::new("anvilwrite_margin_comment_balloons"),
+                ));
+                for c in app
+                    .doc
+                    .comments
+                    .iter()
+                    .filter(|c| c.paragraph_id == p_clone.id && !c.resolved)
+                    .take(3)
+                {
+                    let b_rect = Rect::from_min_size(
+                        Pos2::new(balloon_x, r.min.y + offset_y),
+                        Vec2::new(balloon_w, 46.0),
+                    );
+                    // Kesikli mavi kılavuz çizgisi (paragraf sağ kenarından balona)
+                    let ly = (r.min.y + offset_y + 12.0).min(b_rect.center().y);
+                    let mut dx = r.max.x + 2.0;
+                    while dx < balloon_x - 2.0 {
+                        overlay.line_segment(
+                            [Pos2::new(dx, ly), Pos2::new((dx + 4.0).min(balloon_x - 2.0), ly)],
+                            Stroke::new(1.1_f32, pal.word_blue_bright),
+                        );
+                        dx += 7.0;
+                    }
+                    let b_bg = if pal.dark {
+                        Color32::from_rgb(28, 36, 52)
+                    } else {
+                        Color32::from_rgb(242, 247, 255)
+                    };
+                    overlay.rect_filled(b_rect, CornerRadius::same(6), b_bg);
+                    overlay.rect_stroke(
+                        b_rect,
+                        CornerRadius::same(6),
+                        Stroke::new(1.1_f32, pal.word_blue_bright),
+                        egui::StrokeKind::Inside,
+                    );
+                    let author_short: String = c.author.chars().take(22).collect();
+                    overlay.text(
+                        Pos2::new(b_rect.min.x + 8.0, b_rect.min.y + 12.0),
+                        egui::Align2::LEFT_CENTER,
+                        author_short,
+                        bold_font(10.0),
+                        pal.word_blue_bright,
+                    );
+                    let snippet: String = if c.text.chars().count() > 28 {
+                        format!("{}…", c.text.chars().take(27).collect::<String>())
+                    } else {
+                        c.text.clone()
+                    };
+                    overlay.text(
+                        Pos2::new(b_rect.min.x + 8.0, b_rect.min.y + 30.0),
+                        egui::Align2::LEFT_CENTER,
+                        snippet,
+                        regular_font(10.0),
+                        pal.text_primary,
+                    );
+                    offset_y += 52.0;
+                }
+            }
         }
 
         ui.add_space(space_after);
