@@ -511,6 +511,73 @@ pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     });
             }
 
+            // 0c. Düz Metin (.txt) / Markdown (.md) Kayıplı Aktarım Bilgilendirme Şeridi (Engelleyici Olmayan)
+            if let Some(warn_msg) = app.plain_export_warning.clone() {
+                let (bg_col, brd_col, txt_col, tri_col) = if pal.dark {
+                    (
+                        Color32::from_rgb(66, 42, 14),
+                        Color32::from_rgb(217, 119, 6),
+                        Color32::from_rgb(254, 243, 199),
+                        Color32::from_rgb(251, 191, 36),
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(255, 251, 235),
+                        Color32::from_rgb(217, 119, 6),
+                        Color32::from_rgb(120, 53, 15),
+                        Color32::from_rgb(217, 119, 6),
+                    )
+                };
+                let mut dismiss = false;
+                egui::Frame::new()
+                    .fill(bg_col)
+                    .stroke(Stroke::new(1.0_f32, brd_col))
+                    .inner_margin(egui::Margin::symmetric(12, 5))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                            let p = ui.painter();
+                            let c = ir.center();
+                            p.add(egui::Shape::convex_polygon(
+                                vec![
+                                    Pos2::new(c.x, c.y - 6.5),
+                                    Pos2::new(c.x + 7.0, c.y + 6.0),
+                                    Pos2::new(c.x - 7.0, c.y + 6.0),
+                                ],
+                                tri_col,
+                                Stroke::NONE,
+                            ));
+                            p.line_segment(
+                                [Pos2::new(c.x, c.y - 2.5), Pos2::new(c.x, c.y + 2.0)],
+                                Stroke::new(1.6_f32, bg_col),
+                            );
+                            p.circle_filled(Pos2::new(c.x, c.y + 4.0), 1.0, bg_col);
+
+                            let text_w = (ui.available_width() - 68.0).max(160.0);
+                            ui.add_sized(
+                                Vec2::new(text_w, 16.0),
+                                egui::Label::new(
+                                    egui::RichText::new(&warn_msg)
+                                        .font(bold_font(11.0))
+                                        .color(txt_col),
+                                )
+                                .wrap(),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let btn = ui
+                                    .small_button("Kapat")
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if btn.clicked() {
+                                    dismiss = true;
+                                }
+                            });
+                        });
+                    });
+                if dismiss {
+                    app.plain_export_warning = None;
+                }
+            }
+
             // 1. Etkileşimli Sürüklenebilir Üst Cetvel (İlk Satır ▽ ve Sol Girinti △ tutamaçları!)
             if app.settings.show_ruler && app.view_mode == ViewMode::PrintLayout {
                 draw_top_ruler(app, ui, &pal, page_w, pad_l, pad_r, app.zoom);

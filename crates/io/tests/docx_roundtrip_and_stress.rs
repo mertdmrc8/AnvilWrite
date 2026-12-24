@@ -1579,3 +1579,270 @@ fn test_v390_w05_docx_real_footnotes_xml_and_citations_roundtrip() {
         "Dipnot round-trip gövde sözcük sayısını şişirmemeli!"
     );
 }
+
+#[test]
+fn test_v310_docx_ooxml_toc_field_citation_field_and_heading_numpr() {
+    let dir = tempfile::tempdir().unwrap();
+    let apa_docx = dir.path().join("v310_apa_ooxml_fields.docx");
+    let ieee_docx = dir.path().join("v310_ieee_ooxml_fields.docx");
+    let round2_docx = dir.path().join("v310_round2.docx");
+
+    let mut doc = Document::new_blank("v3.10.0 OOXML Alan Doğrulaması", "Calibri", 11.0);
+    doc.blocks.clear();
+    doc.auto_number_headings = true;
+    doc.citation_style = anvilwrite_core::CitationStyle::Apa7;
+
+    doc.push_paragraph("Öz", ParagraphStyle::Heading1);
+    doc.push_paragraph("Bu çalışma yerel OOXML alan kodlarını doğrular.", ParagraphStyle::Normal);
+    doc.push_paragraph("Giriş", ParagraphStyle::Heading1);
+    let body_idx = doc.push_paragraph(
+        "Akademik belge kalitesi standart OOXML alanlarına dayanır",
+        ParagraphStyle::Normal,
+    );
+    let sid = doc.add_source(
+        "Örnek, İ. ve Çelik, Ş.",
+        "2026",
+        "OOXML Alan Kodları ve Başlık Numaralandırma",
+        "Akademik Bilişim Yayınları",
+        "https://example.org/ooxml",
+    );
+    let cite = doc.insert_citation(body_idx, sid).unwrap();
+    assert_eq!(cite, "(Örnek & Çelik, 2026)");
+
+    doc.push_paragraph("Kuramsal Çerçeve", ParagraphStyle::Heading2);
+    doc.push_paragraph("Alt Analiz", ParagraphStyle::Heading3);
+    doc.push_paragraph("Yöntem", ParagraphStyle::Heading1);
+    doc.push_paragraph("Deneysel doğrulama adımları burada açıklanır.", ParagraphStyle::Normal);
+
+    let bib_n = doc.insert_or_update_bibliography();
+    assert_eq!(bib_n, 1);
+    let toc_n = doc.insert_or_update_toc();
+    assert!(toc_n >= 4, "En az 4 TOC satırı bekleniyordu, gelen: {}", toc_n);
+
+    // 1. APA 7 .docx dışa aktar ve ham ZIP/XML içeriğini doğrula
+    save_document(&doc, &apa_docx).expect("APA 7 DOCX yazımı başarısız");
+    {
+        let file = std::fs::File::open(&apa_docx).unwrap();
+        let mut zip = zip::ZipArchive::new(file).unwrap();
+
+        let mut num_xml = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("word/numbering.xml").unwrap(), &mut num_xml)
+            .unwrap();
+        assert!(
+            num_xml.contains(r#"w:abstractNumId="2""#) && num_xml.contains(r#"w:numId="3""#),
+            "numbering.xml çok düzeyli başlık tanımı (abstractNumId=2 / numId=3) içermeli!"
+        );
+        assert!(
+            num_xml.contains(r#"w:lvlText w:val="%1.%2.""#)
+                && num_xml.contains(r#"w:lvlText w:val="%1.%2.%3.""#),
+            "numbering.xml çok düzeyli başlık kalıpları (%1.%2., %1.%2.%3.) içermeli!"
+        );
+
+        let mut doc_xml = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut doc_xml)
+            .unwrap();
+
+        // Gerçek OOXML TOC karmaşık alanı
+        assert!(
+            doc_xml.contains(r#"<w:fldChar w:fldCharType="begin" w:dirty="true"/>"#),
+            "TOC alanı dirty begin içermeli!"
+        );
+        assert!(
+            doc_xml.contains(r#"TOC \o "1-3" \h \z \u"#),
+            "TOC alanı standart TOC \\o \"1-3\" \\h \\z \\u komutunu içermeli!"
+        );
+        assert!(
+            doc_xml.contains(r#"<w:fldChar w:fldCharType="separate"/>"#)
+                && doc_xml.contains(r#"<w:fldChar w:fldCharType="end"/>"#),
+            "TOC alanı separate ve end işaretlerini içermeli!"
+        );
+
+        // Gerçek OOXML CITATION karmaşık alanı
+        let expected_cite_instr = format!(r#"CITATION {} \l 1055"#, sid);
+        assert!(
+            doc_xml.contains(&expected_cite_instr),
+            "APA 7 metin içi atıf '{}' alan kodunu içermeli!",
+            expected_cite_instr
+        );
+        assert_eq!(
+            doc_xml.matches("(Örnek &amp; Çelik, 2026)").count(),
+            1,
+            "Atıf metni XML içinde tam olarak 1 kez yer almalı!"
+        );
+
+        // Gerçek Başlık `<w:numPr>` (statik `"1. "` öneki gömülmeden!)
+        assert!(
+            doc_xml.contains(r#"<w:pStyle w:val="Heading1"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr>"#),
+            "Heading1 başlığı numId=3 ilvl=0 numPr içermeli!"
+        );
+        assert!(
+            doc_xml.contains(r#"<w:pStyle w:val="Heading2"/><w:numPr><w:ilvl w:val="1"/><w:numId w:val="3"/></w:numPr>"#),
+            "Heading2 başlığı numId=3 ilvl=1 numPr içermeli!"
+        );
+        assert!(
+            doc_xml.contains(r#"<w:pStyle w:val="Heading3"/><w:numPr><w:ilvl w:val="2"/><w:numId w:val="3"/></w:numPr>"#),
+            "Heading3 başlığı numId=3 ilvl=2 numPr içermeli!"
+        );
+        // Gerçek Heading1 paragrafının ham metninde statik `"1. "` öneki gömülmemiş olmalı (yalnızca TOC satırında olabilir)
+        let h1_giris_para = doc_xml
+            .split("<w:p>")
+            .find(|seg| {
+                seg.contains(r#"<w:pStyle w:val="Heading1"/>"#) && seg.contains("Giriş")
+            })
+            .expect("Heading1 Giriş paragrafı bulunmalı");
+        assert!(
+            h1_giris_para.contains(r#"<w:numId w:val="3"/>"#)
+                && h1_giris_para.contains(r#"<w:t xml:space="preserve">Giriş</w:t>"#)
+                && !h1_giris_para.contains(">1. "),
+            "Başlık numarası statik ham metin olarak gömülmemeli, numPr kullanılmalı! h1={}",
+            h1_giris_para
+        );
+        // `customXml/item1.xml` kaynakça deposu da yazılmış olmalı
+        let mut bib_xml = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("customXml/item1.xml").unwrap(), &mut bib_xml)
+            .unwrap();
+        assert!(
+            bib_xml.contains(&format!("<b:Tag>{}</b:Tag>", sid))
+                && bib_xml.contains("<b:Last>Örnek</b:Last>"),
+            "customXml/item1.xml OOXML kaynakça deposu eksiksiz olmalı!"
+        );
+    }
+
+    // 2. read_docx ile geri oku — çift metin yok, çift numaralama yok, auto_number_headings korunmuş!
+    let reloaded = open_document(&apa_docx).expect("APA 7 DOCX geri okuma başarısız");
+    assert!(
+        reloaded.auto_number_headings,
+        "Başlık numPr okunduğunda auto_number_headings=true korunmalı!"
+    );
+    let plain = reloaded.to_plain_text();
+    assert!(
+        !plain.contains("TOC \\o") && !plain.contains("CITATION "),
+        "Ham OOXML alan kodları metne sızmamalı! plain={}",
+        plain
+    );
+    assert_eq!(
+        plain.matches("(Örnek & Çelik, 2026)").count(),
+        1,
+        "read_docx CITATION alanını çiftlemeden tam 1 kez okumalı! plain={}",
+        plain
+    );
+
+    let giris_idx = reloaded
+        .blocks
+        .iter()
+        .position(|b| {
+            b.as_paragraph()
+                .map(|p| p.style == ParagraphStyle::Heading1 && p.plain_text().trim() == "Giriş")
+                .unwrap_or(false)
+        })
+        .expect("Giriş başlığı statik '1. ' öneki olmadan temiz geri okunmalı!");
+    let giris_p = reloaded.blocks[giris_idx].as_paragraph().unwrap();
+    assert_eq!(giris_p.list_kind, ListKind::None, "Başlık numPr liste türüne dönüşmemeli!");
+    assert_eq!(reloaded.heading_number_prefix(giris_idx), "1. ");
+
+    let kuramsal_idx = reloaded
+        .blocks
+        .iter()
+        .position(|b| {
+            b.as_paragraph()
+                .map(|p| {
+                    p.style == ParagraphStyle::Heading2
+                        && p.plain_text().trim() == "Kuramsal Çerçeve"
+                })
+                .unwrap_or(false)
+        })
+        .expect("Kuramsal Çerçeve Heading2 temiz geri okunmalı!");
+    assert_eq!(reloaded.heading_number_prefix(kuramsal_idx), "1.1. ");
+
+    let oz_idx = reloaded
+        .blocks
+        .iter()
+        .position(|b| {
+            b.as_paragraph()
+                .map(|p| p.style == ParagraphStyle::Heading1 && p.plain_text().trim() == "Öz")
+                .unwrap_or(false)
+        })
+        .expect("Öz başlığı korunmalı");
+    assert!(reloaded.heading_number_prefix(oz_idx).is_empty());
+
+    let toc_back: Vec<(String, String)> = reloaded
+        .blocks
+        .iter()
+        .filter_map(|b| b.as_paragraph()?.parse_toc_entry())
+        .collect();
+    assert!(toc_back.len() >= 4, "TOC satırları geri okunmalı: {:?}", toc_back);
+
+    // İkinci kez kaydet & yeniden aç -> idempotent (çiftleme sıfır!)
+    save_document(&reloaded, &round2_docx).unwrap();
+    let reloaded2 = open_document(&round2_docx).unwrap();
+    assert_eq!(
+        reloaded2.to_plain_text().matches("(Örnek & Çelik, 2026)").count(),
+        1
+    );
+    assert!(reloaded2.blocks.iter().any(|b| {
+        b.as_paragraph()
+            .map(|p| p.style == ParagraphStyle::Heading1 && p.plain_text().trim() == "Giriş")
+            .unwrap_or(false)
+    }));
+
+    // 3. IEEE stilinde `[1]` metin içi atıfı CITATION alanına sarılmalı (KAYNAKÇA `[1]` satırı hariç!)
+    doc.set_citation_style_and_update(anvilwrite_core::CitationStyle::Ieee);
+    save_document(&doc, &ieee_docx).expect("IEEE DOCX yazımı başarısız");
+    {
+        let file = std::fs::File::open(&ieee_docx).unwrap();
+        let mut zip = zip::ZipArchive::new(file).unwrap();
+        let mut doc_xml = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut doc_xml)
+            .unwrap();
+        let expected_cite_instr = format!(r#"CITATION {} \l 1055"#, sid);
+        assert_eq!(
+            doc_xml.matches(&expected_cite_instr).count(),
+            1,
+            "IEEE `[1]` metin içi atıfı tam 1 CITATION alanına sarılmalı (KAYNAKÇA hariç)!"
+        );
+    }
+    let ieee_reloaded = open_document(&ieee_docx).unwrap();
+    assert_eq!(ieee_reloaded.citation_style, anvilwrite_core::CitationStyle::Ieee);
+    assert!(!ieee_reloaded.to_plain_text().contains("CITATION "));
+
+    // 4. Gerçek MS Word COM doğrulaması (yüklüyse)
+    if cfg!(not(windows)) {
+        return;
+    }
+    let escaped = apa_docx.display().to_string().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference='Stop'; \
+         if (-not [Type]::GetTypeFromProgID('Word.Application')) {{ Write-Output 'SKIP_NO_WORD'; exit 0 }}; \
+         $w = New-Object -ComObject Word.Application; \
+         $w.Visible = $false; \
+         $w.DisplayAlerts = 0; \
+         try {{ \
+             $d = $w.Documents.Open('{p}', $false, $true); \
+             $flds = $d.Fields.Count; \
+             $tocs = $d.TablesOfContents.Count; \
+             $txt = $d.Content.Text; \
+             $noSave = 0; $d.Close([ref]$noSave); \
+             Write-Output \"V310_WORD_OK|FIELDS=$flds|TOCS=$tocs|HAS_CITE=$($txt.Contains('(Örnek & Çelik, 2026)'))|HAS_GIRIS=$($txt.Contains('Giriş'))\"; \
+         }} finally {{ $noSave = 0; $w.Quit([ref]$noSave); [System.Runtime.Interopservices.Marshal]::ReleaseComObject($w) | Out-Null }}",
+        p = escaped
+    );
+    let out = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+        .output()
+        .expect("PowerShell çalıştırılamadı");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    println!("MS WORD v3.10 OOXML FIELDS VERIFY: stdout={} stderr={}", stdout.trim(), stderr.trim());
+    if stdout.contains("SKIP_NO_WORD") {
+        return;
+    }
+    assert!(out.status.success(), "MS Word v3.10 COM hatası: {}", stderr);
+    assert!(
+        stdout.contains("V310_WORD_OK|")
+            && stdout.contains("HAS_CITE=True")
+            && stdout.contains("HAS_GIRIS=True")
+            && !stdout.contains("FIELDS=0"),
+        "MS Word v3.10 OOXML alan doğrulaması başarısız: {}",
+        stdout
+    );
+}

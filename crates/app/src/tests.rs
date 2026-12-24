@@ -2515,7 +2515,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
         save_version_snapshot_to_dir, MAX_VERSION_SNAPSHOTS,
     };
 
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.9.0");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.0");
 
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -2716,7 +2716,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
 
 #[test]
 fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_and_spellcheck() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.9.0");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.0");
     let dir = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -3027,4 +3027,143 @@ fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_an
         "W07: 'sıfr' önerileri 'sıfır' içermeli! öneriler={:?}",
         issues[1].3
     );
+}
+
+#[test]
+fn test_v310_spellcheck_sentence_context_and_plain_export_warning() {
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.0");
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    // 1. Yazım Denetimi tam cümle bağlamı (`sentence_context`) ve satır numarası (`line_in_para`)
+    app.doc.blocks.clear();
+    app.doc.push_paragraph(
+        "Kuruş farkı sıfır oldu.\nKruuş farkı sıfr oldu.\nBu hesaplama liste üzerinden yapıldı.",
+        ParagraphStyle::Normal,
+    );
+    app.doc.push_paragraph(
+        "İlk cümle doğru yazıldı. Bu cümlede Kruuş farkı sıfr oldu! Son cümle temiz.",
+        ParagraphStyle::Normal,
+    );
+
+    let issues = app.spell_checker.check_document(&app.doc);
+    assert_eq!(issues.len(), 4, "Tam 4 yazım sorunu bekleniyordu: {:?}", issues);
+
+    // Paragraf 1, Satır 2: `Kruuş` ve `sıfr` -> tam cümle bağlamı "Kruuş farkı sıfr oldu."
+    assert_eq!(issues[0].block_index, 0);
+    assert_eq!(issues[0].word, "Kruuş");
+    assert_eq!(issues[0].line_in_para, 2);
+    assert_eq!(issues[0].sentence_context, "Kruuş farkı sıfr oldu.");
+    let s0_chars: Vec<char> = issues[0].sentence_context.chars().collect();
+    let sliced0: String = s0_chars[issues[0].word_start_in_sentence..issues[0].word_end_in_sentence]
+        .iter()
+        .collect();
+    assert_eq!(sliced0, "Kruuş");
+
+    assert_eq!(issues[1].block_index, 0);
+    assert_eq!(issues[1].word, "sıfr");
+    assert_eq!(issues[1].line_in_para, 2);
+    assert_eq!(issues[1].sentence_context, "Kruuş farkı sıfr oldu.");
+    let s1_chars: Vec<char> = issues[1].sentence_context.chars().collect();
+    let sliced1: String = s1_chars[issues[1].word_start_in_sentence..issues[1].word_end_in_sentence]
+        .iter()
+        .collect();
+    assert_eq!(sliced1, "sıfr");
+
+    // Paragraf 2, Satır 1: yalnızca ortadaki cümle ayıklanmalı!
+    assert_eq!(issues[2].block_index, 1);
+    assert_eq!(issues[2].word, "Kruuş");
+    assert_eq!(issues[2].line_in_para, 1);
+    assert_eq!(issues[2].sentence_context, "Bu cümlede Kruuş farkı sıfr oldu!");
+    assert_eq!(issues[3].word, "sıfr");
+    assert_eq!(issues[3].sentence_context, "Bu cümlede Kruuş farkı sıfr oldu!");
+
+    // Yazım Denetimi modalı hem 1360x820 hem 920x560 boyutunda ve Açık/Koyu temada sıfır çakışmayla çizilmeli!
+    app.run_spellcheck_and_open();
+    assert!(app.show_spellcheck_modal);
+    for tm in [ThemeMode::Light, ThemeMode::Dark] {
+        app.settings.theme = tm;
+        for vp in [Vec2::new(1360.0, 820.0), Vec2::new(920.0, 560.0)] {
+            run_frame_at(&mut app, &ctx, vp);
+            let modal_r = app
+                .telemetry
+                .last_modal_rect
+                .expect("Yazım denetimi modalı çizilmeliydi");
+            assert!(
+                modal_r.width() <= vp.x && modal_r.height() <= vp.y,
+                "Yazım denetimi modalı ekrana sığmalı! vp={:?}, modal={:?}",
+                vp,
+                modal_r
+            );
+            assert!(app.telemetry.top_bar_left_end_x <= app.telemetry.top_bar_right_start_x + 1.0);
+            assert!(app.telemetry.status_left_end_x <= app.telemetry.status_right_start_x + 1.0);
+        }
+    }
+    app.show_spellcheck_modal = false;
+
+    // 2. Düz Metin (.txt) ve Markdown (.md) Kayıplı Aktarım Uyarısı (Sayfa 35)
+    app.new_document();
+    app.doc.blocks[0]
+        .as_paragraph_mut()
+        .unwrap()
+        .set_plain_text_preserving_style("Akademik belge gövdesi.".to_string());
+    let pid0 = app.doc.blocks[0].as_paragraph().unwrap().id;
+    app.doc.add_footnote(pid0, "Önemli akademik dipnot.".to_string());
+    let sid = app.doc.add_source("Örnek, İ. ve Çelik, Ş.", "2026", "Denetim", "Yayın", "");
+    app.doc.insert_citation(0, sid);
+    let t_idx = app.doc.insert_table_after(0, 2, 2);
+    app.doc.insert_equation_after(t_idx, "E = mc^2", "eq:einstein");
+
+    let orig_docx = dir.path().join("orijinal_akademik.docx");
+    assert!(app.save_to_path(orig_docx.clone()));
+    assert_eq!(app.file_path.as_ref(), Some(&orig_docx));
+    assert!(
+        app.plain_export_warning.is_none(),
+        ".docx kaydında düz metin uyarısı çıkmamalı!"
+    );
+
+    // .txt dışa aktarımı -> uyarı şeridi + durum mesajı tüm zengin yapıları listelemeli ve orijinal .docx sekmesi açık kalmalı!
+    let txt_path = dir.path().join("aktarim.txt");
+    assert!(app.save_to_path(txt_path.clone()));
+    assert!(txt_path.exists());
+    assert_eq!(
+        app.file_path.as_ref(),
+        Some(&orig_docx),
+        ".txt dışa aktarımı orijinal .docx sekmesinin yolunu ezmemeli!"
+    );
+    let warn_txt = app
+        .plain_export_warning
+        .as_deref()
+        .expect(".txt kayıplı dışa aktarımında uyarı şeridi görünmeli!");
+    assert!(
+        warn_txt.contains("dipnotlar")
+            && warn_txt.contains("atıf ve kaynakça")
+            && warn_txt.contains("tablolar")
+            && warn_txt.contains("denklemler"),
+        "Uyarı tüm dönüştürülen akademik/zengin yapıları listelemeli: {}",
+        warn_txt
+    );
+    assert!(app.status_message.contains("dipnotlar"));
+
+    // .md dışa aktarımı da aynı şekilde engelleyici olmayan uyarı üretmeli ve orijinal sekmeyi korumalı!
+    let md_path = dir.path().join("aktarim.md");
+    assert!(app.save_to_path(md_path.clone()));
+    assert!(md_path.exists());
+    assert_eq!(app.file_path.as_ref(), Some(&orig_docx));
+    let warn_md = app
+        .plain_export_warning
+        .as_deref()
+        .expect(".md kayıplı dışa aktarımında uyarı şeridi görünmeli!");
+    assert!(warn_md.contains("Markdown (.md)") && warn_md.contains("dipnotlar"));
+
+    // Uyarı şeridi açıkken hem 1360x820 hem 920x560 boyutunda Açık/Koyu temada sıfır çakışma!
+    for tm in [ThemeMode::Light, ThemeMode::Dark] {
+        app.settings.theme = tm;
+        for vp in [Vec2::new(1360.0, 820.0), Vec2::new(920.0, 560.0)] {
+            run_frame_at(&mut app, &ctx, vp);
+            assert!(app.telemetry.top_bar_left_end_x <= app.telemetry.top_bar_right_start_x + 1.0);
+            assert!(app.telemetry.status_left_end_x <= app.telemetry.status_right_start_x + 1.0);
+        }
+    }
 }

@@ -892,7 +892,16 @@ fn parse_document_xml(
                         }
                         in_r = false;
                     }
-                    "pPr" => in_ppr = false,
+                    "pPr" => {
+                        if let Some(p) = cur_para.as_mut() {
+                            if p.style.heading_level().is_some() && p.list_kind == ListKind::Numbered {
+                                doc.auto_number_headings = true;
+                                p.list_kind = ListKind::None;
+                                p.list_level = 0;
+                            }
+                        }
+                        in_ppr = false;
+                    }
                     "tcPr" => in_tcpr = false,
                     "oMath" | "oMathPara" => in_math = false,
                     "hyperlink" => active_hyperlink = None,

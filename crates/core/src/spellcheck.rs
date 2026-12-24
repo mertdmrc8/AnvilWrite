@@ -17,6 +17,14 @@ pub struct SpellIssue {
     pub char_start: usize,
     pub char_end: usize,
     pub suggestions: Vec<String>,
+    /// Hatalı sözcüğü içeren tam cümle bağlamı (yanlış öneri seçimini önler).
+    pub sentence_context: String,
+    /// Paragraf içindeki 1-tabanlı satır numarası (`\n` ayracıyla).
+    pub line_in_para: usize,
+    /// `sentence_context` içinde hatalı sözcüğün karakter başlangıç indeksi.
+    pub word_start_in_sentence: usize,
+    /// `sentence_context` içinde hatalı sözcüğün karakter bitiş indeksi.
+    pub word_end_in_sentence: usize,
 }
 
 /// Türkçe & İngilizce hızlı yazım denetleyici.
@@ -217,13 +225,20 @@ impl SpellChecker {
         for (idx, block) in doc.blocks.iter().enumerate() {
             if let Block::Paragraph(p) = block {
                 let plain = p.plain_text();
+                let chars: Vec<char> = plain.chars().collect();
                 for (word, cs, ce, suggestions) in self.check_text(&plain) {
+                    let (sentence_context, line_in_para, ws, we) =
+                        extract_sentence_context(&chars, cs, ce);
                     out.push(SpellIssue {
                         block_index: idx,
                         word,
                         char_start: cs,
                         char_end: ce,
                         suggestions,
+                        sentence_context,
+                        line_in_para,
+                        word_start_in_sentence: ws,
+                        word_end_in_sentence: we,
                     });
                 }
             }
@@ -308,6 +323,69 @@ impl SpellChecker {
         }
         None
     }
+}
+
+fn extract_sentence_context(
+    chars: &[char],
+    char_start: usize,
+    char_end: usize,
+) -> (String, usize, usize, usize) {
+    let len = chars.len();
+    let cs = char_start.min(len);
+    let ce = char_end.min(len).max(cs);
+
+    let line_in_para = 1 + chars[..cs].iter().filter(|&&c| c == '\n').count();
+
+    let is_decimal_dot = |idx: usize| -> bool {
+        chars.get(idx) == Some(&'.')
+            && idx > 0
+            && chars[idx - 1].is_ascii_digit()
+            && idx + 1 < len
+            && chars[idx + 1].is_ascii_digit()
+    };
+
+    // Cümle başlangıcını geriye doğru bul (`.`, `!`, `?`, `\n`, `\r` sınırları)
+    let mut s_start = cs;
+    while s_start > 0 {
+        let prev_idx = s_start - 1;
+        let ch = chars[prev_idx];
+        if ch == '\n' || ch == '\r' || ch == '!' || ch == '?' {
+            break;
+        }
+        if ch == '.' && !is_decimal_dot(prev_idx) {
+            break;
+        }
+        s_start -= 1;
+    }
+    while s_start < cs && chars[s_start].is_whitespace() {
+        s_start += 1;
+    }
+
+    // Cümle bitişini ileriye doğru bul
+    let mut s_end = ce;
+    while s_end < len {
+        let ch = chars[s_end];
+        if ch == '\n' || ch == '\r' {
+            break;
+        }
+        if ch == '!' || ch == '?' {
+            s_end += 1;
+            break;
+        }
+        if ch == '.' && !is_decimal_dot(s_end) {
+            s_end += 1;
+            break;
+        }
+        s_end += 1;
+    }
+    while s_end > ce && chars[s_end - 1].is_whitespace() {
+        s_end -= 1;
+    }
+
+    let sentence: String = chars[s_start..s_end].iter().collect();
+    let word_start = cs.saturating_sub(s_start);
+    let word_end = ce.saturating_sub(s_start);
+    (sentence, line_in_para, word_start, word_end)
 }
 
 fn lower_tr_word(s: &str) -> String {
@@ -636,6 +714,7 @@ const BASE_WORDS_TR_EN: &[&str] = &[
     "edildi", "edilen", "edilir", "edilecek", "edilmiş", "edilmesi", "ediyor",
     "alındı", "alınan", "verildi", "verilen", "bulundu", "bulunan", "görüldü", "görülen",
     "belirtildi", "açıklandı", "kaydedildi", "eklendi", "silindi", "değiştirildi", "güncellendi",
+    "yazıldı", "yazılan", "yazılır", "yazılmış", "yazılacak", "okundu", "okunan", "açıldı", "kapatıldı",
     "fiş", "bakiye", "iskonto", "kdv", "ötv", "stopaj", "matrah", "meblağ", "kur", "döviz",
     "bilanço", "mizan", "yevmiye", "defter", "cari", "alacak", "çek", "havale", "eft",
     "makbuz", "irsaliye", "sevkiyat", "tedarikçi", "maaş", "bordro", "avans", "taksit",

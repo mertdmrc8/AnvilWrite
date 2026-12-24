@@ -415,6 +415,8 @@ pub struct AnvilWriteApp {
 
     // Canlı durum & RAM
     pub status_message: String,
+    /// `.txt` / `.md` düz metin aktarımında kayba uğrayan zengin/akademik yapılar için engelleyici olmayan uyarı şeridi.
+    pub plain_export_warning: Option<String>,
     pub ram_mb: f64,
     pub last_ram_poll: Instant,
 
@@ -592,6 +594,7 @@ impl AnvilWriteApp {
             canvas_drag_active: false,
             status_message: "Hazır — Yazmaya başlayın veya Ctrl+O ile .docx / .rtf / .md / .txt açın."
                 .to_string(),
+            plain_export_warning: None,
             ram_mb: read_rss_mb(),
             last_ram_poll: Instant::now(),
             telemetry: LayoutTelemetry::default(),
@@ -722,6 +725,7 @@ impl AnvilWriteApp {
         self.print_range_mode = 0;
         self.print_page_range.clear();
         self.print_preview_page = 0;
+        self.plain_export_warning = None;
     }
 
     /// Belge sekmesini değiştirir (sıfır kopyalama `std::mem::swap`, imleç ve Undo geçmişi korunur).
@@ -2577,6 +2581,34 @@ impl AnvilWriteApp {
         Ok(())
     }
 
+    /// Belgede `.txt` veya `.md` düz metin aktarımında biçimini kaybedecek zengin/akademik yapıları listeler.
+    pub fn plain_export_lossy_structures(doc: &Document) -> Vec<&'static str> {
+        let mut items: Vec<&'static str> = Vec::new();
+        if !doc.footnotes.is_empty() {
+            items.push("dipnotlar");
+        }
+        if !doc.endnotes.is_empty() {
+            items.push("sonnotlar");
+        }
+        if !doc.sources.is_empty() {
+            items.push("atıf ve kaynakça");
+        }
+        if doc.blocks.iter().any(|b| matches!(b, Block::Table(_))) {
+            items.push("tablolar");
+        }
+        if doc.blocks.iter().any(|b| matches!(b, Block::Equation(_))) {
+            items.push("denklemler");
+        }
+        if doc
+            .blocks
+            .iter()
+            .any(|b| matches!(b, Block::Image(_) | Block::Chart(_) | Block::Shape(_)))
+        {
+            items.push("görseller/şekiller");
+        }
+        items
+    }
+
     pub fn save_to_path(&mut self, path: PathBuf) -> bool {
         let t0 = Instant::now();
         let ext = path
@@ -2584,7 +2616,14 @@ impl AnvilWriteApp {
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        let is_export_only = matches!(ext.as_str(), "pdf" | "html" | "htm");
+        let is_plain_text_ext = matches!(ext.as_str(), "txt" | "md" | "markdown");
+        let lossy_items = if is_plain_text_ext {
+            Self::plain_export_lossy_structures(&self.doc)
+        } else {
+            Vec::new()
+        };
+        let is_export_only =
+            matches!(ext.as_str(), "pdf" | "html" | "htm") || (is_plain_text_ext && !lossy_items.is_empty());
         match save_document(&self.doc, &path) {
             Ok(()) => {
                 if !is_export_only {
@@ -2599,15 +2638,31 @@ impl AnvilWriteApp {
                     clear_autorecover_snapshot();
                     self.settings.push_recent_file(&path.display().to_string());
                     self.settings.save();
+                    self.plain_export_warning = None;
                 }
-                self.status_message = format!(
-                    "{} ({} ms): {}",
-                    if is_export_only { "Dışa aktarıldı" } else { "Kaydedildi" },
-                    t0.elapsed().as_millis(),
-                    path.file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("Belge")
-                );
+                if is_plain_text_ext && !lossy_items.is_empty() {
+                    let fmt_label = if ext == "txt" {
+                        "Düz Metin (.txt)"
+                    } else {
+                        "Markdown (.md)"
+                    };
+                    let notice = format!(
+                        "{} dışa aktarımı tamamlandı — şu akademik/zengin yapılar düz metne dönüştürüldü: {}. Orijinal belgeniz bu sekmede güvenle açık kaldı.",
+                        fmt_label,
+                        lossy_items.join(", ")
+                    );
+                    self.plain_export_warning = Some(notice.clone());
+                    self.status_message = notice;
+                } else {
+                    self.status_message = format!(
+                        "{} ({} ms): {}",
+                        if is_export_only { "Dışa aktarıldı" } else { "Kaydedildi" },
+                        t0.elapsed().as_millis(),
+                        path.file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("Belge")
+                    );
+                }
                 true
             }
             Err(e) => {

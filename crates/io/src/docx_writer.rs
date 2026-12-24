@@ -52,8 +52,9 @@ fn write_docx_to_writer<W: Write + Seek>(
         !doc.page_setup.footer_text.trim().is_empty() || doc.page_setup.show_page_numbers;
     let has_comments = !doc.comments.is_empty();
     let has_footnotes = !doc.footnotes.is_empty();
+    let has_ooxml_sources = !doc.sources.is_empty();
     let has_bibliography_part =
-        !doc.sources.is_empty() || doc.citation_style != CitationStyle::Apa7;
+        has_ooxml_sources || doc.citation_style != CitationStyle::Apa7;
 
     // Köprü (hyperlink), gömülü görsel ve rasterize grafik ilişkilerini önceden topla
     let mut hyperlinks: Vec<(String, String)> = Vec::new();
@@ -102,6 +103,7 @@ fn write_docx_to_writer<W: Write + Seek>(
             has_comments,
             has_footnotes,
             has_bibliography_part,
+            has_ooxml_sources,
         )
         .as_bytes(),
     )?;
@@ -125,6 +127,14 @@ fn write_docx_to_writer<W: Write + Seek>(
             zip.write_all(&json_bytes)?;
         }
     }
+    if has_ooxml_sources {
+        zip.start_file("customXml/item1.xml", opts)?;
+        zip.write_all(build_ooxml_bibliography_sources_xml(doc).as_bytes())?;
+        zip.start_file("customXml/itemProps1.xml", opts)?;
+        zip.write_all(CUSTOM_XML_ITEM_PROPS_XML.as_bytes())?;
+        zip.start_file("customXml/_rels/item1.xml.rels", opts)?;
+        zip.write_all(CUSTOM_XML_ITEM_RELS_XML.as_bytes())?;
+    }
 
     // 4. `word/_rels/document.xml.rels`
     zip.start_file("word/_rels/document.xml.rels", opts)?;
@@ -134,6 +144,7 @@ fn write_docx_to_writer<W: Write + Seek>(
             has_footer,
             has_comments,
             has_footnotes,
+            has_ooxml_sources,
             &hyperlinks,
             &images,
         )
@@ -212,6 +223,7 @@ fn build_content_types(
     has_comments: bool,
     has_footnotes: bool,
     has_bibliography_part: bool,
+    has_ooxml_sources: bool,
 ) -> String {
     let mut s = String::with_capacity(1600);
     s.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
@@ -240,6 +252,9 @@ fn build_content_types(
     }
     if has_footnotes {
         s.push_str(r#"<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>"#);
+    }
+    if has_ooxml_sources {
+        s.push_str(r#"<Override PartName="/customXml/itemProps1.xml" ContentType="application/vnd.openxmlformats-officedocument.customXmlProperties+xml"/>"#);
     }
     s.push_str(r#"<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>"#);
     s.push_str(r#"<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>"#);
@@ -279,11 +294,87 @@ fn build_core_props(doc: &Document) -> String {
     s
 }
 
+const CUSTOM_XML_ITEM_PROPS_XML: &str = concat!(
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="no"?>"#,
+    r#"<ds:datastoreItem ds:itemID="{A1B2C3D4-E5F6-4789-ABCD-0123456789AB}" xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml">"#,
+    r#"<ds:schemaRefs><ds:schemaRef ds:uri="http://schemas.openxmlformats.org/officeDocument/2006/bibliography"/></ds:schemaRefs>"#,
+    r#"</ds:datastoreItem>"#,
+);
+
+const CUSTOM_XML_ITEM_RELS_XML: &str = concat!(
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+    r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+    r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps" Target="itemProps1.xml"/>"#,
+    r#"</Relationships>"#,
+);
+
+/// ISO/IEC 29500-1 §22.6 uyumlu OOXML `customXml/item1.xml` (`b:Sources`) kaynakça deposu.
+/// Böylece `CITATION {source_id} \l 1055` alanları harici ofis paketlerinde canlı kaynak olarak çözümlenir.
+fn build_ooxml_bibliography_sources_xml(doc: &Document) -> String {
+    let (sel_style, style_name) = match doc.citation_style {
+        CitationStyle::Apa7 => (r"\APASixthEditionOfficeOnline.xsl", "APA"),
+        CitationStyle::Ieee => (r"\IEEE2006OfficeOnline.xsl", "IEEE"),
+    };
+    let mut s = String::with_capacity(1024 + doc.sources.len() * 320);
+    s.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="no"?>"#);
+    s.push_str(&format!(
+        r#"<b:Sources SelectedStyle="{}" StyleName="{}" xmlns:b="http://schemas.openxmlformats.org/officeDocument/2006/bibliography" xmlns="http://schemas.openxmlformats.org/officeDocument/2006/bibliography">"#,
+        sel_style, style_name
+    ));
+    for (idx, src) in doc.sources.iter().enumerate() {
+        s.push_str("<b:Source>");
+        s.push_str(&format!("<b:Tag>{}</b:Tag>", src.id));
+        s.push_str("<b:SourceType>Book</b:SourceType>");
+        s.push_str(&format!(
+            "<b:Guid>{{10550000-0000-4000-8000-{:012X}}}</b:Guid>",
+            src.id + (idx as u64 + 1) * 16
+        ));
+        s.push_str("<b:Author><b:Author>");
+        let surnames = anvilwrite_core::review::parse_author_surnames(&src.author);
+        if surnames.is_empty() {
+            s.push_str("<b:Corporate>");
+            push_xml_escaped(&mut s, src.author.trim());
+            s.push_str("</b:Corporate>");
+        } else {
+            s.push_str("<b:NameList>");
+            for sn in &surnames {
+                s.push_str("<b:Person><b:Last>");
+                push_xml_escaped(&mut s, sn);
+                s.push_str("</b:Last></b:Person>");
+            }
+            s.push_str("</b:NameList>");
+        }
+        s.push_str("</b:Author></b:Author>");
+        s.push_str("<b:Title>");
+        push_xml_escaped(&mut s, src.title.trim());
+        s.push_str("</b:Title>");
+        if !src.year.trim().is_empty() {
+            s.push_str("<b:Year>");
+            push_xml_escaped(&mut s, src.year.trim());
+            s.push_str("</b:Year>");
+        }
+        if !src.publisher.trim().is_empty() {
+            s.push_str("<b:Publisher>");
+            push_xml_escaped(&mut s, src.publisher.trim());
+            s.push_str("</b:Publisher>");
+        }
+        if !src.url.trim().is_empty() {
+            s.push_str("<b:URL>");
+            push_xml_escaped(&mut s, src.url.trim());
+            s.push_str("</b:URL>");
+        }
+        s.push_str("</b:Source>");
+    }
+    s.push_str("</b:Sources>");
+    s
+}
+
 fn build_document_rels(
     has_header: bool,
     has_footer: bool,
     has_comments: bool,
     has_footnotes: bool,
+    has_ooxml_sources: bool,
     hyperlinks: &[(String, String)],
     images: &[(String, String, usize, Option<Vec<u8>>)],
 ) -> String {
@@ -303,6 +394,9 @@ fn build_document_rels(
     }
     if has_footnotes {
         s.push_str(r#"<Relationship Id="rId6" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>"#);
+    }
+    if has_ooxml_sources {
+        s.push_str(r#"<Relationship Id="rId7" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../customXml/item1.xml"/>"#);
     }
     for (rid, url) in hyperlinks {
         s.push_str(r#"<Relationship Id=""#);
@@ -422,8 +516,18 @@ const NUMBERING_XML: &str = concat!(
     r#"<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%2)"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="1440" w:hanging="360"/></w:pPr></w:lvl>"#,
     r#"<w:lvl w:ilvl="2"><w:start w:val="1"/><w:numFmt w:val="lowerRoman"/><w:lvlText w:val="%3."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="2160" w:hanging="360"/></w:pPr></w:lvl>"#,
     r#"</w:abstractNum>"#,
+    r#"<w:abstractNum w:abstractNumId="2">"#,
+    r#"<w:multiLevelType w:val="multilevel"/>"#,
+    r#"<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:suff w:val="space"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/></w:lvl>"#,
+    r#"<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:suff w:val="space"/><w:lvlText w:val="%1.%2."/><w:lvlJc w:val="left"/></w:lvl>"#,
+    r#"<w:lvl w:ilvl="2"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:suff w:val="space"/><w:lvlText w:val="%1.%2.%3."/><w:lvlJc w:val="left"/></w:lvl>"#,
+    r#"<w:lvl w:ilvl="3"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:suff w:val="space"/><w:lvlText w:val="%1.%2.%3.%4."/><w:lvlJc w:val="left"/></w:lvl>"#,
+    r#"<w:lvl w:ilvl="4"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:suff w:val="space"/><w:lvlText w:val="%1.%2.%3.%4.%5."/><w:lvlJc w:val="left"/></w:lvl>"#,
+    r#"<w:lvl w:ilvl="5"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:suff w:val="space"/><w:lvlText w:val="%1.%2.%3.%4.%5.%6."/><w:lvlJc w:val="left"/></w:lvl>"#,
+    r#"</w:abstractNum>"#,
     r#"<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#,
     r#"<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>"#,
+    r#"<w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num>"#,
     r#"</w:numbering>"#,
 );
 
@@ -571,6 +675,37 @@ fn write_document_xml<W: Write>(
     }
     w.write_all(b"<w:body>")?;
 
+    // Kaynakça başlangıç indeksi (KAYNAKÇA satırlarında `[1]` önekini yanlışlıkla CITATION alanına sarma!)
+    let bib_start = doc.blocks.iter().position(|b| {
+        b.as_paragraph()
+            .map(|p| {
+                let low = p
+                    .plain_text()
+                    .trim()
+                    .replace('İ', "i")
+                    .replace('I', "ı")
+                    .to_lowercase();
+                low == "kaynakça" || low == "references"
+            })
+            .unwrap_or(false)
+    });
+
+    // Metin içi atıf eşleştirme kalıpları (`(Örnek & Çelik, 2026)` / `[1]` -> `CITATION {source_id} \l 1055`)
+    let mut citation_patterns: Vec<(String, u64)> = Vec::with_capacity(doc.sources.len());
+    for (idx, src) in doc.sources.iter().enumerate() {
+        let primary = src.format_in_text(doc.citation_style, idx + 1);
+        if !primary.is_empty() && !citation_patterns.iter().any(|(pat, _)| pat == &primary) {
+            citation_patterns.push((primary, src.id));
+        }
+        if doc.citation_style == CitationStyle::Apa7 {
+            let legacy = src.legacy_single_author_apa7();
+            if !legacy.is_empty() && !citation_patterns.iter().any(|(pat, _)| pat == &legacy) {
+                citation_patterns.push((legacy, src.id));
+            }
+        }
+    }
+    citation_patterns.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+
     let mut chunk = String::with_capacity(64 * 1024);
     for (b_idx, block) in doc.blocks.iter().enumerate() {
         match block {
@@ -590,7 +725,38 @@ fn write_document_xml<W: Write>(
                     .map(|(i, _)| i + 1)
                     .collect();
                 let heading_prefix = doc.heading_number_prefix(b_idx);
-                write_paragraph_xml(&mut chunk, p, hyperlinks, &c_ids, &fn_ids, &heading_prefix);
+                let is_toc = p.parse_toc_entry().is_some();
+                let prev_is_toc = b_idx
+                    .checked_sub(1)
+                    .and_then(|i| doc.blocks.get(i))
+                    .and_then(|b| b.as_paragraph())
+                    .map(|pp| pp.parse_toc_entry().is_some())
+                    .unwrap_or(false);
+                let next_is_toc = doc
+                    .blocks
+                    .get(b_idx + 1)
+                    .and_then(|b| b.as_paragraph())
+                    .map(|np| np.parse_toc_entry().is_some())
+                    .unwrap_or(false);
+                let toc_begin = is_toc && !prev_is_toc;
+                let toc_end = is_toc && !next_is_toc;
+                let in_bib = bib_start.map(|bs| b_idx >= bs).unwrap_or(false);
+                let active_cites: &[(String, u64)] = if in_bib {
+                    &[]
+                } else {
+                    &citation_patterns
+                };
+                write_paragraph_xml(
+                    &mut chunk,
+                    p,
+                    hyperlinks,
+                    &c_ids,
+                    &fn_ids,
+                    &heading_prefix,
+                    toc_begin,
+                    toc_end,
+                    active_cites,
+                );
             }
             Block::PageBreak => {
                 chunk.push_str(r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#);
@@ -693,6 +859,7 @@ fn write_document_xml<W: Write>(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_paragraph_xml(
     out: &mut String,
     p: &Paragraph,
@@ -700,8 +867,20 @@ fn write_paragraph_xml(
     comment_ids: &[usize],
     footnote_ids: &[usize],
     heading_prefix: &str,
+    toc_begin: bool,
+    toc_end: bool,
+    citation_patterns: &[(String, u64)],
 ) {
     let mut ibuf = itoa::Buffer::new();
+    let heading_num_ilvl: Option<u8> = if p.list_kind == ListKind::None
+        && !heading_prefix.is_empty()
+        && !p.plain_text().trim_start().starts_with(heading_prefix.trim())
+    {
+        p.style.heading_level().map(|lvl| lvl.saturating_sub(1).min(5))
+    } else {
+        None
+    };
+
     out.push_str("<w:p><w:pPr>");
     if p.style != ParagraphStyle::Normal {
         out.push_str(r#"<w:pStyle w:val=""#);
@@ -722,6 +901,10 @@ fn write_paragraph_xml(
         out.push_str(r#""/><w:numId w:val=""#);
         out.push_str(num_id);
         out.push_str(r#""/></w:numPr>"#);
+    } else if let Some(ilvl) = heading_num_ilvl {
+        out.push_str(r#"<w:numPr><w:ilvl w:val=""#);
+        out.push_str(ibuf.format(ilvl));
+        out.push_str(r#""/><w:numId w:val="3"/></w:numPr>"#);
     }
     if p.border_bottom {
         out.push_str(r#"<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="4" w:color="BFBFBF"/></w:pBdr>"#);
@@ -777,9 +960,10 @@ fn write_paragraph_xml(
     for &cid in comment_ids {
         out.push_str(&format!(r#"<w:commentRangeStart w:id="{}"/>"#, cid));
     }
-    if !heading_prefix.is_empty() && !p.plain_text().trim_start().starts_with(heading_prefix.trim()) {
-        let prefix_run = TextRun::new(heading_prefix.to_string(), p.primary_style());
-        write_run_xml(out, &prefix_run, false);
+    if toc_begin {
+        out.push_str(
+            r#"<w:r><w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \o "1-3" \h \z \u </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+        );
     }
     let mut emitted_fn_ids: Vec<usize> = Vec::new();
     for run in &p.runs {
@@ -809,10 +993,12 @@ fn write_paragraph_xml(
             out.push_str(r#"<w:hyperlink r:id=""#);
             out.push_str(rid);
             out.push_str(r#"">"#);
-        }
-        write_run_xml(out, run, link_rid.is_some());
-        if link_rid.is_some() {
+            write_run_xml(out, run, true);
             out.push_str("</w:hyperlink>");
+        } else if !citation_patterns.is_empty() {
+            write_run_with_citations_xml(out, run, citation_patterns);
+        } else {
+            write_run_xml(out, run, false);
         }
     }
     // Paragraf run'larında açık `[N]` işareti bulunmayan dipnot referanslarını paragraf sonuna ekle
@@ -830,7 +1016,62 @@ fn write_paragraph_xml(
             cid, cid
         ));
     }
+    if toc_end {
+        out.push_str(r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#);
+    }
     out.push_str("</w:p>");
+}
+
+/// Paragraf run'ı içindeki metin içi atıfları (`(Örnek & Çelik, 2026)`, `[1]` vb.) standart OOXML
+/// karmaşık `CITATION` alanına sarar (`begin` + `instrText` + `separate` + görünür metin + `end`).
+fn write_run_with_citations_xml(
+    out: &mut String,
+    run: &TextRun,
+    citation_patterns: &[(String, u64)],
+) {
+    let mut rem = run.text.as_str();
+    let mut matched_any = false;
+    while !rem.is_empty() {
+        let mut best: Option<(usize, &str, u64)> = None;
+        for (pat, src_id) in citation_patterns {
+            if run.style.superscript && pat.starts_with('[') {
+                continue;
+            }
+            if let Some(pos) = rem.find(pat.as_str()) {
+                let better = match best {
+                    None => true,
+                    Some((b_pos, b_pat, _)) => {
+                        pos < b_pos || (pos == b_pos && pat.len() > b_pat.len())
+                    }
+                };
+                if better {
+                    best = Some((pos, pat.as_str(), *src_id));
+                }
+            }
+        }
+        let Some((pos, pat, src_id)) = best else {
+            break;
+        };
+        matched_any = true;
+        if pos > 0 {
+            let prefix_run = TextRun::new(rem[..pos].to_string(), run.style.clone());
+            write_run_xml(out, &prefix_run, false);
+        }
+        out.push_str(&format!(
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> CITATION {} \l 1055 </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+            src_id
+        ));
+        let cite_run = TextRun::new(pat.to_string(), run.style.clone());
+        write_run_xml(out, &cite_run, false);
+        out.push_str(r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#);
+        rem = &rem[pos + pat.len()..];
+    }
+    if !matched_any {
+        write_run_xml(out, run, false);
+    } else if !rem.is_empty() {
+        let tail_run = TextRun::new(rem.to_string(), run.style.clone());
+        write_run_xml(out, &tail_run, false);
+    }
 }
 
 fn write_table_xml(out: &mut String, tbl: &TableBlock) {

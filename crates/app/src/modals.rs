@@ -2024,7 +2024,7 @@ fn draw_spellcheck_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
         .auto_sized()
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
-            ui.set_width(470.0);
+            ui.set_width(510.0);
             if app.spell_issues.is_empty() {
                 ui.horizontal(|ui| {
                     let (cr, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
@@ -2051,15 +2051,35 @@ fn draw_spellcheck_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 );
                 ui.add_space(6.0);
                 let issues_snap = app.spell_issues.clone();
-                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                let ctx_bg = if pal.dark {
+                    Color32::from_rgb(30, 34, 42)
+                } else {
+                    Color32::from_rgb(248, 250, 252)
+                };
+                let pill_bg = if pal.dark {
+                    Color32::from_rgb(153, 27, 27)
+                } else {
+                    Color32::from_rgb(254, 215, 170)
+                };
+                let pill_fg = if pal.dark {
+                    Color32::from_rgb(254, 240, 138)
+                } else {
+                    Color32::from_rgb(153, 27, 27)
+                };
+                let pill_ul = if pal.dark {
+                    Color32::from_rgb(245, 158, 11)
+                } else {
+                    Color32::from_rgb(220, 38, 38)
+                };
+                egui::ScrollArea::vertical().max_height(290.0).show(ui, |ui| {
                     for (i_idx, issue) in issues_snap.iter().enumerate() {
                         Frame::new()
                             .fill(pal.input_bg)
                             .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
                             .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::symmetric(10, 6))
+                            .inner_margin(Margin::symmetric(10, 7))
                             .show(ui, |ui| {
-                                ui.set_width(440.0);
+                                ui.set_width(480.0);
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         egui::RichText::new(&issue.word)
@@ -2067,27 +2087,99 @@ fn draw_spellcheck_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                             .color(Color32::from_rgb(220, 38, 38)),
                                     );
                                     ui.label(
-                                        egui::RichText::new(format!("(Paragraf #{})", issue.block_index + 1))
-                                            .font(regular_font(10.5))
-                                            .color(pal.text_muted),
+                                        egui::RichText::new(format!(
+                                            "Paragraf {}, Satır {}",
+                                            issue.block_index + 1,
+                                            issue.line_in_para.max(1)
+                                        ))
+                                        .font(regular_font(10.5))
+                                        .color(pal.text_muted),
                                     );
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui.small_button("Git").clicked() {
+                                        if ui
+                                            .small_button("Git")
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
                                             jump_block = Some(issue.block_index);
                                         }
-                                        if ui.small_button("Sözlüğe Ekle").clicked() {
+                                        if ui
+                                            .small_button("Sözlüğe Ekle")
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
                                             add_word = Some(issue.word.clone());
                                         }
-                                        if ui.small_button("Yoksay").clicked() {
+                                        if ui
+                                            .small_button("Yoksay")
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
                                             ignore_word = Some(issue.word.clone());
                                         }
                                     });
                                 });
+
+                                // Tam cümle bağlamı — hatalı sözcük kalın kırmızı/kehribar vurgulu hap içinde!
+                                if !issue.sentence_context.is_empty() {
+                                    ui.add_space(4.0);
+                                    Frame::new()
+                                        .fill(ctx_bg)
+                                        .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+                                        .corner_radius(CornerRadius::same(4))
+                                        .inner_margin(Margin::symmetric(8, 5))
+                                        .show(ui, |ui| {
+                                            ui.set_width(462.0);
+                                            let mut job = egui::text::LayoutJob::default();
+                                            job.wrap.max_width = 456.0;
+                                            let normal_fmt = egui::TextFormat {
+                                                font_id: regular_font(11.0),
+                                                color: pal.text_primary,
+                                                ..Default::default()
+                                            };
+                                            let hi_fmt = egui::TextFormat {
+                                                font_id: bold_font(11.5),
+                                                color: pill_fg,
+                                                background: pill_bg,
+                                                underline: Stroke::new(1.5_f32, pill_ul),
+                                                ..Default::default()
+                                            };
+                                            let sent_chars: Vec<char> =
+                                                issue.sentence_context.chars().collect();
+                                            let ws = issue.word_start_in_sentence.min(sent_chars.len());
+                                            let we = issue.word_end_in_sentence.min(sent_chars.len());
+                                            if ws < we {
+                                                let pre: String = sent_chars[..ws].iter().collect();
+                                                let bad: String = sent_chars[ws..we].iter().collect();
+                                                let post: String = sent_chars[we..].iter().collect();
+                                                if !pre.is_empty() {
+                                                    job.append(&pre, 0.0, normal_fmt.clone());
+                                                }
+                                                job.append(&format!(" {} ", bad), 0.0, hi_fmt);
+                                                if !post.is_empty() {
+                                                    job.append(&post, 0.0, normal_fmt);
+                                                }
+                                            } else {
+                                                job.append(&issue.sentence_context, 0.0, normal_fmt);
+                                            }
+                                            ui.label(job);
+                                        });
+                                }
+
                                 if !issue.suggestions.is_empty() {
+                                    ui.add_space(4.0);
                                     ui.horizontal_wrapped(|ui| {
-                                        ui.label(egui::RichText::new("Öneriler:").font(regular_font(10.5)).color(pal.text_muted));
+                                        ui.label(
+                                            egui::RichText::new("Öneriler:")
+                                                .font(regular_font(10.5))
+                                                .color(pal.text_muted),
+                                        );
                                         for sug in &issue.suggestions {
-                                            if ui.small_button(sug).clicked() {
+                                            if ui
+                                                .small_button(sug)
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                .clicked()
+                                            {
                                                 fix_req = Some((i_idx, sug.clone()));
                                             }
                                         }
