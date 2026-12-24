@@ -1706,12 +1706,15 @@ impl AnvilWriteApp {
 
     pub fn export_pdf_dialog(&mut self, use_print_selection: bool) {
         let suggested = format!("{}.pdf", self.doc.title.replace(' ', "_"));
-        if let Some(path) = rfd::FileDialog::new()
-            .set_title("Doğrudan PDF Dışa Aktar")
+        if let Some(mut path) = rfd::FileDialog::new()
+            .set_title("PDF Olarak Dışa Aktar")
             .set_file_name(&suggested)
             .add_filter("PDF Belgesi (*.pdf)", &["pdf"])
             .save_file()
         {
+            if path.extension().is_none() {
+                path.set_extension("pdf");
+            }
             let (target_doc, meta) = if use_print_selection {
                 let (d, pnums, tot) = self.build_filtered_print_package();
                 (

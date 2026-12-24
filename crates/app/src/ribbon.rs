@@ -468,10 +468,10 @@ fn draw_file_ribbon(
             ui,
             pal,
             IconKind::SaveAs,
-            "PDF",
-            "Kaydet",
+            "PDF Olarak",
+            "Dışa Aktar",
             false,
-            "Gömülü görseller ve grafiklerle doğrudan PDF 1.4 belgesi oluştur",
+            "Gömülü görseller, tablolar, grafikler ve Türkçe karakter desteğiyle doğrudan PDF (.pdf) belgesi oluştur",
         )
         .clicked()
         {

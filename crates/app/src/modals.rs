@@ -2552,13 +2552,19 @@ fn draw_settings_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     let mut close_clicked = false;
     let mut changed = false;
 
-    // AnvilGrid ile birebir MS Office 365 sol kategori kenar çubuklu + canlı tema önizlemeli Seçenekler penceresi!
+    // Ekran boyutuna göre kesin sabit pencere boyutu — egui geri-besleme döngüsüyle
+    // kendi kendine büyüme hatasını %100 engeller!
+    let screen = ctx.screen_rect();
+    let win_w = (screen.width() - 48.0).clamp(560.0, 740.0).floor();
+    let win_h = (screen.height() - 72.0).clamp(400.0, 540.0).floor();
+    let body_h = (win_h - 94.0).max(220.0);
+    let right_w = (win_w - 174.0 - 44.0).max(320.0);
+
     egui::Window::new("AnvilWrite Seçenekleri (Ayarlar)")
         .open(&mut open)
         .collapsible(false)
-        .resizable(true)
-        .default_size(Vec2::new(720.0, 510.0))
-        .min_size(Vec2::new(580.0, 420.0))
+        .resizable(false)
+        .fixed_size(Vec2::new(win_w, win_h))
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .frame(
             Frame::window(&ctx.style())
@@ -2568,7 +2574,8 @@ fn draw_settings_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 .inner_margin(Margin::same(12)),
         )
         .show(ctx, |ui| {
-            let body_h = (ui.available_height() - 56.0).max(200.0);
+            ui.set_min_size(Vec2::new(win_w - 24.0, win_h - 48.0));
+            ui.set_max_size(Vec2::new(win_w - 24.0, win_h - 48.0));
             ui.horizontal(|ui| {
                 // SOL KATEGORİ KENAR ÇUBUĞU (AnvilGrid ile birebir 174px!)
                 ui.vertical(|ui| {
@@ -2638,15 +2645,15 @@ fn draw_settings_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
 
                 ui.add_space(10.0);
 
-                // SAĞ İÇERİK PANELİ
+                // SAĞ İÇERİK PANELİ (sabit hesaplı genişlik — pencereyi itip büyütmez!)
                 ui.vertical(|ui| {
-                    let content_w = ui.available_width().max(360.0);
+                    ui.set_width(right_w);
                     egui::ScrollArea::vertical()
                         .id_salt("anvilwrite_settings_body")
                         .max_height(body_h)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            ui.set_width(content_w - 8.0);
+                            ui.set_width((right_w - 14.0).max(280.0));
                             match app.settings_cat {
                                 SettingsCategory::General => {
                                     settings_heading(ui, &pal, "Arayüz Teması (Anvil Forge)");
