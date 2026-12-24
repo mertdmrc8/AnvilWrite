@@ -480,6 +480,19 @@ fn write_document_xml<W: Write>(
         }
     }
 
+    if !doc.endnotes.is_empty() {
+        chunk.push_str(r#"<w:p><w:pPr><w:spacing w:before="240" w:after="80"/><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="4" w:color="2F5496"/></w:pBdr></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="24"/><w:color w:val="2F5496"/></w:rPr><w:t>SONNOTLAR</w:t></w:r></w:p>"#);
+        for (idx, en) in doc.endnotes.iter().enumerate() {
+            let rom = anvilwrite_core::format_roman_lower(idx + 1);
+            chunk.push_str(&format!(
+                r#"<w:p><w:pPr><w:spacing w:before="20" w:after="40"/></w:pPr><w:r><w:rPr><w:sz w:val="18"/><w:color w:val="475569"/></w:rPr><w:t xml:space="preserve">[{}] "#,
+                rom
+            ));
+            push_xml_escaped(&mut chunk, &en.text);
+            chunk.push_str("</w:t></w:r></w:p>");
+        }
+    }
+
     // Bölüm ve sayfa ayarları (`w:sectPr`)
     let (pg_w, pg_h) = doc.page_setup.dimensions_twips();
     let (mt, mr, mb, ml) = doc.page_setup.margins_twips();

@@ -24,7 +24,7 @@ pub struct SpellIssue {
 pub struct SpellChecker {
     known_roots: HashSet<String>,
     common_typos: HashMap<String, String>,
-    user_words: HashSet<String>,
+    pub custom_words: HashSet<String>,
     ignored_words: HashSet<String>,
 }
 
@@ -50,7 +50,7 @@ impl SpellChecker {
         Self {
             known_roots,
             common_typos,
-            user_words: HashSet::new(),
+            custom_words: HashSet::new(),
             ignored_words: HashSet::new(),
         }
     }
@@ -58,7 +58,7 @@ impl SpellChecker {
     pub fn add_user_word(&mut self, word: &str) {
         let low = lower_tr_word(word.trim());
         if !low.is_empty() {
-            self.user_words.insert(low);
+            self.custom_words.insert(low);
         }
     }
 
@@ -76,7 +76,7 @@ impl SpellChecker {
     }
 
     pub fn user_words(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.user_words.iter().cloned().collect();
+        let mut v: Vec<String> = self.custom_words.iter().cloned().collect();
         v.sort();
         v
     }
@@ -97,7 +97,7 @@ impl SpellChecker {
         }
 
         let low = lower_tr_word(trimmed);
-        if self.ignored_words.contains(&low) || self.user_words.contains(&low) {
+        if self.ignored_words.contains(&low) || self.custom_words.contains(&low) {
             return true;
         }
         // Bilinen yaygın yazım yanlışıysa kesinlikle hatalı işaretle!
@@ -126,28 +126,40 @@ impl SpellChecker {
         true
     }
 
-    /// Hatalı sözcük için en iyi düzeltme önerilerini döndürür.
-    pub fn suggest(&self, word: &str) -> Vec<String> {
+    /// Hatalı sözcük için en iyi `max` düzeltme önerisini döndürür (Levenshtein uzaklığı <= 2).
+    pub fn suggest(&self, word: &str, max: usize) -> Vec<String> {
+        if max == 0 {
+            return Vec::new();
+        }
         let low = lower_tr_word(word.trim());
-        let mut out = Vec::new();
+        if low.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(max.min(8));
         if let Some(exact) = self.common_typos.get(&low) {
             out.push(match_case(word, exact));
+            if out.len() >= max {
+                return out;
+            }
         }
 
         let mut scored: Vec<(usize, &str)> = Vec::new();
         let w_len = low.chars().count();
-        for cand in &self.known_roots {
+        for cand in self.known_roots.iter().chain(self.custom_words.iter()) {
             let c_len = cand.chars().count();
             if w_len.abs_diff(c_len) > 2 {
                 continue;
             }
-            let d = levenshtein(&low, cand);
+            let d = levenshtein_bounded(&low, cand, 2);
             if d > 0 && d <= 2 {
                 scored.push((d, cand.as_str()));
             }
         }
         scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
-        for (_, cand) in scored.into_iter().take(5) {
+        for (_, cand) in scored {
+            if out.len() >= max {
+                break;
+            }
             let cased = match_case(word, cand);
             if !out.contains(&cased) {
                 out.push(cased);
@@ -175,7 +187,7 @@ impl SpellChecker {
                         word.to_string(),
                         start,
                         start + word_len,
-                        self.suggest(word),
+                        self.suggest(word, 5),
                     ));
                 }
             } else {
@@ -323,21 +335,36 @@ fn has_triple_repeat(s: &str) -> bool {
     false
 }
 
-fn levenshtein(a: &str, b: &str) -> usize {
+fn levenshtein_bounded(a: &str, b: &str, max_dist: usize) -> usize {
     let ac: Vec<char> = a.chars().collect();
     let bc: Vec<char> = b.chars().collect();
     let (n, m) = (ac.len(), bc.len());
+    if n.abs_diff(m) > max_dist {
+        return max_dist + 1;
+    }
     let mut prev: Vec<usize> = (0..=m).collect();
     let mut cur = vec![0usize; m + 1];
     for i in 1..=n {
         cur[0] = i;
+        let mut row_min = cur[0];
         for j in 1..=m {
             let cost = usize::from(ac[i - 1] != bc[j - 1]);
-            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+            let v = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+            cur[j] = v;
+            if v < row_min {
+                row_min = v;
+            }
+        }
+        if row_min > max_dist {
+            return max_dist + 1;
         }
         std::mem::swap(&mut prev, &mut cur);
     }
     prev[m]
+}
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    levenshtein_bounded(a, b, usize::MAX / 2)
 }
 
 /// Türkçe & İngilizce en sık yapılan yazım yanlışları → doğru biçimleri.

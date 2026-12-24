@@ -826,9 +826,14 @@ impl TableBlock {
         }
     }
 
-    /// Tabloyu belirli bir sütuna göre sıralar (başlık satırı korunur!).
+    /// Tabloyu belirli bir sütuna göre sıralar (sayısal veya Türkçe alfabe sırası; başlık satırı korunur!).
     pub fn sort_by_column(&mut self, col_idx: usize, ascending: bool) {
-        let start = if self.header_row && self.rows.len() > 1 {
+        self.sort_by_column_opts(col_idx, ascending, self.header_row);
+    }
+
+    /// Tabloyu belirli bir sütuna göre sıralar (`has_header` açıkça belirlenebilir).
+    pub fn sort_by_column_opts(&mut self, col_idx: usize, ascending: bool, has_header: bool) {
+        let start = if has_header && self.rows.len() > 1 {
             1
         } else {
             0
@@ -841,7 +846,7 @@ impl TableBlock {
             let tb = b.get(col_idx).map(|c| c.text.trim()).unwrap_or("");
             let ord = match (parse_table_number(ta), parse_table_number(tb)) {
                 (Some(na), Some(nb)) => na.partial_cmp(&nb).unwrap_or(std::cmp::Ordering::Equal),
-                _ => ta.to_lowercase().cmp(&tb.to_lowercase()),
+                _ => turkish_sort_key(ta).cmp(&turkish_sort_key(tb)),
             };
             if ascending { ord } else { ord.reverse() }
         });
@@ -1370,6 +1375,8 @@ pub struct Document {
     #[serde(default)]
     pub footnotes: Vec<Footnote>,
     #[serde(default)]
+    pub endnotes: Vec<Footnote>,
+    #[serde(default)]
     pub bookmarks: Vec<Bookmark>,
     #[serde(default)]
     pub track_changes_enabled: bool,
@@ -1420,6 +1427,7 @@ impl Document {
             blocks: vec![Block::Paragraph(first)],
             comments: Vec::new(),
             footnotes: Vec::new(),
+            endnotes: Vec::new(),
             bookmarks: Vec::new(),
             track_changes_enabled: false,
             tracked_changes: Vec::new(),
@@ -1610,11 +1618,16 @@ impl Document {
             }
             prev.merge_adjacent_runs();
         }
-        // Birleştirilen paragraftaki dipnot ve yorumları sahipsiz bırakma — önceki paragrafa taşı!
+        // Birleştirilen paragraftaki dipnot, sonnot ve yorumları sahipsiz bırakma — önceki paragrafa taşı!
         if let Some(prev_id) = prev_id_opt {
             for f in &mut self.footnotes {
                 if f.paragraph_id == removed_id {
                     f.paragraph_id = prev_id;
+                }
+            }
+            for e in &mut self.endnotes {
+                if e.paragraph_id == removed_id {
+                    e.paragraph_id = prev_id;
                 }
             }
             for c in &mut self.comments {
@@ -1793,6 +1806,423 @@ impl Document {
             }
         }
         self.insert_generated_list_section("ŞEKİLLER LİSTESİ", &entries)
+    }
+
+    /// Belgedeki tüm `Image`, `Chart`, `Table` blokları ile `Şekil ` / `Tablo ` / `Figure ` / `Table `
+    /// altyazı paragraflarından tıklanabilir **ŞEKİLLER VE TABLOLAR DİZİNİ** oluşturur.
+    pub fn generate_table_of_figures(&mut self, insert_at: usize) -> usize {
+        // Varsa eski "ŞEKİLLER VE TABLOLAR DİZİNİ" bölümünü kaldır
+        let mut adjusted_pos = insert_at;
+        if let Some(start) = self.blocks.iter().position(|b| {
+            b.as_paragraph()
+                .map(|p| normalize_tr_heading(&p.plain_text()) == "şekiller ve tablolar dizini")
+                .unwrap_or(false)
+        }) {
+            let mut end = start + 1;
+            while end < self.blocks.len() {
+                if let Some(p) = self.blocks[end].as_paragraph() {
+                    if p.parse_toc_entry().is_some()
+                        || p.shading == Some(ColorRgb::new(244, 247, 252))
+                        || p.plain_text()
+                            .trim()
+                            .starts_with("(Belgede henüz şekil, grafik veya tablo")
+                    {
+                        end += 1;
+                        continue;
+                    }
+                }
+                break;
+            }
+            let removed = end - start;
+            self.blocks.drain(start..end);
+            if adjusted_pos > start {
+                adjusted_pos = adjusted_pos.saturating_sub(removed).max(start);
+            }
+        }
+
+        let pos = adjusted_pos.min(self.blocks.len());
+        let initial_entries = self.collect_figures_and_tables_entries();
+        let placeholder_count = initial_entries.len().max(1) + 1;
+
+        for i in 0..placeholder_count {
+            let id = self.alloc_id();
+            let mut p = Paragraph::with_text(
+                id,
+                if i == 0 {
+                    "ŞEKİLLER VE TABLOLAR DİZİNİ"
+                } else {
+                    ""
+                },
+                TextStyle::with_defaults(self.default_font.clone(), 10.5),
+            );
+            if i == 0 {
+                p.apply_paragraph_style(ParagraphStyle::Heading2, &self.default_font);
+                p.border_bottom = true;
+                p.space_after_pt = 8.0;
+            } else {
+                p.space_before_pt = 1.5;
+                p.space_after_pt = 2.0;
+                p.line_spacing = 1.25;
+            }
+            self.blocks.insert(pos + i, Block::Paragraph(p));
+        }
+
+        let final_entries = self.collect_figures_and_tables_entries();
+        if final_entries.is_empty() {
+            if let Some(p) = self.blocks.get_mut(pos + 1).and_then(|b| b.as_paragraph_mut()) {
+                p.set_plain_text_preserving_style(
+                    "(Belgede henüz şekil, grafik veya tablo bulunmuyor.)".to_string(),
+                );
+            }
+            return 0;
+        }
+
+        for (i, (label, _block_idx, page_num)) in final_entries.iter().enumerate() {
+            if let Some(p) = self
+                .blocks
+                .get_mut(pos + 1 + i)
+                .and_then(|b| b.as_paragraph_mut())
+            {
+                p.set_plain_text_preserving_style(format!("{}\t{}", label, page_num));
+                p.apply_style_all(|st| {
+                    st.font_size = 10.5;
+                });
+            }
+        }
+        final_entries.len()
+    }
+
+    /// Belgedeki şekil, grafik, tablo ve altyazı paragraflarını `(etiket, block_index, sayfa_no)` olarak toplar.
+    pub fn collect_figures_and_tables_entries(&self) -> Vec<(String, usize, usize)> {
+        let (page_map, _) = self.compute_block_page_map();
+        let mut entries: Vec<(String, usize, usize)> = Vec::new();
+        let mut fig_num = 0usize;
+        let mut tbl_num = 0usize;
+
+        for (idx, b) in self.blocks.iter().enumerate() {
+            let pg = page_map.get(idx).copied().unwrap_or(1);
+            match b {
+                Block::Image(im) => {
+                    fig_num += 1;
+                    let lbl = if im.caption.trim().is_empty() {
+                        format!("Şekil {}: {}", fig_num, im.filename)
+                    } else {
+                        im.caption.trim().to_string()
+                    };
+                    entries.push((lbl, idx, pg));
+                }
+                Block::Chart(ch) => {
+                    fig_num += 1;
+                    let lbl = if ch.caption.trim().is_empty() {
+                        format!("Şekil {}: {}", fig_num, ch.title)
+                    } else {
+                        ch.caption.trim().to_string()
+                    };
+                    entries.push((lbl, idx, pg));
+                }
+                Block::Table(t) => {
+                    tbl_num += 1;
+                    let lbl = if t.caption.trim().is_empty() {
+                        format!("Tablo {} ({}×{})", tbl_num, t.rows.len(), t.col_count())
+                    } else {
+                        t.caption.trim().to_string()
+                    };
+                    entries.push((lbl, idx, pg));
+                }
+                Block::Paragraph(p) => {
+                    if p.parse_toc_entry().is_some() {
+                        continue;
+                    }
+                    let txt = p.plain_text();
+                    let trimmed = txt.trim();
+                    if is_caption_paragraph_text(trimmed) {
+                        entries.push((trimmed.to_string(), idx, pg));
+                    }
+                }
+                _ => {}
+            }
+        }
+        entries
+    }
+
+    /// Tıklanan `ŞEKİLLER VE TABLOLAR DİZİNİ` satırına karşılık gelen hedef `(block_index, page_number)` konumunu bulur.
+    pub fn find_figure_or_table_target(&self, entry_title: &str) -> Option<(usize, usize)> {
+        let needle = normalize_tr_heading(entry_title);
+        if needle.is_empty() {
+            return None;
+        }
+        let entries = self.collect_figures_and_tables_entries();
+        entries
+            .iter()
+            .find(|(lbl, _, _)| normalize_tr_heading(lbl) == needle)
+            .or_else(|| {
+                entries
+                    .iter()
+                    .find(|(lbl, _, _)| normalize_tr_heading(lbl).contains(&needle))
+            })
+            .map(|&(_, b_idx, pg)| (b_idx, pg))
+    }
+
+    /// Tasarım sekmesindeki 4 canlı Belge Stil Setinden birini tüm belgeye tek tıkla uygular.
+    pub fn apply_style_set(&mut self, set: DocumentStyleSet) -> usize {
+        let h_font = set.heading_font().to_string();
+        let b_font = set.body_font().to_string();
+        let b_size = set.body_size();
+        let accent = set.accent_color();
+        let ls = set.line_spacing();
+        let after = set.space_after_pt();
+        let h1_border = set == DocumentStyleSet::MinimalistTechnical;
+
+        self.default_font = b_font.clone();
+        self.default_font_size = b_size;
+
+        let mut defs: Vec<(ParagraphStyle, StyleDefinition)> = Vec::new();
+        let mut normal_def = StyleDefinition::default_for(ParagraphStyle::Normal);
+        normal_def.font_family = b_font.clone();
+        normal_def.font_size = b_size;
+        normal_def.line_spacing = ls;
+        normal_def.space_after_pt = after;
+        defs.push((ParagraphStyle::Normal, normal_def));
+
+        let mut title_def = StyleDefinition::default_for(ParagraphStyle::Title);
+        title_def.font_family = h_font.clone();
+        title_def.font_size = match set {
+            DocumentStyleSet::AcademicClassic => 22.0,
+            DocumentStyleSet::ModernCorporate => 26.0,
+            DocumentStyleSet::MinimalistTechnical => 24.0,
+            DocumentStyleSet::MagazineEditorial => 28.0,
+        };
+        title_def.color = Some(accent);
+        title_def.bold = true;
+        title_def.space_after_pt = 6.0;
+        defs.push((ParagraphStyle::Title, title_def));
+
+        let mut sub_def = StyleDefinition::default_for(ParagraphStyle::Subtitle);
+        sub_def.font_family = h_font.clone();
+        sub_def.font_size = (b_size + 3.0).min(16.0);
+        sub_def.italic = true;
+        sub_def.color = Some(ColorRgb::MUTED_GRAY);
+        defs.push((ParagraphStyle::Subtitle, sub_def));
+
+        let h_sizes: [(ParagraphStyle, f32, f32); 6] = match set {
+            DocumentStyleSet::AcademicClassic => [
+                (ParagraphStyle::Heading1, 16.0, 14.0),
+                (ParagraphStyle::Heading2, 14.0, 10.0),
+                (ParagraphStyle::Heading3, 12.5, 8.0),
+                (ParagraphStyle::Heading4, 12.0, 6.0),
+                (ParagraphStyle::Heading5, 11.5, 4.0),
+                (ParagraphStyle::Heading6, 11.0, 4.0),
+            ],
+            DocumentStyleSet::ModernCorporate => [
+                (ParagraphStyle::Heading1, 18.0, 14.0),
+                (ParagraphStyle::Heading2, 15.0, 10.0),
+                (ParagraphStyle::Heading3, 13.0, 8.0),
+                (ParagraphStyle::Heading4, 11.5, 6.0),
+                (ParagraphStyle::Heading5, 11.0, 4.0),
+                (ParagraphStyle::Heading6, 10.5, 4.0),
+            ],
+            DocumentStyleSet::MinimalistTechnical => [
+                (ParagraphStyle::Heading1, 17.0, 12.0),
+                (ParagraphStyle::Heading2, 14.0, 10.0),
+                (ParagraphStyle::Heading3, 12.0, 7.0),
+                (ParagraphStyle::Heading4, 11.0, 5.0),
+                (ParagraphStyle::Heading5, 10.5, 4.0),
+                (ParagraphStyle::Heading6, 10.0, 4.0),
+            ],
+            DocumentStyleSet::MagazineEditorial => [
+                (ParagraphStyle::Heading1, 20.0, 16.0),
+                (ParagraphStyle::Heading2, 15.5, 12.0),
+                (ParagraphStyle::Heading3, 13.0, 8.0),
+                (ParagraphStyle::Heading4, 12.0, 6.0),
+                (ParagraphStyle::Heading5, 11.5, 4.0),
+                (ParagraphStyle::Heading6, 11.0, 4.0),
+            ],
+        };
+        for (hs, sz, before) in h_sizes {
+            let mut hd = StyleDefinition::default_for(hs);
+            hd.font_family = h_font.clone();
+            hd.font_size = sz;
+            hd.bold = true;
+            hd.color = Some(accent);
+            hd.line_spacing = (ls * 0.92).max(1.08);
+            hd.space_before_pt = before;
+            hd.space_after_pt = 4.0;
+            hd.border_bottom = h1_border && hs == ParagraphStyle::Heading1;
+            defs.push((hs, hd));
+        }
+
+        let mut quote_def = StyleDefinition::default_for(ParagraphStyle::Quote);
+        quote_def.font_family = b_font.clone();
+        quote_def.font_size = b_size;
+        quote_def.italic = true;
+        quote_def.line_spacing = ls;
+        defs.push((ParagraphStyle::Quote, quote_def));
+
+        let mut cap_def = StyleDefinition::default_for(ParagraphStyle::Caption);
+        cap_def.font_family = b_font.clone();
+        cap_def.font_size = (b_size - 1.5).max(9.0);
+        cap_def.color = Some(accent);
+        defs.push((ParagraphStyle::Caption, cap_def));
+
+        for (ps, def) in &defs {
+            self.style_overrides.insert(*ps, def.clone());
+        }
+
+        let mut updated = 0usize;
+        for b in &mut self.blocks {
+            if let Block::Paragraph(p) = b {
+                if p.style == ParagraphStyle::Code {
+                    continue;
+                }
+                let def = self
+                    .style_overrides
+                    .get(&p.style)
+                    .cloned()
+                    .unwrap_or_else(|| StyleDefinition::default_for(p.style));
+                let align_keep = p.alignment;
+                p.apply_style_definition(p.style, &def, &b_font);
+                p.alignment = align_keep;
+                updated += 1;
+            }
+        }
+        updated
+    }
+
+    /// Paragrafı (veya ardışık ayırıcılı paragraf grubunu) otomatik ayırıcı algılamayla (`\t`, `;`, `|`, `,`) tabloya dönüştürür.
+    pub fn convert_paragraph_to_table(&mut self, block_idx: usize, delimiter: Option<char>) -> bool {
+        let Some(first_text) = self
+            .blocks
+            .get(block_idx)
+            .and_then(|b| b.as_paragraph())
+            .map(|p| p.plain_text())
+        else {
+            return false;
+        };
+        if first_text.trim().is_empty() {
+            return false;
+        }
+
+        let norm_first = first_text.replace("\r\n", "\n");
+        let (raw_lines, range_end): (Vec<String>, usize) = if norm_first.contains('\n') {
+            let lines: Vec<String> = norm_first
+                .split('\n')
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect();
+            (lines, block_idx + 1)
+        } else {
+            let det = delimiter.or_else(|| detect_delimiter_for_lines(&[norm_first.as_str()]));
+            let Some(d) = det else {
+                return false;
+            };
+            let mut lines = vec![norm_first.trim().to_string()];
+            let mut end = block_idx + 1;
+            while end < self.blocks.len() {
+                if let Some(p) = self.blocks[end].as_paragraph() {
+                    let t = p.plain_text();
+                    let tr = t.trim();
+                    if !tr.is_empty() && !tr.contains('\n') && split_delimited_row(tr, d).len() >= 2 {
+                        lines.push(tr.to_string());
+                        end += 1;
+                        continue;
+                    }
+                }
+                break;
+            }
+            (lines, end)
+        };
+
+        if raw_lines.is_empty() {
+            return false;
+        }
+        let line_refs: Vec<&str> = raw_lines.iter().map(String::as_str).collect();
+        let Some(delim) = delimiter.or_else(|| detect_delimiter_for_lines(&line_refs)) else {
+            return false;
+        };
+
+        let mut parsed_rows: Vec<Vec<String>> = Vec::with_capacity(raw_lines.len());
+        let mut max_cols = 0usize;
+        for line in &raw_lines {
+            let cells = split_delimited_row(line, delim);
+            max_cols = max_cols.max(cells.len());
+            parsed_rows.push(cells);
+        }
+        if max_cols < 2 {
+            return false;
+        }
+        let col_count = max_cols.clamp(2, 20);
+        let row_count = parsed_rows.len().clamp(1, 200);
+        let tbl_id = self.alloc_id();
+        let mut rows: Vec<Vec<TableCell>> = Vec::with_capacity(row_count);
+        for (r_idx, raw_row) in parsed_rows.into_iter().take(row_count).enumerate() {
+            let mut row = Vec::with_capacity(col_count);
+            for c_idx in 0..col_count {
+                let mut cell = TableCell::default();
+                cell.text = raw_row.get(c_idx).cloned().unwrap_or_default();
+                if r_idx == 0 {
+                    cell.bold = true;
+                    cell.shading = Some(ColorRgb::new(235, 241, 250));
+                }
+                row.push(cell);
+            }
+            rows.push(row);
+        }
+
+        let tbl = TableBlock {
+            id: tbl_id,
+            rows,
+            header_row: true,
+            show_borders: true,
+            caption: String::new(),
+        };
+        self.blocks.splice(block_idx..range_end, std::iter::once(Block::Table(tbl)));
+        true
+    }
+
+    /// Tablo bloğunu belirtilen ayırıcıyla (`\t`, `"; "` vb.) temiz paragraflara dönüştürür.
+    pub fn convert_table_to_text(&mut self, block_idx: usize, delimiter: &str) -> bool {
+        let Some(tbl) = self.blocks.get(block_idx).and_then(|b| b.as_table()).cloned() else {
+            return false;
+        };
+        if tbl.rows.is_empty() {
+            return false;
+        }
+        let sep = if delimiter.is_empty() { "\t" } else { delimiter };
+        let mut new_blocks: Vec<Block> = Vec::with_capacity(tbl.rows.len());
+        for (r_idx, row) in tbl.rows.iter().enumerate() {
+            let line = row
+                .iter()
+                .filter(|c| !c.merged_hidden)
+                .map(|c| c.text.trim())
+                .collect::<Vec<_>>()
+                .join(sep);
+            let pid = self.alloc_id();
+            let mut st = TextStyle::with_defaults(self.default_font.clone(), self.default_font_size);
+            if r_idx == 0 && tbl.header_row {
+                st.bold = true;
+            }
+            new_blocks.push(Block::Paragraph(Paragraph::with_text(pid, line, st)));
+        }
+        self.blocks.splice(block_idx..=block_idx, new_blocks);
+        true
+    }
+
+    /// Belirtilen tablo bloğunu seçilen sütuna göre sıralar (sayısal veya Türkçe alfabe; başlık satırı korunabilir).
+    pub fn sort_table_by_column(
+        &mut self,
+        block_idx: usize,
+        col: usize,
+        ascending: bool,
+        has_header: bool,
+    ) -> bool {
+        let Some(tbl) = self.blocks.get_mut(block_idx).and_then(|b| b.as_table_mut()) else {
+            return false;
+        };
+        if col >= tbl.col_count() || tbl.rows.is_empty() {
+            return false;
+        }
+        tbl.sort_by_column_opts(col, ascending, has_header);
+        true
     }
 
     /// Çapraz başvuru (Cross-Reference) eklenebilecek tüm başlık, tablo ve şekilleri sayfa numaralarıyla döndürür.
@@ -2374,13 +2804,12 @@ impl Document {
             match &self.blocks[i] {
                 Block::PageBreak => return false,
                 Block::Paragraph(prev) => {
-                    let low = prev
-                        .plain_text()
-                        .trim()
-                        .replace('İ', "i")
-                        .replace('I', "ı")
-                        .to_lowercase();
-                    if low == "içindekiler" || low == "table of contents" || low == "contents" {
+                    let low = normalize_tr_heading(&prev.plain_text());
+                    if low == "içindekiler"
+                        || low == "table of contents"
+                        || low == "contents"
+                        || low == "şekiller ve tablolar dizini"
+                    {
                         return true;
                     }
                     if prev.style.heading_level().is_some() {
@@ -2490,6 +2919,35 @@ impl Document {
             st.superscript = true;
             st.color = Some(ColorRgb::WORD_BLUE);
             p.runs.push(TextRun::new(format!("[{}]", num), st));
+        }
+        num
+    }
+
+    /// Belge sonuna Roma rakamlı (`[i]`, `[ii]`, `[iii]`...) sonnot (Endnote) ekler.
+    pub fn add_endnote(&mut self, block_idx: usize, text: String) -> usize {
+        let paragraph_id = self
+            .blocks
+            .get(block_idx)
+            .and_then(|b| b.as_paragraph())
+            .map(|p| p.id)
+            .unwrap_or(0);
+        let id = self.alloc_id();
+        self.endnotes.push(Footnote {
+            id,
+            paragraph_id,
+            text,
+        });
+        let num = self.endnotes.len();
+        let roman = format_roman_lower(num);
+        if let Some(p) = self
+            .blocks
+            .get_mut(block_idx)
+            .and_then(|b| b.as_paragraph_mut())
+        {
+            let mut st = p.primary_style();
+            st.superscript = true;
+            st.color = Some(ColorRgb::WORD_BLUE);
+            p.runs.push(TextRun::new(format!("[{}]", roman), st));
         }
         num
     }
@@ -2803,6 +3261,12 @@ impl Document {
                 }
             }
         }
+        if !self.endnotes.is_empty() {
+            out.push_str("\n\nSONNOTLAR");
+            for (ei, en) in self.endnotes.iter().enumerate() {
+                out.push_str(&format!("\n[{}] {}", format_roman_lower(ei + 1), en.text));
+            }
+        }
         out
     }
 }
@@ -2928,10 +3392,225 @@ impl UndoHistory {
     }
 }
 
+/// Tasarım sekmesindeki 4 canlı Belge Stil Seti önayarı.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocumentStyleSet {
+    AcademicClassic,
+    ModernCorporate,
+    MinimalistTechnical,
+    MagazineEditorial,
+}
+
+impl DocumentStyleSet {
+    pub const ALL: &'static [DocumentStyleSet] = &[
+        Self::AcademicClassic,
+        Self::ModernCorporate,
+        Self::MinimalistTechnical,
+        Self::MagazineEditorial,
+    ];
+
+    pub fn label_tr(self) -> &'static str {
+        match self {
+            Self::AcademicClassic => "Akademik Klasik",
+            Self::ModernCorporate => "Modern Kurumsal",
+            Self::MinimalistTechnical => "Minimalist Teknik",
+            Self::MagazineEditorial => "Dergi Editoryal",
+        }
+    }
+
+    pub fn heading_font(self) -> &'static str {
+        match self {
+            Self::AcademicClassic => "Times New Roman",
+            Self::ModernCorporate => "Segoe UI",
+            Self::MinimalistTechnical => "Aptos",
+            Self::MagazineEditorial => "Georgia",
+        }
+    }
+
+    pub fn body_font(self) -> &'static str {
+        match self {
+            Self::AcademicClassic => "Times New Roman",
+            Self::ModernCorporate => "Calibri",
+            Self::MinimalistTechnical => "Segoe UI",
+            Self::MagazineEditorial => "Georgia",
+        }
+    }
+
+    pub fn body_size(self) -> f32 {
+        match self {
+            Self::AcademicClassic => 12.0,
+            Self::ModernCorporate => 11.0,
+            Self::MinimalistTechnical => 10.5,
+            Self::MagazineEditorial => 11.5,
+        }
+    }
+
+    pub fn line_spacing(self) -> f32 {
+        match self {
+            Self::AcademicClassic => 1.5,
+            Self::ModernCorporate => 1.15,
+            Self::MinimalistTechnical => 1.1,
+            Self::MagazineEditorial => 1.35,
+        }
+    }
+
+    pub fn space_after_pt(self) -> f32 {
+        match self {
+            Self::AcademicClassic => 8.0,
+            Self::ModernCorporate => 8.0,
+            Self::MinimalistTechnical => 6.0,
+            Self::MagazineEditorial => 10.0,
+        }
+    }
+
+    pub fn accent_color(self) -> ColorRgb {
+        match self {
+            Self::AcademicClassic => ColorRgb::new(30, 58, 95),
+            Self::ModernCorporate => ColorRgb::new(24, 90, 189),
+            Self::MinimalistTechnical => ColorRgb::new(15, 118, 110),
+            Self::MagazineEditorial => ColorRgb::new(146, 36, 62),
+        }
+    }
+}
+
+/// Pozitif tam sayıyı küçük harfli Roma rakamına çevirir (`1 -> "i"`, `4 -> "iv"`, `9 -> "ix"`).
+pub fn format_roman_lower(mut n: usize) -> String {
+    if n == 0 {
+        return "i".to_string();
+    }
+    const MAP: &[(usize, &str)] = &[
+        (1000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ];
+    let mut out = String::new();
+    for &(val, sym) in MAP {
+        while n >= val {
+            out.push_str(sym);
+            n -= val;
+        }
+    }
+    out
+}
+
+fn normalize_tr_heading(s: &str) -> String {
+    s.trim()
+        .replace('İ', "i")
+        .replace('I', "ı")
+        .to_lowercase()
+        .replace("i\u{307}", "i")
+}
+
+fn is_caption_paragraph_text(trimmed: &str) -> bool {
+    let low = normalize_tr_heading(trimmed);
+    low.starts_with("şekil ")
+        || low.starts_with("tablo ")
+        || low.starts_with("figure ")
+        || low.starts_with("table ")
+}
+
+fn detect_delimiter_for_lines(lines: &[&str]) -> Option<char> {
+    const CANDIDATES: &[char] = &['\t', ';', '|', ','];
+    let mut best: Option<(char, usize)> = None;
+    for &ch in CANDIDATES {
+        let mut total = 0usize;
+        let mut all_have = true;
+        for line in lines {
+            let cnt = split_delimited_row(line, ch).len();
+            if cnt < 2 {
+                all_have = false;
+                break;
+            }
+            total += cnt;
+        }
+        if all_have && total > 0 {
+            if best.map(|(_, b)| total > b).unwrap_or(true) {
+                best = Some((ch, total));
+            }
+        }
+    }
+    best.map(|(ch, _)| ch)
+}
+
+fn split_delimited_row(line: &str, delim: char) -> Vec<String> {
+    let trimmed = if delim == '|' {
+        line.trim().trim_start_matches('|').trim_end_matches('|')
+    } else {
+        line
+    };
+    trimmed
+        .split(delim)
+        .map(|cell| cell.trim().to_string())
+        .collect()
+}
+
+/// Türkçe alfabe sırasına (`a b c ç d e f g ğ h ı i j k l m n o ö p r s ş t u ü v y z`) duyarlı sıralama anahtarı.
+fn turkish_sort_key(s: &str) -> Vec<u32> {
+    let mut key = Vec::with_capacity(s.len());
+    for c in s.chars() {
+        let lc = match c {
+            'İ' => 'i',
+            'I' => 'ı',
+            'Ç' => 'ç',
+            'Ğ' => 'ğ',
+            'Ö' => 'ö',
+            'Ş' => 'ş',
+            'Ü' => 'ü',
+            other => other.to_lowercase().next().unwrap_or(other),
+        };
+        let rank: u32 = match lc {
+            'a' => 10,
+            'b' => 11,
+            'c' => 12,
+            'ç' => 13,
+            'd' => 14,
+            'e' => 15,
+            'f' => 16,
+            'g' => 17,
+            'ğ' => 18,
+            'h' => 19,
+            'ı' => 20,
+            'i' => 21,
+            'j' => 22,
+            'k' => 23,
+            'l' => 24,
+            'm' => 25,
+            'n' => 26,
+            'o' => 27,
+            'ö' => 28,
+            'p' => 29,
+            'q' => 30,
+            'r' => 31,
+            's' => 32,
+            'ş' => 33,
+            't' => 34,
+            'u' => 35,
+            'ü' => 36,
+            'v' => 37,
+            'w' => 38,
+            'x' => 39,
+            'y' => 40,
+            'z' => 41,
+            other => 100 + (other as u32),
+        };
+        key.push(rank);
+    }
+    key
+}
+
 /// APA 7 / YÖK / TR Dizin kuralları gereği bölüm numarası almayan özel akademik başlıklar.
 fn is_unnumbered_academic_heading(title: &str) -> bool {
-    let low = title.trim().to_lowercase();
-    let norm = low.replace("i\u{307}", "i");
+    let norm = normalize_tr_heading(title);
     matches!(
         norm.as_str(),
         "öz"
@@ -2940,6 +3619,7 @@ fn is_unnumbered_academic_heading(title: &str) -> bool {
             | "içindekiler"
             | "tablolar listesi"
             | "şekiller listesi"
+            | "şekiller ve tablolar dizini"
             | "kaynakça"
             | "references"
             | "ekler"

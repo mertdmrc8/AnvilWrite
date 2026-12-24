@@ -2136,3 +2136,114 @@ fn test_v350_odt_roundtrip_margin_balloons_drop_cap_and_line_numbers() {
         "ODT gidiş-dönüş Türkçe metni korumalı!"
     );
 }
+
+#[test]
+fn test_v360_spellcheck_suggest_style_sets_table_ops_figures_and_endnotes() {
+    use anvilwrite_core::{Block, ChartKind, DocumentStyleSet};
+
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    // 1. Canlı yazım denetimi varsayılan true + kırmızı dalgalı çizgi + sağ tık öneri menüsü + Undo!
+    assert!(app.live_spellcheck, "live_spellcheck varsayılan true olmalı");
+    app.doc.blocks[0]
+        .as_paragraph_mut()
+        .unwrap()
+        .set_plain_text_preserving_style("Herkez yalnıs rapro hazırladı.".to_string());
+    app.active_block = 0;
+    app.active_cursor_char = 2; // "Herkez" üzerinde
+    let sugs = app.spell_checker.suggest("Herkez", 4);
+    assert!(!sugs.is_empty() && sugs[0] == "Herkes");
+
+    // Aktif & pasif paragraf canlı kırmızı dalgalı çizgi + sağ tık bağlam menüsü sıfır çakışma
+    app.context_menu_block = 0;
+    app.context_menu_pos = Some(Pos2::new(260.0, 260.0));
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    let mini = app.telemetry.mini_toolbar_rect.expect("Mini araç çubuğu çizilmeli");
+    let menu = app.telemetry.context_menu_rect.expect("Önerili bağlam menüsü çizilmeli");
+    assert!(mini.max.y <= menu.min.y + 0.5 && !mini.intersects(menu));
+    app.context_menu_pos = None;
+
+    // Öneriyi uygula ve Geri Al (Undo) doğrula
+    assert!(app.replace_misspelled_word_in_block(0, 0, 6, "Herkes"));
+    assert!(app.doc.blocks[0].as_paragraph().unwrap().plain_text().starts_with("Herkes "));
+    app.undo();
+    assert!(app.doc.blocks[0].as_paragraph().unwrap().plain_text().starts_with("Herkez "));
+
+    // Sözlüğe ekleme -> custom_words içinde olmalı
+    app.spell_checker.add_user_word("ozelkelime");
+    assert!(app.spell_checker.custom_words.contains("ozelkelime"));
+    assert!(app.spell_checker.is_word_valid("ozelkelime"));
+
+    // 2. Tasarım sekmesi 4 Belge Stil Seti + Undo + Kompakt şerit kontrolü
+    app.doc.push_paragraph("Ana Bölüm", ParagraphStyle::Heading1);
+    app.active_tab = RibbonTab::Design;
+    for &set in DocumentStyleSet::ALL {
+        app.apply_document_style_set(set);
+        assert_eq!(app.active_style_set, Some(set));
+        assert_eq!(app.doc.default_font, set.body_font());
+        run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+        for (name, rect) in &app.telemetry.ribbon_group_rects {
+            assert!(rect.width() < 520.0, "Tasarım grubu '{}' geniş: {:.1}", name, rect.width());
+            assert!(rect.max.x <= 1355.0, "Tasarım grubu '{}' taştı: {:.1}", name, rect.max.x);
+        }
+    }
+    app.undo();
+    assert_eq!(app.doc.default_font, DocumentStyleSet::MinimalistTechnical.body_font());
+
+    // 3. Metin <-> Tablo dönüşümü ve sütun sıralama (Undo destekli)
+    let p_tbl = app.doc.push_paragraph(
+        "Ürün|Fiyat\nZeytin|120\nÇay|45\nBadem|210",
+        ParagraphStyle::Normal,
+    );
+    app.active_block = p_tbl;
+    assert!(app.convert_active_paragraph_to_table());
+    assert!(matches!(app.doc.blocks[p_tbl], Block::Table(_)));
+    app.active_table_cell = Some((p_tbl, 1, 1));
+    assert!(app.sort_active_table_column(true));
+    assert_eq!(app.doc.blocks[p_tbl].as_table().unwrap().rows[1][0].text, "Çay");
+    assert_eq!(app.doc.blocks[p_tbl].as_table().unwrap().rows[3][0].text, "Badem");
+    assert!(app.convert_active_table_to_text("\t"));
+    assert!(matches!(app.doc.blocks[p_tbl], Block::Paragraph(_)));
+
+    // 4. Şekiller ve Tablolar Dizini + Sonnotlar (A4 tuval + modal + DOCX/PDF/HTML/MD/ODT dışa aktarma!)
+    let ch_idx = app.doc.insert_chart_after(0, ChartKind::Pie);
+    app.doc.blocks[ch_idx].as_chart_mut().unwrap().caption = "Şekil 1: Gelir Dağılımı".into();
+    let en_num = app.doc.add_endnote(0, "AnvilWrite v3.6.0 sonnot doğrulama kaydı.".into());
+    assert_eq!(en_num, 1);
+    let tof_n = app.doc.generate_table_of_figures(0);
+    assert!(tof_n >= 1);
+    assert!(app.doc.to_plain_text().contains("ŞEKİLLER VE TABLOLAR DİZİNİ"));
+
+    app.show_endnote_modal = true;
+    app.active_tab = RibbonTab::References;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    run_frame_at(&mut app, &ctx, Vec2::new(920.0, 560.0));
+    app.show_endnote_modal = false;
+
+    // Tüm dışa aktarma formatlarında SONNOTLAR yer almalı!
+    let dir = tempfile::tempdir().unwrap();
+    let docx_p = dir.path().join("v360_endnotes.docx");
+    let pdf_p = dir.path().join("v360_endnotes.pdf");
+    let html_p = dir.path().join("v360_endnotes.html");
+    let md_p = dir.path().join("v360_endnotes.md");
+    let odt_p = dir.path().join("v360_endnotes.odt");
+
+    anvilwrite_io::save_document(&app.doc, &docx_p).unwrap();
+    anvilwrite_io::save_document(&app.doc, &pdf_p).unwrap();
+    anvilwrite_io::save_document(&app.doc, &html_p).unwrap();
+    anvilwrite_io::save_document(&app.doc, &md_p).unwrap();
+    anvilwrite_io::save_document(&app.doc, &odt_p).unwrap();
+
+    let html_s = std::fs::read_to_string(&html_p).unwrap();
+    assert!(html_s.contains("SONNOTLAR") && html_s.contains("v3.6.0 sonnot"));
+    let md_s = std::fs::read_to_string(&md_p).unwrap();
+    assert!(md_s.contains("## SONNOTLAR") && md_s.contains("[i]"));
+    let pdf_s = String::from_utf8_lossy(&std::fs::read(&pdf_p).unwrap()).into_owned();
+    assert!(pdf_s.contains("SONNOTLAR"));
+    let odt_reopened = anvilwrite_io::open_document(&odt_p).unwrap();
+    assert!(odt_reopened.to_plain_text().contains("SONNOTLAR"));
+    let docx_reopened = anvilwrite_io::open_document(&docx_p).unwrap();
+    assert!(docx_reopened.to_plain_text().contains("SONNOTLAR"));
+}

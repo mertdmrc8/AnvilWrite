@@ -133,6 +133,18 @@ pub fn write_odt(doc: &Document, path: &Path) -> Result<(), IoError> {
         }
     }
 
+    if !doc.endnotes.is_empty() {
+        body.push_str("<text:h text:outline-level=\"2\">SONNOTLAR</text:h>\n");
+        for (ei, en) in doc.endnotes.iter().enumerate() {
+            let rom = anvilwrite_core::format_roman_lower(ei + 1);
+            body.push_str(&format!(
+                "<text:p>[{}] {}</text:p>\n",
+                rom,
+                xml_escape(&en.text)
+            ));
+        }
+    }
+
     let content_xml = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <office:document-content \

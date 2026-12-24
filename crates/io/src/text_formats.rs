@@ -277,6 +277,16 @@ pub fn write_markdown(doc: &Document, path: &Path) -> Result<(), IoError> {
             }
         }
     }
+    if !doc.endnotes.is_empty() {
+        out.push_str("## SONNOTLAR\n\n");
+        for (ei, en) in doc.endnotes.iter().enumerate() {
+            out.push_str(&format!(
+                "[{}] {}\n\n",
+                anvilwrite_core::format_roman_lower(ei + 1),
+                en.text
+            ));
+        }
+    }
     fs::write(path, out)?;
     Ok(())
 }
@@ -763,6 +773,19 @@ pub fn write_printable_html_with_meta(
                 }
                 html.push_str("</div>");
             }
+        }
+
+        if pg_i + 1 == page_count && !doc.endnotes.is_empty() {
+            html.push_str("<hr/><div style=\"font-size:9.2pt;color:#475569;margin-top:10pt;\"><div style=\"font-weight:700;color:#1e3a5f;margin-bottom:4pt;\">SONNOTLAR</div>");
+            for (ei, en) in doc.endnotes.iter().enumerate() {
+                html.push_str(&format!(
+                    "<div><sup>{}</sup> ",
+                    anvilwrite_core::format_roman_lower(ei + 1)
+                ));
+                push_xml_escaped(&mut html, &en.text);
+                html.push_str("</div>");
+            }
+            html.push_str("</div>");
         }
 
         if !suppress_hf {

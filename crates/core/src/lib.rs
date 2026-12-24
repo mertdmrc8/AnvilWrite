@@ -12,9 +12,10 @@ pub mod templates;
 
 pub use autoformat::{apply_smart_typography, evaluate_autoformat, is_horizontal_rule_trigger, AutoFormatAction};
 pub use document::{
-    Block, CalloutBlock, CalloutKind, ChartBlock, ChartKind, Document, DocumentStats,
-    FindReplaceOptions, HeadingOutlineItem, ImageBlock, ImageBorderStyle, ImagePositionMode,
-    Paragraph, SearchMatch, TableBlock, TableCell, TableStylePreset, TextRun, UndoHistory,
+    format_roman_lower, Block, CalloutBlock, CalloutKind, ChartBlock, ChartKind, Document,
+    DocumentStats, DocumentStyleSet, FindReplaceOptions, HeadingOutlineItem, ImageBlock,
+    ImageBorderStyle, ImagePositionMode, Paragraph, SearchMatch, TableBlock, TableCell,
+    TableStylePreset, TextRun, UndoHistory,
 };
 pub use equation::{format_latex_to_unicode, EquationBlock, EQUATION_PRESETS};
 pub use mail_merge::{merge_all_rows_into_document, merge_document_for_row, MailMergeData};
@@ -488,5 +489,115 @@ mod tests {
         assert!(issues.iter().any(|(w, _, _, s)| w == "mühendsilik" && s.iter().any(|x| x == "mühendislik")));
         assert!(issues.iter().any(|(w, _, _, s)| w == "akedemik" && s.iter().any(|x| x == "akademik")));
         assert!(issues.iter().any(|(w, _, _, s)| w == "progam" && s.iter().any(|x| x == "program")));
+    }
+
+    #[test]
+    fn test_v360_spellcheck_suggest_style_sets_table_ops_figures_and_endnotes() {
+        // 1. SpellChecker::suggest(word, max) — Levenshtein <= 2 + custom_words + Türkçe küçük harf
+        let mut sc = SpellChecker::new();
+        let s1 = sc.suggest("yalnıs", 4);
+        assert!(!s1.is_empty() && s1.len() <= 4);
+        assert_eq!(s1[0], "yanlış");
+        let s_cap = sc.suggest("İstanbuls", 3);
+        assert!(s_cap.iter().any(|w| w == "İstanbul"), "s_cap={:?}", s_cap);
+        sc.custom_words.insert("anvilwrite".to_string());
+        let s_custom = sc.suggest("anvilwrit", 3);
+        assert!(
+            s_custom.iter().any(|w| w == "anvilwrite"),
+            "Özel sözlük önerisi bekleniyordu: {:?}",
+            s_custom
+        );
+        assert_eq!(sc.suggest("yalnıs", 2).len(), 2);
+
+        // 2. Belge Stil Setleri (4 önayar)
+        let mut doc = Document::new_blank("Stil Seti", "Calibri", 11.0);
+        doc.blocks.clear();
+        let h_idx = doc.push_paragraph("Giriş", ParagraphStyle::Heading1);
+        let b_idx = doc.push_paragraph("Gövde metni.", ParagraphStyle::Normal);
+        for &set in DocumentStyleSet::ALL {
+            let updated = doc.apply_style_set(set);
+            assert_eq!(updated, 2);
+            assert_eq!(doc.default_font, set.body_font());
+            let hp = doc.blocks[h_idx].as_paragraph().unwrap();
+            let bp = doc.blocks[b_idx].as_paragraph().unwrap();
+            assert_eq!(hp.primary_style().font_family, set.heading_font());
+            assert_eq!(hp.primary_style().color, Some(set.accent_color()));
+            assert_eq!(bp.primary_style().font_family, set.body_font());
+            assert!((bp.line_spacing - set.line_spacing()).abs() < 0.01);
+        }
+
+        // 3. Metin <-> Tablo dönüşümü (otomatik ayırıcı algılama) ve sütun sıralama (sayısal + Türkçe alfabe)
+        let mut tdoc = Document::new_blank("Tablo Ops", "Calibri", 11.0);
+        tdoc.blocks.clear();
+        tdoc.push_paragraph(
+            "Şehir;Nüfus\nŞanlıurfa;2100\nÇankaya;940\nAdana;2200\nCeyhan;160",
+            ParagraphStyle::Normal,
+        );
+        assert!(tdoc.convert_paragraph_to_table(0, None));
+        assert!(matches!(tdoc.blocks[0], Block::Table(_)));
+        {
+            let tbl = tdoc.blocks[0].as_table().unwrap();
+            assert_eq!(tbl.rows.len(), 5);
+            assert_eq!(tbl.col_count(), 2);
+            assert!(tbl.header_row && tbl.rows[0][0].bold);
+        }
+
+        // Sayısal sütun artan sıralama (başlık satırı korunur!)
+        assert!(tdoc.sort_table_by_column(0, 1, true, true));
+        {
+            let tbl = tdoc.blocks[0].as_table().unwrap();
+            assert_eq!(tbl.rows[0][0].text, "Şehir");
+            assert_eq!(tbl.rows[1][1].text, "160");
+            assert_eq!(tbl.rows[2][1].text, "940");
+            assert_eq!(tbl.rows[3][1].text, "2100");
+            assert_eq!(tbl.rows[4][1].text, "2200");
+        }
+
+        // Türkçe alfabe sırası (A < C < Ç < Ş)
+        assert!(tdoc.sort_table_by_column(0, 0, true, true));
+        {
+            let tbl = tdoc.blocks[0].as_table().unwrap();
+            assert_eq!(tbl.rows[1][0].text, "Adana");
+            assert_eq!(tbl.rows[2][0].text, "Ceyhan");
+            assert_eq!(tbl.rows[3][0].text, "Çankaya");
+            assert_eq!(tbl.rows[4][0].text, "Şanlıurfa");
+        }
+
+        // Tabloyu tekrar metne çevir
+        assert!(tdoc.convert_table_to_text(0, "\t"));
+        assert_eq!(tdoc.blocks.len(), 5);
+        assert_eq!(tdoc.blocks[0].as_paragraph().unwrap().plain_text(), "Şehir\tNüfus");
+        assert_eq!(tdoc.blocks[1].as_paragraph().unwrap().plain_text(), "Adana\t2200");
+
+        // 4. Şekiller ve Tablolar Dizini + Sonnotlar (Roma rakamları)
+        let mut fdoc = Document::new_blank("Akademik", "Times New Roman", 12.0);
+        fdoc.blocks.clear();
+        let p0 = fdoc.push_paragraph("İlk bulgu paragrafı.", ParagraphStyle::Normal);
+        let t0 = fdoc.insert_table_after(p0, 2, 2);
+        fdoc.blocks[t0].as_table_mut().unwrap().caption = "Tablo 1: Deney Sonuçları".into();
+        let ch0 = fdoc.insert_chart_after(t0, ChartKind::Bar);
+        fdoc.blocks[ch0].as_chart_mut().unwrap().caption = "Şekil 1: Performans Grafiği".into();
+        let cap_p = fdoc.push_paragraph("Figure 2: Architecture Overview", ParagraphStyle::Caption);
+
+        let en1 = fdoc.add_endnote(p0, "Birinci sonnot açıklaması.".into());
+        let en2 = fdoc.add_endnote(cap_p, "İkinci sonnot kaynağı.".into());
+        assert_eq!(en1, 1);
+        assert_eq!(en2, 2);
+        assert_eq!(fdoc.endnotes.len(), 2);
+        assert_eq!(format_roman_lower(1), "i");
+        assert_eq!(format_roman_lower(4), "iv");
+        assert!(fdoc.blocks[p0].as_paragraph().unwrap().plain_text().contains("[i]"));
+        assert!(fdoc.blocks[cap_p].as_paragraph().unwrap().plain_text().contains("[ii]"));
+        assert!(fdoc.to_plain_text().contains("SONNOTLAR"));
+
+        let tof_count = fdoc.generate_table_of_figures(0);
+        assert_eq!(tof_count, 3, "Tablo + Grafik + Figure altyazı = 3 öğe olmalı");
+        assert_eq!(
+            fdoc.blocks[0].as_paragraph().unwrap().plain_text(),
+            "ŞEKİLLER VE TABLOLAR DİZİNİ"
+        );
+        assert!(fdoc.is_toc_entry_at(1), "Şekiller Dizini satırı tıklanabilir olmalı!");
+        let target = fdoc.find_figure_or_table_target("Tablo 1: Deney Sonuçları");
+        assert!(target.is_some(), "Tablo hedefi bulunmalı!");
     }
 }

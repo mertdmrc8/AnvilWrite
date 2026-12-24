@@ -836,6 +836,45 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
         }
     }
 
+    // Sonnotları (SONNOTLAR) belge sonuna Roma rakamlarıyla ekle
+    if !doc.endnotes.is_empty() {
+        if y - 44.0 < mb {
+            finish_and_new_page(&mut pages, &mut cur_stream, &mut y);
+        }
+        y -= 14.0;
+        cur_stream.push_str(&format!(
+            "q 0.7 w 0.18 0.33 0.59 RG {:.2} {:.2} m {:.2} {:.2} l S Q\n",
+            ml,
+            y,
+            ml + content_w,
+            y
+        ));
+        y -= 15.0;
+        cur_stream.push_str(&format!(
+            "q 0.18 0.33 0.59 rg BT /F2 10.5 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+            ml,
+            y,
+            encode_pdf_tr_bytes("SONNOTLAR")
+        ));
+        y -= 14.0;
+        let en_max_chars = (content_w / 4.4).floor().max(24.0) as usize;
+        for (i, en) in doc.endnotes.iter().enumerate() {
+            let full_line = format!("[{}] {}", anvilwrite_core::format_roman_lower(i + 1), en.text);
+            for wln in wrap_text_words(&full_line, en_max_chars) {
+                if y - 12.0 < mb {
+                    finish_and_new_page(&mut pages, &mut cur_stream, &mut y);
+                    y -= 12.0;
+                }
+                let enc = encode_pdf_tr_bytes(&wln);
+                cur_stream.push_str(&format!(
+                    "q 0.30 0.34 0.42 rg BT /F1 8.8 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                    ml, y, enc
+                ));
+                y -= 12.0;
+            }
+        }
+    }
+
     pages.push(cur_stream);
 
     // Tüm sayfalara gerçek "Sayfa X / Y" altbilgisi ekle (İlk Sayfa Farklı ise yalnızca orijinal 1. sayfada gizle!)

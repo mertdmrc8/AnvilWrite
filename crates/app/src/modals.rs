@@ -25,6 +25,7 @@ pub fn draw_all_modals(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     draw_watermark_modal(app, ctx);
     draw_comment_modal(app, ctx);
     draw_footnote_modal(app, ctx);
+    draw_endnote_modal(app, ctx);
     draw_citation_modal(app, ctx);
     draw_style_editor_modal(app, ctx);
     draw_spellcheck_modal(app, ctx);
@@ -1113,6 +1114,49 @@ fn draw_footnote_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     }
     if !open {
         app.show_footnote_modal = false;
+    }
+}
+
+fn draw_endnote_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    if !app.show_endnote_modal {
+        return;
+    }
+    let pal = app.palette();
+    let mut open = true;
+    let resp = egui::Window::new("Sonnot Ekle")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .auto_sized()
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label("Sonnot metni (belge sonunda Roma rakamıyla listelenir):");
+            ui.add(egui::TextEdit::singleline(&mut app.endnote_draft).desired_width(340.0));
+            ui.add_space(8.0);
+            modal_footer_row(ui, |ui| {
+                if fluent_primary_btn(ui, &pal, "Ekle").clicked()
+                    && !app.endnote_draft.trim().is_empty()
+                {
+                    let txt = app.endnote_draft.trim().to_string();
+                    app.snapshot_before_edit();
+                    let n = app.doc.add_endnote(app.active_block, txt);
+                    app.status_message = format!(
+                        "Sonnot [{}] eklendi.",
+                        anvilwrite_core::format_roman_lower(n)
+                    );
+                    app.show_endnote_modal = false;
+                }
+                if fluent_secondary_btn(ui, &pal, "İptal").clicked() {
+                    app.show_endnote_modal = false;
+                }
+            });
+        });
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
+    }
+    if !open {
+        app.show_endnote_modal = false;
     }
 }
 
@@ -2933,12 +2977,16 @@ fn draw_settings_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                             "Yazarken Otomatik Biçimlendir (- / 1. listeler, --- çizgi, © / → akıllı tipografi)",
                                         )
                                         .changed();
-                                    changed |= ui
+                                    if ui
                                         .checkbox(
                                             &mut app.settings.live_spellcheck,
-                                            "Canlı Yazım Denetimi (olası yazım hatalarının altını kırmızı çiz — F7)",
+                                            "Canlı Yazım Denetimi (olası yazım hatalarının altını kırmızı dalgalı çiz — F7)",
                                         )
-                                        .changed();
+                                        .changed()
+                                    {
+                                        app.live_spellcheck = app.settings.live_spellcheck;
+                                        changed = true;
+                                    }
                                     ui.add_space(10.0);
                                     ui.horizontal(|ui| {
                                         ui.label("Varsayılan Sayfa Boyutu:");

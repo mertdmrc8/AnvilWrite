@@ -2,8 +2,9 @@
 //! yükseltilmiş 92px şerit (Ribbon) kartı, piksel-hizalı kompakt gruplar ve açılır seçiciler.
 
 use anvilwrite_core::{
-    Alignment, Block, CalloutKind, CaseTransform, ChartKind, CitationStyle, EQUATION_PRESETS,
-    ListKind, Orientation, PageBorderStyle, PageMargins, PageSize, ParagraphStyle, StyleDefinition,
+    Alignment, Block, CalloutKind, CaseTransform, ChartKind, CitationStyle, DocumentStyleSet,
+    EQUATION_PRESETS, ListKind, Orientation, PageBorderStyle, PageMargins, PageSize,
+    ParagraphStyle, StyleDefinition,
 };
 use egui::{
     Align2, Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, Response, Sense, Stroke, Ui,
@@ -1184,6 +1185,21 @@ fn draw_design_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             toggle_popup(app, ActivePopup::DocSpacingPicker, sp_resp.rect);
         }
     });
+    ribbon_group(ui, pal, "Belge Stil Setleri", &mut rec, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 0.0);
+            let mut picked_set = None;
+            for &set in DocumentStyleSet::ALL {
+                let active = app.active_style_set == Some(set);
+                if style_set_preview_card(ui, pal, set, active).clicked() {
+                    picked_set = Some(set);
+                }
+            }
+            if let Some(set) = picked_set {
+                app.apply_document_style_set(set);
+            }
+        });
+    });
     ribbon_group(ui, pal, "Sayfa Arka Planı", &mut rec, |ui| {
         if big_btn(
             ui,
@@ -1363,6 +1379,66 @@ fn draw_layout_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             }
         }
     });
+    ribbon_group(ui, pal, "Tablo Araçları", &mut rec, |ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
+            if small_row_btn(
+                ui,
+                pal,
+                IconKind::Table,
+                "Metni Tabloya Çevir",
+                false,
+                148.0,
+                "Aktif paragraf(lar)ı sekme, ';', ',' veya '|' ayırıcısına göre tabloya dönüştür",
+            )
+            .clicked()
+            {
+                app.convert_active_paragraph_to_table();
+            }
+            if small_row_btn(
+                ui,
+                pal,
+                IconKind::ClearFormat,
+                "Tabloyu Metne Çevir",
+                false,
+                148.0,
+                "Seçili tabloyu sekmeyle ayrılmış temiz paragraflara dönüştür",
+            )
+            .clicked()
+            {
+                app.convert_active_table_to_text("\t");
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                if small_row_btn(
+                    ui,
+                    pal,
+                    IconKind::Replace,
+                    "Sırala A→Z",
+                    false,
+                    72.0,
+                    "Seçili tablo sütununu artan (sayısal / Türkçe A→Z) sırala",
+                )
+                .clicked()
+                {
+                    app.sort_active_table_column(true);
+                }
+                if small_row_btn(
+                    ui,
+                    pal,
+                    IconKind::Replace,
+                    "Sırala Z→A",
+                    false,
+                    72.0,
+                    "Seçili tablo sütununu azalan (sayısal / Türkçe Z→A) sırala",
+                )
+                .clicked()
+                {
+                    app.sort_active_table_column(false);
+                }
+            });
+        });
+    });
     app.telemetry.ribbon_group_rects.extend(rec);
 }
 
@@ -1436,6 +1512,20 @@ fn draw_references_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalett
             app.footnote_draft.clear();
             app.show_footnote_modal = true;
         }
+        if big_btn(
+            ui,
+            pal,
+            IconKind::NewDoc,
+            "Sonnot",
+            "Ekle",
+            app.show_endnote_modal,
+            "Belge sonuna Roma rakamlı ([i], [ii]) sonnot ekle",
+        )
+        .clicked()
+        {
+            app.endnote_draft.clear();
+            app.show_endnote_modal = true;
+        }
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
             if small_row_btn(ui, pal, IconKind::Table, "Tablolar Listesi", false, 114.0, "Gerçek sayfa numaralı TABLOLAR LİSTESİ üret").clicked() {
@@ -1443,10 +1533,11 @@ fn draw_references_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalett
                 let n = app.doc.insert_or_update_list_of_tables();
                 app.status_message = format!("Tablolar Listesi güncellendi ({} tablo).", n);
             }
-            if small_row_btn(ui, pal, IconKind::Image, "Şekiller Listesi", false, 114.0, "Gerçek sayfa numaralı ŞEKİLLER LİSTESİ üret").clicked() {
+            if small_row_btn(ui, pal, IconKind::Image, "Şekiller Dizini", false, 114.0, "Tıklanabilir ŞEKİLLER VE TABLOLAR DİZİNİ oluştur").clicked() {
                 app.snapshot_before_edit();
-                let n = app.doc.insert_or_update_list_of_figures();
-                app.status_message = format!("Şekiller Listesi güncellendi ({} şekil).", n);
+                let insert_pos = app.active_block.min(app.doc.blocks.len());
+                let n = app.doc.generate_table_of_figures(insert_pos);
+                app.status_message = format!("Şekiller ve Tablolar Dizini oluşturuldu ({} öğe).", n);
             }
             if small_row_btn(ui, pal, IconKind::Hyperlink, "Çapraz Başvuru", app.show_cross_ref_modal, 114.0, "Başlık, Tablo veya Şekle sayfa numaralı çapraz başvuru ekle").clicked() {
                 app.show_cross_ref_modal = true;
@@ -1644,6 +1735,26 @@ fn draw_review_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
         .clicked()
         {
             app.run_spellcheck_and_open();
+        }
+        if big_btn(
+            ui,
+            pal,
+            IconKind::Replace,
+            "Canlı",
+            "Yazım",
+            app.live_spellcheck,
+            "Canlı Yazım Denetimi — Hatalı sözcüklerin altında kırmızı dalgalı çizgi göster",
+        )
+        .clicked()
+        {
+            app.live_spellcheck = !app.live_spellcheck;
+            app.settings.live_spellcheck = app.live_spellcheck;
+            app.settings.save();
+            app.status_message = if app.live_spellcheck {
+                "Canlı Yazım Denetimi açıldı.".to_string()
+            } else {
+                "Canlı Yazım Denetimi kapatıldı.".to_string()
+            };
         }
         if big_btn(
             ui,
@@ -2139,6 +2250,21 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             app.active_block = tidx;
                             close_now = true;
                             app.status_message = format!("{}×{} tablo eklendi.", r, c);
+                        }
+                        ui.separator();
+                        if small_row_btn(
+                            ui,
+                            &pal,
+                            IconKind::Table,
+                            "Metni Tabloya Çevir",
+                            false,
+                            138.0,
+                            "Aktif paragraftaki ayırıcılı satırları tabloya dönüştür",
+                        )
+                        .clicked()
+                        {
+                            app.convert_active_paragraph_to_table();
+                            close_now = true;
                         }
                     }
                     ActivePopup::SymbolPicker => {
@@ -3148,6 +3274,121 @@ fn style_preview_card(
         custom_note,
         def.font_size,
         if def.italic { " • İtalik" } else { "" }
+    ))
+}
+
+/// Tasarım sekmesi canlı Belge Stil Seti mini-önizleme kartı (üst vurgu şeridi + başlık/gövde örneği).
+fn style_set_preview_card(
+    ui: &mut Ui,
+    pal: &WordPalette,
+    set: DocumentStyleSet,
+    active: bool,
+) -> Response {
+    let size = Vec2::new(102.0, 58.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let painter = ui.painter();
+    let accent = rgb_to_c32(set.accent_color());
+
+    let card_bg = if active {
+        pal.btn_active_bg
+    } else if resp.hovered() {
+        pal.btn_hover_bg
+    } else {
+        pal.input_bg
+    };
+    painter.rect_filled(rect, CornerRadius::same(5), card_bg);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(5),
+        Stroke::new(
+            if active { 1.6_f32 } else { 1.0_f32 },
+            if active {
+                pal.word_blue_bright
+            } else if resp.hovered() {
+                hover_border_color(pal)
+            } else {
+                pal.ribbon_border
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+
+    // Üst vurgu renk çubuğu (4px)
+    let bar_r = Rect::from_min_max(
+        Pos2::new(rect.min.x + 1.0, rect.min.y + 1.0),
+        Pos2::new(rect.max.x - 1.0, rect.min.y + 5.0),
+    );
+    painter.rect_filled(
+        bar_r,
+        CornerRadius {
+            nw: 4,
+            ne: 4,
+            sw: 0,
+            se: 0,
+        },
+        accent,
+    );
+
+    // Miniature başlık ("Aa") ve temsili gövde metin çizgileri
+    let sample_col = if pal.dark {
+        Color32::from_rgb(
+            accent.r().saturating_add(70),
+            accent.g().saturating_add(85),
+            accent.b().saturating_add(100),
+        )
+    } else {
+        accent
+    };
+    painter.text(
+        Pos2::new(rect.min.x + 8.0, rect.min.y + 15.0),
+        Align2::LEFT_CENTER,
+        "Aa",
+        bold_font(12.5),
+        sample_col,
+    );
+    let line_x0 = rect.min.x + 30.0;
+    let line_x1 = rect.max.x - 8.0;
+    painter.line_segment(
+        [Pos2::new(line_x0, rect.min.y + 13.0), Pos2::new(line_x1, rect.min.y + 13.0)],
+        Stroke::new(1.8_f32, sample_col),
+    );
+    painter.line_segment(
+        [Pos2::new(line_x0, rect.min.y + 19.0), Pos2::new(line_x1 - 10.0, rect.min.y + 19.0)],
+        Stroke::new(1.2_f32, pal.text_muted),
+    );
+    painter.line_segment(
+        [Pos2::new(rect.min.x + 8.0, rect.min.y + 27.0), Pos2::new(line_x1, rect.min.y + 27.0)],
+        Stroke::new(1.0_f32, pal.text_muted.gamma_multiply(0.75)),
+    );
+    painter.line_segment(
+        [Pos2::new(rect.min.x + 8.0, rect.min.y + 33.0), Pos2::new(line_x1 - 16.0, rect.min.y + 33.0)],
+        Stroke::new(1.0_f32, pal.text_muted.gamma_multiply(0.75)),
+    );
+
+    // Alt ayırıcı ve stil seti etiketi
+    let sep_y = (rect.max.y - 17.0).round();
+    painter.line_segment(
+        [Pos2::new(rect.min.x + 4.0, sep_y), Pos2::new(rect.max.x - 4.0, sep_y)],
+        Stroke::new(0.6_f32, pal.ribbon_divider),
+    );
+    painter.text(
+        Pos2::new(rect.center().x.round(), (rect.max.y - 8.5).round()),
+        Align2::CENTER_CENTER,
+        set.label_tr(),
+        if active { bold_font(9.2) } else { regular_font(9.2) },
+        if active { pal.word_blue_bright } else { pal.text_primary },
+    );
+
+    resp.on_hover_text(format!(
+        "{}\nBaşlık: {} · Gövde: {} ({:.1} pt)\nSatır aralığı: {:.2}x — Tek tıkla tüm belgeye uygula",
+        set.label_tr(),
+        set.heading_font(),
+        set.body_font(),
+        set.body_size(),
+        set.line_spacing()
     ))
 }
 

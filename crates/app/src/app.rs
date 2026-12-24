@@ -7,8 +7,8 @@ use std::time::Instant;
 
 use anvilwrite_core::{
     Alignment, Block, CaseTransform, ChangeKind, DiffLine, Document, DocumentStats,
-    DocumentTemplate, FindReplaceOptions, ListKind, MailMergeData, ParagraphStyle, SearchMatch,
-    SpellChecker, SpellIssue, StyleDefinition, TextStyle, UndoHistory,
+    DocumentStyleSet, DocumentTemplate, FindReplaceOptions, ListKind, MailMergeData,
+    ParagraphStyle, SearchMatch, SpellChecker, SpellIssue, StyleDefinition, TextStyle, UndoHistory,
 };
 use anvilwrite_io::{open_document, save_document};
 use egui::{Color32, CornerRadius, Key, Pos2, Rect, Stroke, Vec2};
@@ -235,6 +235,8 @@ pub struct AnvilWriteApp {
     pub editing_style_draft: StyleDefinition,
     pub style_editor_update_existing: bool,
     pub spell_checker: SpellChecker,
+    pub live_spellcheck: bool,
+    pub active_style_set: Option<DocumentStyleSet>,
     pub spell_issues: Vec<SpellIssue>,
     pub show_spellcheck_modal: bool,
     pub show_mail_merge_modal: bool,
@@ -259,6 +261,8 @@ pub struct AnvilWriteApp {
     pub comment_draft: String,
     pub show_footnote_modal: bool,
     pub footnote_draft: String,
+    pub show_endnote_modal: bool,
+    pub endnote_draft: String,
     pub show_bookmark_modal: bool,
     pub bookmark_draft: String,
     pub show_diff_modal: bool,
@@ -345,6 +349,7 @@ impl AnvilWriteApp {
         if !cfg!(test) {
             spell_checker.load_user_words(AppSettings::load_user_dictionary());
         }
+        let live_spellcheck = settings.live_spellcheck;
         let mut app = Self {
             doc,
             file_path: None,
@@ -392,6 +397,8 @@ impl AnvilWriteApp {
             editing_style_draft: StyleDefinition::default_for(ParagraphStyle::Heading1),
             style_editor_update_existing: true,
             spell_checker,
+            live_spellcheck,
+            active_style_set: None,
             spell_issues: Vec::new(),
             show_spellcheck_modal: false,
             show_mail_merge_modal: false,
@@ -416,6 +423,8 @@ impl AnvilWriteApp {
             comment_draft: String::new(),
             show_footnote_modal: false,
             footnote_draft: String::new(),
+            show_endnote_modal: false,
+            endnote_draft: String::new(),
             show_bookmark_modal: false,
             bookmark_draft: String::new(),
             show_diff_modal: false,
@@ -508,6 +517,7 @@ impl AnvilWriteApp {
             || self.show_watermark_modal
             || self.show_comment_modal
             || self.show_footnote_modal
+            || self.show_endnote_modal
             || self.show_bookmark_modal
             || self.show_diff_modal
             || self.show_password_save_modal
@@ -1022,6 +1032,131 @@ impl AnvilWriteApp {
                 }
             }
             p.apply_style_all(&mut f);
+        }
+    }
+
+    /// Paragraf içindeki hatalı sözcüğü (karakter aralığı) seçilen öneriyle Geri Al destekli değiştirir.
+    pub fn replace_misspelled_word_in_block(
+        &mut self,
+        block_idx: usize,
+        char_start: usize,
+        char_end: usize,
+        replacement: &str,
+    ) -> bool {
+        if self.doc.read_only {
+            return false;
+        }
+        let Some(old_plain) = self
+            .doc
+            .blocks
+            .get(block_idx)
+            .and_then(|b| b.as_paragraph())
+            .map(|p| p.plain_text())
+        else {
+            return false;
+        };
+        let chars: Vec<char> = old_plain.chars().collect();
+        if char_start >= char_end || char_end > chars.len() {
+            return false;
+        }
+        let old_word: String = chars[char_start..char_end].iter().collect();
+        self.snapshot_before_edit();
+        if let Some(pm) = self.doc.blocks[block_idx].as_paragraph_mut() {
+            let mut next = String::with_capacity(old_plain.len() + replacement.len());
+            next.extend(&chars[..char_start]);
+            next.push_str(replacement);
+            next.extend(&chars[char_end..]);
+            pm.sync_plain_text_smart(next);
+        }
+        self.status_message = format!("'{}' → '{}' olarak düzeltildi.", old_word, replacement);
+        true
+    }
+
+    /// Tasarım sekmesindeki 4 canlı Belge Stil Setinden birini Geri Al destekli olarak tüm belgeye uygular.
+    pub fn apply_document_style_set(&mut self, set: DocumentStyleSet) {
+        if self.doc.read_only {
+            self.status_message = "Belge Salt Okunur modda! Stil seti uygulanamadı.".to_string();
+            return;
+        }
+        self.snapshot_before_edit();
+        let n = self.doc.apply_style_set(set);
+        self.active_style_set = Some(set);
+        self.status_message = format!(
+            "Belge stil seti uygulandı: {} ({} paragraf güncellendi).",
+            set.label_tr(),
+            n
+        );
+    }
+
+    /// Aktif paragrafı (veya ardışık ayırıcılı paragrafları) Geri Al destekli tabloya dönüştürür.
+    pub fn convert_active_paragraph_to_table(&mut self) -> bool {
+        if self.doc.read_only {
+            self.status_message = "Belge Salt Okunur modda! Dönüştürme yapılamadı.".to_string();
+            return false;
+        }
+        let mut preview_doc = self.doc.clone();
+        if !preview_doc.convert_paragraph_to_table(self.active_block, None) {
+            self.status_message =
+                "Metin tabloya çevrilemedi — satırlarda Sekme, ';', ',' veya '|' ayırıcısı bulunamadı."
+                    .to_string();
+            return false;
+        }
+        self.snapshot_before_edit();
+        self.doc = preview_doc;
+        self.active_table_cell = Some((self.active_block, 0, 0));
+        self.status_message = "Metin başarıyla tabloya dönüştürüldü.".to_string();
+        true
+    }
+
+    /// Aktif tabloyu Geri Al destekli ayırıcılı metin paragraflarına dönüştürür.
+    pub fn convert_active_table_to_text(&mut self, delimiter: &str) -> bool {
+        if self.doc.read_only {
+            self.status_message = "Belge Salt Okunur modda! Dönüştürme yapılamadı.".to_string();
+            return false;
+        }
+        if !matches!(self.doc.blocks.get(self.active_block), Some(Block::Table(_))) {
+            self.status_message = "Önce bir tablo bloğunu seçin.".to_string();
+            return false;
+        }
+        self.snapshot_before_edit();
+        if self.doc.convert_table_to_text(self.active_block, delimiter) {
+            self.active_table_cell = None;
+            self.status_message = "Tablo temiz metin paragraflarına dönüştürüldü.".to_string();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Aktif tabloyu seçili sütuna göre A→Z veya Z→A (sayısal / Türkçe alfabe) sıralar.
+    pub fn sort_active_table_column(&mut self, ascending: bool) -> bool {
+        if self.doc.read_only {
+            self.status_message = "Belge Salt Okunur modda! Sıralama yapılamadı.".to_string();
+            return false;
+        }
+        let Some(tbl) = self.doc.blocks.get(self.active_block).and_then(|b| b.as_table()) else {
+            self.status_message = "Sütun sıralamak için önce bir tabloya tıklayın.".to_string();
+            return false;
+        };
+        let col = self
+            .active_table_cell
+            .and_then(|(b, _, c)| if b == self.active_block { Some(c) } else { None })
+            .unwrap_or(0)
+            .min(tbl.col_count().saturating_sub(1));
+        let has_header = tbl.header_row;
+        self.snapshot_before_edit();
+        if self
+            .doc
+            .sort_table_by_column(self.active_block, col, ascending, has_header)
+        {
+            self.status_message = format!(
+                "Tablo {}. sütuna göre {} sıralandı.",
+                col + 1,
+                if ascending { "A→Z" } else { "Z→A" }
+            );
+            true
+        } else {
+            false
         }
     }
 
@@ -2198,6 +2333,7 @@ impl AnvilWriteApp {
                 self.show_watermark_modal = false;
                 self.show_comment_modal = false;
                 self.show_footnote_modal = false;
+                self.show_endnote_modal = false;
                 self.show_bookmark_modal = false;
                 self.show_diff_modal = false;
                 self.show_word_count = false;
@@ -2356,6 +2492,7 @@ impl AnvilWriteApp {
                     self.show_watermark_modal = false;
                     self.show_comment_modal = false;
                     self.show_footnote_modal = false;
+                    self.show_endnote_modal = false;
                     self.show_bookmark_modal = false;
                     self.show_diff_modal = false;
                     self.show_word_count = false;
