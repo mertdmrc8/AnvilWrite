@@ -204,6 +204,14 @@ impl Watermark {
     }
 }
 
+fn default_page_columns() -> u8 {
+    1
+}
+
+fn default_column_gap_mm() -> f32 {
+    8.0
+}
+
 /// Belgenin sayfa yapısı, üstbilgi/altbilgi, filigran, sayfa rengi, kenarlığı ve sütun ayarları.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PageSetup {
@@ -218,7 +226,10 @@ pub struct PageSetup {
     pub page_color: Option<ColorRgb>,
     pub page_border: PageBorderStyle,
     pub page_border_color: ColorRgb,
-    pub column_count: u8,
+    #[serde(default = "default_page_columns", alias = "column_count")]
+    pub columns: u8,
+    #[serde(default = "default_column_gap_mm")]
+    pub column_gap_mm: f32,
     #[serde(default)]
     pub show_line_numbers: bool,
 }
@@ -237,7 +248,8 @@ impl Default for PageSetup {
             page_color: None,
             page_border: PageBorderStyle::None,
             page_border_color: ColorRgb::WORD_BLUE,
-            column_count: 1,
+            columns: 1,
+            column_gap_mm: 8.0,
             show_line_numbers: false,
         }
     }

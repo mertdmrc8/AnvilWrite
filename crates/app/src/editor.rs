@@ -749,48 +749,91 @@ pub fn draw_document_workspace(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                         }
                                         ui.add_space(6.0);
 
-                                        if is_first_page && app.doc.page_setup.column_count > 1 {
-                                            ui.label(
-                                                egui::RichText::new(format!(
-                                                    "{} Sütunlu Sayfa Düzeni (.docx / HTML çıktıda çoklu sütun uygulanır)",
-                                                    app.doc.page_setup.column_count
-                                                ))
-                                                .font(regular_font(9.5 * app.zoom))
-                                                .color(pal.word_blue_bright),
-                                            );
-                                            ui.add_space(4.0);
-                                        }
-
-                                        let content_w = if app.doc.page_setup.column_count > 1 {
-                                            (base_content_w
-                                                / (app.doc.page_setup.column_count as f32).min(2.2))
-                                            .max(220.0)
-                                        } else {
-                                            base_content_w
-                                        };
-
-                                        // Belge bloklarını bu sayfa dilimi için çiz ve etkileşimli düzenle
+                                        // Belge bloklarını bu sayfa dilimi için çiz (1 sütunda %100 klasik akış; 2/3 sütunda gerçek çok sütunlu akış!)
                                         let page_origin_est = Pos2::new(
                                             ui.min_rect().min.x - pad_l,
                                             ui.min_rect().min.y - (pad_t * 0.55).min(110.0),
                                         );
-                                        let blocks_resp = ui.vertical(|ui| {
-                                            ui.set_width(base_content_w);
-                                            let act = draw_document_blocks(
-                                                app,
-                                                ui,
-                                                ctx,
-                                                &pal,
-                                                content_w,
-                                                paper_text,
-                                                scroll_target,
+                                        let num_cols = app.doc.page_setup.columns.clamp(1, 3) as usize;
+                                        let blocks_resp = if num_cols <= 1 {
+                                            ui.vertical(|ui| {
+                                                ui.set_width(base_content_w);
+                                                let act = draw_document_blocks(
+                                                    app,
+                                                    ui,
+                                                    ctx,
+                                                    &pal,
+                                                    base_content_w,
+                                                    paper_text,
+                                                    scroll_target,
+                                                    &slice.block_indices,
+                                                    page_origin_est,
+                                                );
+                                                if !matches!(act, BlockAction::None) {
+                                                    deferred_action = act;
+                                                }
+                                            })
+                                        } else {
+                                            let col_gap = (app.doc.page_setup.column_gap_mm.clamp(2.0, 30.0)
+                                                * anvilwrite_core::PT_PER_MM
+                                                * anvilwrite_core::PX_PER_PT
+                                                * app.zoom)
+                                                .clamp(10.0, 56.0);
+                                            let col_w = ((base_content_w - col_gap * (num_cols - 1) as f32)
+                                                / num_cols as f32)
+                                                .max(100.0);
+                                            let col_buckets = split_blocks_into_columns(
+                                                &app.doc,
                                                 &slice.block_indices,
-                                                page_origin_est,
+                                                num_cols,
                                             );
-                                            if !matches!(act, BlockAction::None) {
-                                                deferred_action = act;
+                                            let mut col_rects: Vec<Rect> = Vec::with_capacity(num_cols);
+                                            let hresp = ui.horizontal_top(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 0.0;
+                                                for (c_i, bucket) in col_buckets.iter().enumerate() {
+                                                    if c_i > 0 {
+                                                        ui.add_space(col_gap);
+                                                    }
+                                                    let c_resp = ui.vertical(|ui| {
+                                                        ui.set_width(col_w);
+                                                        ui.set_max_width(col_w);
+                                                        if !bucket.is_empty() {
+                                                            let act = draw_document_blocks(
+                                                                app,
+                                                                ui,
+                                                                ctx,
+                                                                &pal,
+                                                                col_w,
+                                                                paper_text,
+                                                                scroll_target,
+                                                                bucket,
+                                                                page_origin_est,
+                                                            );
+                                                            if !matches!(act, BlockAction::None) {
+                                                                deferred_action = act;
+                                                            }
+                                                        }
+                                                    });
+                                                    col_rects.push(c_resp.response.rect);
+                                                }
+                                            });
+                                            // Sütunlar arası ince saç kılı dikey ayırıcı çizgileri
+                                            let top_y = hresp.response.rect.min.y;
+                                            let bot_y = hresp.response.rect.max.y.max(top_y + 40.0);
+                                            let div_col = if dark_paper {
+                                                Color32::from_rgba_unmultiplied(148, 163, 184, 70)
+                                            } else {
+                                                Color32::from_rgba_unmultiplied(148, 163, 184, 115)
+                                            };
+                                            for pair in col_rects.windows(2) {
+                                                let div_x = ((pair[0].max.x + pair[1].min.x) * 0.5).round();
+                                                ui.painter().line_segment(
+                                                    [Pos2::new(div_x, top_y), Pos2::new(div_x, bot_y)],
+                                                    Stroke::new(1.0_f32, div_col),
+                                                );
                                             }
-                                        });
+                                            hresp
+                                        };
                                         if is_first_page {
                                             app.telemetry.page_blocks_rect = Some(blocks_resp.response.rect);
                                         }
@@ -1378,6 +1421,79 @@ enum BlockAction {
     IndentDelta(usize, f32),
     FocusBlock(usize),
     ConvertTableToText(usize),
+    RefreshLinkedTable(usize),
+}
+
+/// Bir sayfadaki blok indekslerini `num_cols` (2 veya 3) sütuna paylaştırır;
+/// `column_break_before` bayrağına kesinlikle uyar, açık sütun sonu yoksa blokları dengeli böler.
+fn split_blocks_into_columns(
+    doc: &anvilwrite_core::Document,
+    block_indices: &[usize],
+    num_cols: usize,
+) -> Vec<Vec<usize>> {
+    let cols = num_cols.clamp(1, 3);
+    let mut buckets = vec![Vec::new(); cols];
+    if block_indices.is_empty() || cols == 1 {
+        if !buckets.is_empty() {
+            buckets[0] = block_indices.to_vec();
+        }
+        return buckets;
+    }
+
+    let has_explicit_break = block_indices.iter().skip(1).any(|&idx| {
+        doc.blocks
+            .get(idx)
+            .and_then(|b| b.as_paragraph())
+            .map(|p| p.column_break_before)
+            .unwrap_or(false)
+    });
+
+    if has_explicit_break {
+        let mut cur_col = 0usize;
+        for &idx in block_indices {
+            let is_col_break = doc
+                .blocks
+                .get(idx)
+                .and_then(|b| b.as_paragraph())
+                .map(|p| p.column_break_before)
+                .unwrap_or(false);
+            if is_col_break && !buckets[cur_col].is_empty() && cur_col + 1 < cols {
+                cur_col += 1;
+            }
+            buckets[cur_col].push(idx);
+        }
+        return buckets;
+    }
+
+    let weights: Vec<f32> = block_indices
+        .iter()
+        .map(|&idx| match doc.blocks.get(idx) {
+            Some(Block::Paragraph(p)) => (p.char_count() as f32 / 36.0).ceil().max(1.0),
+            Some(Block::Table(t)) => (t.rows.len() as f32 * 1.8).max(3.0),
+            Some(Block::Image(im)) => (im.height_pt / 24.0).max(4.0),
+            Some(Block::Chart(_)) => 8.0,
+            Some(Block::Callout(cb)) => (cb.body.chars().count() as f32 / 40.0).ceil().max(2.5),
+            _ => 1.5,
+        })
+        .collect();
+    let total_w: f32 = weights.iter().sum::<f32>().max(1.0);
+    let target_per_col = total_w / cols as f32;
+    let mut cur_col = 0usize;
+    let mut acc = 0.0f32;
+    for (pos, (&idx, &w)) in block_indices.iter().zip(weights.iter()).enumerate() {
+        let remaining_blocks = block_indices.len() - pos;
+        let remaining_cols = cols - cur_col;
+        if cur_col + 1 < cols
+            && !buckets[cur_col].is_empty()
+            && (acc >= target_per_col || remaining_blocks < remaining_cols)
+        {
+            cur_col += 1;
+            acc = 0.0;
+        }
+        buckets[cur_col].push(idx);
+        acc += w;
+    }
+    buckets
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1898,10 +2014,14 @@ fn draw_document_blocks(
                                 }
                             }
                         } else {
-                            // MS Word Yazarken Otomatik Biçimlendir (AutoFormat As You Type)
+                            // MS Word Yazarken Otomatik Biçimlendir (AutoFormat As You Type) + Hızlı Parçalar (Snippets)
                             let mut final_txt = text_buf.clone();
                             let mut auto_list: Option<ListKind> = None;
-                            if app.settings.auto_format_as_you_type {
+                            let mut expanded_snippet_trig: Option<String> = None;
+                            if let Some((expanded, trig)) = app.try_expand_snippet_in_text(&final_txt) {
+                                final_txt = expanded;
+                                expanded_snippet_trig = Some(trig);
+                            } else if app.settings.auto_format_as_you_type {
                                 match evaluate_autoformat(&text_buf, p_clone.list_kind) {
                                     AutoFormatAction::ConvertToList { kind, remaining_text } => {
                                         auto_list = Some(kind);
@@ -1920,6 +2040,9 @@ fn draw_document_blocks(
                                 }
                                 p.sync_plain_text_smart(final_txt.clone());
                             }
+                            if let Some(trig) = expanded_snippet_trig {
+                                app.status_message = format!("Hızlı parça genişletildi: {}", trig);
+                            }
                             app.record_para_edit_if_tracked(idx, before_txt, final_txt);
                         }
                     } else if resp.has_focus() && !app.doc.read_only {
@@ -1927,7 +2050,18 @@ fn draw_document_blocks(
                         if backspace_pressed && app.active_cursor_char == 0 && app.active_selection.is_none() && idx > 0 {
                             action = BlockAction::MergeWithPrev(idx);
                         } else if tab_pressed {
-                            action = BlockAction::IndentDelta(idx, if shift_held { -18.0 } else { 18.0 });
+                            if let Some((expanded, trig)) = app.try_expand_snippet_exact_suffix(&text_buf) {
+                                let prev_txt = text_buf.clone();
+                                app.snapshot_before_edit();
+                                if let Some(p) = app.doc.blocks[idx].as_paragraph_mut() {
+                                    p.sync_plain_text_smart(expanded.clone());
+                                }
+                                app.active_cursor_char = expanded.chars().count();
+                                app.status_message = format!("Hızlı parça genişletildi: {}", trig);
+                                app.record_para_edit_if_tracked(idx, prev_txt, expanded);
+                            } else {
+                                action = BlockAction::IndentDelta(idx, if shift_held { -18.0 } else { 18.0 });
+                            }
                         } else if up_pressed && (ctrl_held || app.active_cursor_char == 0) && idx > 0 {
                             action = BlockAction::FocusBlock(idx - 1);
                         } else if down_pressed && (ctrl_held || app.active_cursor_char >= cur_len) && idx + 1 < block_count {
@@ -2246,6 +2380,9 @@ fn apply_block_action(app: &mut AnvilWriteApp, action: BlockAction) {
             app.active_block = idx;
             app.convert_active_table_to_text("\t");
         }
+        BlockAction::RefreshLinkedTable(idx) => {
+            let _ = app.refresh_linked_table(idx);
+        }
     }
 }
 
@@ -2288,6 +2425,31 @@ fn draw_table_block(
     let mut dirty = false;
 
     ui.add_space(6.0);
+    // AnvilGrid Canlı Bağlı Tablo Şeridi (`Veriyi Yenile`)
+    if let Some(ref lsrc) = tbl.linked_grid_source {
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(format!(
+                    "AnvilGrid Bağlı Tablo — {}!{}",
+                    lsrc.sheet_name, lsrc.range_a1
+                ))
+                .font(bold_font(9.8))
+                .color(pal.word_blue_bright),
+            );
+            if !app.doc.read_only {
+                let rbtn = ui
+                    .small_button("Veriyi Yenile")
+                    .on_hover_text("AnvilGrid kaynağından hücre verilerini canlı olarak yeniden yükle");
+                if rbtn.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if rbtn.clicked() {
+                    act = Some(BlockAction::RefreshLinkedTable(idx));
+                }
+            }
+        });
+        ui.add_space(2.0);
+    }
     // Akademik Tablo Başlığı (`Tablo 1: ...` — APA 7 / YÖK kuralına göre tablonun üstünde yer alır)
     if is_active || !tbl.caption.trim().is_empty() {
         let cap_resp = ui.add(

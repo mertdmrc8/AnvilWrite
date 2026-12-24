@@ -402,8 +402,12 @@ pub fn write_printable_html_with_meta(
             format!("border:3px solid #{};", doc.page_setup.page_border_color.to_hex())
         }
     };
-    let cols_css = if doc.page_setup.column_count > 1 {
-        format!("column-count:{};column-gap:24pt;", doc.page_setup.column_count)
+    let cols_css = if doc.page_setup.columns > 1 {
+        format!(
+            "column-count:{};column-gap:{:.1}mm;column-rule:1px solid #d5dce6;",
+            doc.page_setup.columns.clamp(1, 3),
+            doc.page_setup.column_gap_mm.clamp(2.0, 30.0)
+        )
     } else {
         String::new()
     };
@@ -671,10 +675,13 @@ pub fn write_printable_html_with_meta(
                         } else {
                             0.0
                         };
-                    let bg = p
+                    let mut bg = p
                         .shading
                         .map(|c| format!("background-color:#{};padding:6px 10px;border-radius:4px;", c.to_hex()))
                         .unwrap_or_default();
+                    if p.column_break_before {
+                        bg.push_str("break-before:column;-webkit-column-break-before:always;");
+                    }
                     html.push_str(&format!(
                         "<{} style=\"text-align:{};margin:{}pt 0 {}pt {}pt;line-height:{};text-indent:{}pt;{}\">",
                         tag, align, p.space_before_pt, p.space_after_pt, indent, p.line_spacing, p.first_line_indent_pt, bg

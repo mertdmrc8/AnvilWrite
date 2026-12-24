@@ -465,6 +465,7 @@ fn parse_document_xml(
                             header_row: false,
                             show_borders: true,
                             caption: String::new(),
+                            linked_grid_source: None,
                         });
                     }
                     "tr" if cur_table.is_some() => {
@@ -663,10 +664,14 @@ fn parse_document_xml(
                     }
                 } else if in_r {
                     if tag == "br" {
-                        if get_attr(&e, "type").as_deref() == Some("page") {
-                            para_saw_page_break = true;
-                        } else {
-                            cur_run_text.push('\n');
+                        match get_attr(&e, "type").as_deref() {
+                            Some("page") => para_saw_page_break = true,
+                            Some("column") => {
+                                if let Some(p) = cur_para.as_mut() {
+                                    p.column_break_before = true;
+                                }
+                            }
+                            _ => cur_run_text.push('\n'),
                         }
                     } else if tag == "tab" {
                         cur_run_text.push('\t');
@@ -1115,7 +1120,11 @@ fn apply_sectpr_element(tag: &str, e: &quick_xml::events::BytesStart<'_>, setup:
         }
         "cols" => {
             if let Some(n) = get_attr(e, "num").and_then(|s| s.parse::<u8>().ok()) {
-                setup.column_count = n.clamp(1, 3);
+                setup.columns = n.clamp(1, 3);
+            }
+            if let Some(sp) = get_attr(e, "space").and_then(|s| s.parse::<f32>().ok()) {
+                let k = TWIPS_PER_PT * PT_PER_MM;
+                setup.column_gap_mm = (sp / k).clamp(2.0, 30.0);
             }
         }
         "top" | "bottom" | "left" | "right" => {

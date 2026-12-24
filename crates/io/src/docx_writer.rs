@@ -528,10 +528,15 @@ fn write_document_xml<W: Write>(
             v = val, s = sz, c = col
         ));
     }
-    if doc.page_setup.column_count > 1 {
+    if doc.page_setup.columns > 1 {
+        let gap_twips = (doc.page_setup.column_gap_mm.clamp(2.0, 30.0)
+            * anvilwrite_core::PT_PER_MM
+            * anvilwrite_core::TWIPS_PER_PT)
+            .round() as u32;
         chunk.push_str(&format!(
-            r#"<w:cols w:num="{}" w:space="708"/>"#,
-            doc.page_setup.column_count.clamp(1, 3)
+            r#"<w:cols w:num="{}" w:space="{}"/>"#,
+            doc.page_setup.columns.clamp(1, 3),
+            gap_twips
         ));
     }
     if doc.page_setup.different_first_page {
@@ -617,6 +622,10 @@ fn write_paragraph_xml(
         out.push_str(r#""/>"#);
     }
     out.push_str("</w:pPr>");
+
+    if p.column_break_before {
+        out.push_str(r#"<w:r><w:br w:type="column"/></w:r>"#);
+    }
 
     for &cid in comment_ids {
         out.push_str(&format!(r#"<w:commentRangeStart w:id="{}"/>"#, cid));

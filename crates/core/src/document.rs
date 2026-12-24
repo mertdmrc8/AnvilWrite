@@ -55,6 +55,8 @@ pub struct Paragraph {
     pub border_bottom: bool,
     pub page_break_before: bool,
     #[serde(default)]
+    pub column_break_before: bool,
+    #[serde(default)]
     pub drop_cap: bool,
 }
 
@@ -75,6 +77,7 @@ impl Paragraph {
             shading: None,
             border_bottom: false,
             page_break_before: false,
+            column_break_before: false,
             drop_cap: false,
         }
     }
@@ -526,6 +529,14 @@ impl Default for TableCell {
     }
 }
 
+/// AnvilGrid canlı tablo bağlantısı kaynak üstverisi.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedGridSource {
+    pub source_path: String,
+    pub sheet_name: String,
+    pub range_a1: String,
+}
+
 /// Belge içi etkileşimli tablo bloğu (`w:tbl`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TableBlock {
@@ -535,6 +546,8 @@ pub struct TableBlock {
     pub show_borders: bool,
     #[serde(default)]
     pub caption: String,
+    #[serde(default)]
+    pub linked_grid_source: Option<LinkedGridSource>,
 }
 
 impl TableBlock {
@@ -560,6 +573,7 @@ impl TableBlock {
             header_row: true,
             show_borders: true,
             caption: String::new(),
+            linked_grid_source: None,
         }
     }
 
@@ -1322,6 +1336,63 @@ impl Block {
             _ => None,
         }
     }
+
+    /// Bloğun benzersiz kimliğini (varsa) döndürür.
+    pub fn block_id(&self) -> Option<u64> {
+        match self {
+            Block::Paragraph(p) => Some(p.id),
+            Block::Table(t) => Some(t.id),
+            Block::Image(im) => Some(im.id),
+            Block::Callout(cb) => Some(cb.id),
+            Block::Chart(ch) => Some(ch.id),
+            Block::Equation(eq) => Some(eq.id),
+            Block::PageBreak | Block::HorizontalRule => None,
+        }
+    }
+}
+
+/// Akıllı çapraz başvuru hedef türü.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CrossRefKind {
+    Heading,
+    Figure,
+    Table,
+}
+
+impl CrossRefKind {
+    pub fn label_tr(self) -> &'static str {
+        match self {
+            Self::Heading => "Başlık",
+            Self::Figure => "Şekil",
+            Self::Table => "Tablo",
+        }
+    }
+}
+
+/// Belge içi canlı numaralandırmalı akıllı çapraz başvuru kaydı.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossRef {
+    pub id: u64,
+    pub target_block_id: u64,
+    pub kind: CrossRefKind,
+    pub display_text: String,
+}
+
+/// Ateşman (1997) Türkçe okunabilirlik ve detaylı belge istatistik raporu.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReadabilityReport {
+    pub words: usize,
+    pub sentences: usize,
+    pub paragraphs: usize,
+    pub syllables: usize,
+    pub avg_words_per_sentence: f32,
+    pub avg_words_per_paragraph: f32,
+    pub avg_syllables_per_word: f32,
+    pub atesman_score: f32,
+    pub level_label_tr: String,
+    pub reading_time_secs: usize,
+    pub speaking_time_secs: usize,
+    pub top_words: Vec<(String, usize)>,
 }
 
 /// Gezinti bölmesi (Navigation Pane) ve İçindekiler için başlık özeti.
@@ -1399,6 +1470,9 @@ pub struct Document {
     /// Salt Okunur / Belgeyi Koru kipi (MS Word Belgeyi Koru).
     #[serde(default)]
     pub read_only: bool,
+    /// Akıllı çapraz başvuru kayıtları (canlı numara güncellemesi destekli).
+    #[serde(default)]
+    pub cross_refs: Vec<CrossRef>,
     next_id: u64,
 }
 
@@ -1438,6 +1512,7 @@ impl Document {
             subject: String::new(),
             keywords: String::new(),
             read_only: false,
+            cross_refs: Vec::new(),
             next_id: 2,
         }
     }
@@ -2174,6 +2249,7 @@ impl Document {
             header_row: true,
             show_borders: true,
             caption: String::new(),
+            linked_grid_source: None,
         };
         self.blocks.splice(block_idx..range_end, std::iter::once(Block::Table(tbl)));
         true
@@ -2277,6 +2353,189 @@ impl Document {
             }
         }
         out
+    }
+
+    /// Akıllı çapraz başvuru seçicisi için tüm Başlık, Şekil ve Tablo hedeflerini döndürür:
+    /// `(target_block_id, kind, preview_display, title_summary, page_number)`.
+    pub fn smart_cross_ref_candidates(&self) -> Vec<(u64, CrossRefKind, String, String, usize)> {
+        let (page_map, _) = self.compute_block_page_map();
+        let mut out = Vec::new();
+        let mut h_num = 0usize;
+        let mut f_num = 0usize;
+        let mut t_num = 0usize;
+        for (idx, b) in self.blocks.iter().enumerate() {
+            let pg = page_map.get(idx).copied().unwrap_or(1);
+            match b {
+                Block::Paragraph(p) if p.style.heading_level().is_some() => {
+                    let raw = p.plain_text();
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() || is_unnumbered_academic_heading(trimmed) {
+                        continue;
+                    }
+                    h_num += 1;
+                    let disp = format!("Bkz. Bölüm {}", h_num);
+                    out.push((p.id, CrossRefKind::Heading, disp, trimmed.to_string(), pg));
+                }
+                Block::Image(im) => {
+                    f_num += 1;
+                    let disp = format!("Bkz. Şekil {}", f_num);
+                    let summary = if im.caption.trim().is_empty() {
+                        im.filename.clone()
+                    } else {
+                        im.caption.trim().to_string()
+                    };
+                    out.push((im.id, CrossRefKind::Figure, disp, summary, pg));
+                }
+                Block::Chart(ch) => {
+                    f_num += 1;
+                    let disp = format!("Bkz. Şekil {}", f_num);
+                    let summary = if ch.caption.trim().is_empty() {
+                        ch.title.clone()
+                    } else {
+                        ch.caption.trim().to_string()
+                    };
+                    out.push((ch.id, CrossRefKind::Figure, disp, summary, pg));
+                }
+                Block::Table(t) => {
+                    t_num += 1;
+                    let disp = format!("Bkz. Tablo {}", t_num);
+                    let summary = if t.caption.trim().is_empty() {
+                        format!("Tablo {} ({}×{})", t_num, t.rows.len(), t.col_count())
+                    } else {
+                        t.caption.trim().to_string()
+                    };
+                    out.push((t.id, CrossRefKind::Table, disp, summary, pg));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Belirtilen hedef blok ve tür için canlı çapraz başvuru metnini (`Bkz. Bölüm N` / `Bkz. Şekil N` / `Bkz. Tablo N`) hesaplar.
+    pub fn compute_cross_ref_display(&self, target_block_id: u64, kind: CrossRefKind) -> Option<String> {
+        let mut h_num = 0usize;
+        let mut f_num = 0usize;
+        let mut t_num = 0usize;
+        for b in &self.blocks {
+            match b {
+                Block::Paragraph(p) if p.style.heading_level().is_some() => {
+                    let raw = p.plain_text();
+                    let trimmed = raw.trim();
+                    if !trimmed.is_empty() && !is_unnumbered_academic_heading(trimmed) {
+                        h_num += 1;
+                        if kind == CrossRefKind::Heading && p.id == target_block_id {
+                            return Some(format!("Bkz. Bölüm {}", h_num));
+                        }
+                    } else if kind == CrossRefKind::Heading && p.id == target_block_id {
+                        h_num += 1;
+                        return Some(format!("Bkz. Bölüm {}", h_num));
+                    }
+                }
+                Block::Image(im) => {
+                    f_num += 1;
+                    if kind == CrossRefKind::Figure && im.id == target_block_id {
+                        return Some(format!("Bkz. Şekil {}", f_num));
+                    }
+                }
+                Block::Chart(ch) => {
+                    f_num += 1;
+                    if kind == CrossRefKind::Figure && ch.id == target_block_id {
+                        return Some(format!("Bkz. Şekil {}", f_num));
+                    }
+                }
+                Block::Table(t) => {
+                    t_num += 1;
+                    if kind == CrossRefKind::Table && t.id == target_block_id {
+                        return Some(format!("Bkz. Tablo {}", t_num));
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// `at_block` paragrafına akıllı çapraz başvuru ekler ve kaydeder (`Bkz. Şekil 2` / `Bkz. Tablo 1` / `Bkz. Bölüm 3`).
+    pub fn insert_cross_reference(
+        &mut self,
+        at_block: usize,
+        target_block_id: u64,
+        kind: CrossRefKind,
+    ) -> Option<String> {
+        let display_text = self.compute_cross_ref_display(target_block_id, kind)?;
+        let p = self.blocks.get_mut(at_block).and_then(|b| b.as_paragraph_mut())?;
+        let mut cur = p.plain_text();
+        if !cur.is_empty() && !cur.ends_with(' ') && !cur.ends_with('(') {
+            cur.push(' ');
+        }
+        cur.push_str(&display_text);
+        p.set_plain_text_preserving_style(cur);
+        let id = self.alloc_id();
+        self.cross_refs.push(CrossRef {
+            id,
+            target_block_id,
+            kind,
+            display_text: display_text.clone(),
+        });
+        Some(display_text)
+    }
+
+    /// Belgedeki tüm kayıtlı çapraz başvuruların numaralarını canlı olarak yeniden hesaplar
+    /// ve numarası kayan başvuruların paragraf metinlerini otomatik günceller.
+    pub fn refresh_cross_references(&mut self) -> usize {
+        if self.cross_refs.is_empty() {
+            return 0;
+        }
+        let updates: Vec<(usize, String, String)> = self
+            .cross_refs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, cr)| {
+                let next = self.compute_cross_ref_display(cr.target_block_id, cr.kind)?;
+                if next != cr.display_text {
+                    Some((i, cr.display_text.clone(), next))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        if updates.is_empty() {
+            return 0;
+        }
+        // Çakışmaları önlemek için iki aşamalı yer tutucu değişimi (ör. Şekil 1 -> Şekil 2, Şekil 2 -> Şekil 3)
+        let mut updated_refs = 0usize;
+        for (i, _, next) in &updates {
+            if let Some(cr) = self.cross_refs.get_mut(*i) {
+                cr.display_text = next.clone();
+                updated_refs += 1;
+            }
+        }
+        for block in &mut self.blocks {
+            if let Some(p) = block.as_paragraph_mut() {
+                let orig = p.plain_text();
+                let mut text = orig.clone();
+                let mut touched = false;
+                for (u_idx, (_, old_txt, _)) in updates.iter().enumerate() {
+                    if !old_txt.is_empty() && text.contains(old_txt.as_str()) {
+                        let token = format!("\u{E000}XREF_{}\u{E001}", u_idx);
+                        text = text.replace(old_txt.as_str(), &token);
+                        touched = true;
+                    }
+                }
+                if touched {
+                    for (u_idx, (_, _, new_txt)) in updates.iter().enumerate() {
+                        let token = format!("\u{E000}XREF_{}\u{E001}", u_idx);
+                        text = text.replace(&token, new_txt.as_str());
+                    }
+                    if text != orig {
+                        p.set_plain_text_preserving_style(text);
+                    }
+                }
+            }
+        }
+        updated_refs
     }
 
     fn remove_generated_list_section(&mut self, header_title: &str) {
@@ -2394,24 +2653,45 @@ impl Document {
     pub fn compute_block_page_map(&self) -> (Vec<usize>, usize) {
         let (page_w_px, page_h_px) = self.page_setup.dimensions_px();
         let (ml, mr, mt, mb) = self.page_setup.margins_px();
-        let usable_w = (page_w_px - ml - mr).max(160.0);
+        let num_cols = self.page_setup.columns.clamp(1, 3) as usize;
+        let col_gap_px = self.page_setup.column_gap_mm.clamp(2.0, 30.0)
+            * crate::page::PT_PER_MM
+            * crate::page::PX_PER_PT;
+        let full_usable_w = (page_w_px - ml - mr).max(160.0);
+        let usable_w = if num_cols > 1 {
+            ((full_usable_w - col_gap_px * (num_cols - 1) as f32) / num_cols as f32).max(100.0)
+        } else {
+            full_usable_w
+        };
         let usable_h = (page_h_px - mt - mb - 44.0).max(200.0);
 
         let mut page_map = Vec::with_capacity(self.blocks.len());
         let mut page = 1usize;
+        let mut cur_col = 0usize;
         let mut y_acc = 0.0f32;
+
+        let advance_col_or_page = |page: &mut usize, cur_col: &mut usize, y_acc: &mut f32| {
+            if num_cols > 1 && *cur_col + 1 < num_cols {
+                *cur_col += 1;
+                *y_acc = 0.0;
+            } else {
+                *page += 1;
+                *cur_col = 0;
+                *y_acc = 0.0;
+            }
+        };
 
         for block in &self.blocks {
             match block {
                 Block::PageBreak => {
                     page_map.push(page);
                     page += 1;
+                    cur_col = 0;
                     y_acc = 0.0;
                 }
                 Block::HorizontalRule => {
                     if y_acc > 1.0 && y_acc + 18.0 > usable_h {
-                        page += 1;
-                        y_acc = 0.0;
+                        advance_col_or_page(&mut page, &mut cur_col, &mut y_acc);
                     }
                     page_map.push(page);
                     y_acc += 18.0;
@@ -2420,8 +2700,7 @@ impl Document {
                     let block_h = (t.rows.len() as f32) * 32.0
                         + if t.caption.is_empty() { 16.0 } else { 36.0 };
                     if y_acc > 1.0 && y_acc + block_h > usable_h {
-                        page += 1;
-                        y_acc = 0.0;
+                        advance_col_or_page(&mut page, &mut cur_col, &mut y_acc);
                     }
                     page_map.push(page);
                     y_acc += block_h;
@@ -2429,8 +2708,7 @@ impl Document {
                 Block::Image(im) => {
                     let block_h = im.height_pt * 1.33 + 28.0;
                     if y_acc > 1.0 && y_acc + block_h > usable_h {
-                        page += 1;
-                        y_acc = 0.0;
+                        advance_col_or_page(&mut page, &mut cur_col, &mut y_acc);
                     }
                     page_map.push(page);
                     y_acc += block_h;
@@ -2439,8 +2717,7 @@ impl Document {
                     let lines = (cb.body.chars().count().max(1) as f32 / 72.0).ceil().max(1.0);
                     let block_h = 44.0 + lines * 18.0;
                     if y_acc > 1.0 && y_acc + block_h > usable_h {
-                        page += 1;
-                        y_acc = 0.0;
+                        advance_col_or_page(&mut page, &mut cur_col, &mut y_acc);
                     }
                     page_map.push(page);
                     y_acc += block_h;
@@ -2448,8 +2725,7 @@ impl Document {
                 Block::Chart(_) => {
                     let block_h = 220.0;
                     if y_acc > 1.0 && y_acc + block_h > usable_h {
-                        page += 1;
-                        y_acc = 0.0;
+                        advance_col_or_page(&mut page, &mut cur_col, &mut y_acc);
                     }
                     page_map.push(page);
                     y_acc += block_h;
@@ -2457,16 +2733,18 @@ impl Document {
                 Block::Equation(_) => {
                     let block_h = 46.0;
                     if y_acc > 1.0 && y_acc + block_h > usable_h {
-                        page += 1;
-                        y_acc = 0.0;
+                        advance_col_or_page(&mut page, &mut cur_col, &mut y_acc);
                     }
                     page_map.push(page);
                     y_acc += block_h;
                 }
                 Block::Paragraph(p) => {
-                    if p.page_break_before && y_acc > 1.0 {
+                    if p.page_break_before && (y_acc > 1.0 || cur_col > 0) {
                         page += 1;
+                        cur_col = 0;
                         y_acc = 0.0;
+                    } else if num_cols > 1 && p.column_break_before && y_acc > 1.0 {
+                        advance_col_or_page(&mut page, &mut cur_col, &mut y_acc);
                     }
                     let chars = p.char_count();
                     let font_px = p
@@ -2482,8 +2760,7 @@ impl Document {
                     let block_h = (p.space_before_pt + p.space_after_pt) * 1.33
                         + lines * font_px * p.line_spacing.max(1.0);
                     if y_acc > 1.0 && y_acc + block_h > usable_h {
-                        page += 1;
-                        y_acc = 0.0;
+                        advance_col_or_page(&mut page, &mut cur_col, &mut y_acc);
                     }
                     page_map.push(page);
                     y_acc += block_h;
@@ -3106,6 +3383,173 @@ impl Document {
             ((stats.words as f64 / 200.0) * 60.0).ceil() as usize
         };
         stats
+    }
+
+    /// Ateşman (1997) Türkçe okunabilirlik skoru, konuşma/okuma süreleri ve en sık 10 sözcük analizi.
+    pub fn analyze_readability(&self) -> ReadabilityReport {
+        const STOPWORDS: &[&str] = &[
+            "bir", "ve", "bu", "için", "ile", "daha", "çok", "gibi", "olarak", "olan", "ama",
+            "fakat", "ancak", "veya", "hem", "her", "tüm", "kadar", "sonra", "önce", "değil",
+            "ise", "olan", "göre", "olan", "the", "and", "for", "with", "that", "this", "from",
+            "are", "was", "were", "have", "has",
+        ];
+
+        let mut text_segments: Vec<String> = Vec::new();
+        let mut non_empty_paragraphs = 0usize;
+
+        for block in &self.blocks {
+            match block {
+                Block::Paragraph(p) => {
+                    let t = p.plain_text();
+                    if !t.trim().is_empty() {
+                        non_empty_paragraphs += 1;
+                        text_segments.push(t);
+                    }
+                }
+                Block::Callout(cb) => {
+                    let combined = format!("{}. {}", cb.title.trim(), cb.body.trim());
+                    if !combined.trim().is_empty() {
+                        non_empty_paragraphs += 1;
+                        text_segments.push(combined);
+                    }
+                }
+                Block::Table(t) => {
+                    for row in &t.rows {
+                        for cell in row {
+                            if !cell.merged_hidden && !cell.text.trim().is_empty() {
+                                text_segments.push(cell.text.clone());
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut words = 0usize;
+        let mut syllables = 0usize;
+        let mut sentences = 0usize;
+        let mut freq: BTreeMap<String, usize> = BTreeMap::new();
+
+        for seg in &text_segments {
+            for sent in seg.split(['.', '!', '?', '…', '\n']) {
+                if sent.chars().any(|c| c.is_alphanumeric()) {
+                    sentences += 1;
+                }
+            }
+            for raw_tok in seg.split_whitespace() {
+                let cleaned: String = raw_tok
+                    .trim_matches(|c: char| !c.is_alphanumeric())
+                    .to_string();
+                if cleaned.is_empty() {
+                    continue;
+                }
+                words += 1;
+                let mut v_cnt = 0usize;
+                let mut has_alpha = false;
+                for ch in cleaned.chars() {
+                    if ch.is_alphabetic() {
+                        has_alpha = true;
+                    }
+                    if matches!(
+                        ch,
+                        'a' | 'e'
+                            | 'ı'
+                            | 'i'
+                            | 'o'
+                            | 'ö'
+                            | 'u'
+                            | 'ü'
+                            | 'A'
+                            | 'E'
+                            | 'I'
+                            | 'İ'
+                            | 'O'
+                            | 'Ö'
+                            | 'U'
+                            | 'Ü'
+                            | 'â'
+                            | 'î'
+                            | 'û'
+                            | 'Â'
+                            | 'Î'
+                            | 'Û'
+                    ) {
+                        v_cnt += 1;
+                    }
+                }
+                if v_cnt > 0 {
+                    syllables += v_cnt;
+                } else if has_alpha {
+                    syllables += 1;
+                }
+
+                let low = transform_text_tr(&cleaned, CaseTransform::Lowercase);
+                if low.chars().count() >= 3
+                    && low.chars().any(|c| c.is_alphabetic())
+                    && !STOPWORDS.contains(&low.as_str())
+                {
+                    *freq.entry(low).or_insert(0) += 1;
+                }
+            }
+        }
+
+        if words > 0 && sentences == 0 {
+            sentences = 1;
+        }
+        let paragraphs = non_empty_paragraphs.max(usize::from(words > 0));
+
+        let (avg_syllables_per_word, avg_words_per_sentence, avg_words_per_paragraph, atesman_score, level_label_tr) =
+            if words == 0 {
+                (0.0, 0.0, 0.0, 0.0, "Veri Yok".to_string())
+            } else {
+                let avg_syll = syllables as f32 / words as f32;
+                let avg_sent = words as f32 / sentences.max(1) as f32;
+                let avg_para = words as f32 / paragraphs.max(1) as f32;
+                let score = (198.825 - 40.175 * avg_syll - 2.610 * avg_sent).clamp(0.0, 100.0);
+                let label = if score >= 90.0 {
+                    "Çok Kolay"
+                } else if score >= 70.0 {
+                    "Kolay"
+                } else if score >= 50.0 {
+                    "Orta"
+                } else if score >= 30.0 {
+                    "Zor"
+                } else {
+                    "Çok Zor"
+                };
+                (avg_syll, avg_sent, avg_para, score, label.to_string())
+            };
+
+        let reading_time_secs = if words == 0 {
+            0
+        } else {
+            ((words as f64 / 200.0) * 60.0).ceil() as usize
+        };
+        let speaking_time_secs = if words == 0 {
+            0
+        } else {
+            ((words as f64 / 130.0) * 60.0).ceil() as usize
+        };
+
+        let mut top_words: Vec<(String, usize)> = freq.into_iter().collect();
+        top_words.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        top_words.truncate(10);
+
+        ReadabilityReport {
+            words,
+            sentences,
+            paragraphs,
+            syllables,
+            avg_words_per_sentence,
+            avg_words_per_paragraph,
+            avg_syllables_per_word,
+            atesman_score,
+            level_label_tr,
+            reading_time_secs,
+            speaking_time_secs,
+            top_words,
+        }
     }
 
     /// Belgede eşleşen tüm konumları arar (büyük/küçük harf ve tam sözcük duyarlılığı destekli).

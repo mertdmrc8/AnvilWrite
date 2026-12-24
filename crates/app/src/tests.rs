@@ -240,7 +240,7 @@ fn test_phase3_design_toc_review_panel_and_diff_ui() {
     app.doc.page_setup.watermark = Some(anvilwrite_core::Watermark::preset("TASLAK"));
     app.doc.page_setup.page_color = Some(anvilwrite_core::ColorRgb::new(250, 252, 255));
     app.doc.page_setup.page_border = anvilwrite_core::PageBorderStyle::Double;
-    app.doc.page_setup.column_count = 2;
+    app.doc.page_setup.columns = 2;
 
     let pid = app.doc.blocks[0].as_paragraph().unwrap().id;
     app.doc.add_comment(pid, "mertdmrc8".into(), "22.12.2026".into(), "Harika".into());
@@ -2246,4 +2246,258 @@ fn test_v360_spellcheck_suggest_style_sets_table_ops_figures_and_endnotes() {
     assert!(odt_reopened.to_plain_text().contains("SONNOTLAR"));
     let docx_reopened = anvilwrite_io::open_document(&docx_p).unwrap();
     assert!(docx_reopened.to_plain_text().contains("SONNOTLAR"));
+}
+
+#[test]
+fn test_v370_multicolumn_snippets_crossref_atesman_grid_bridge_and_feedback() {
+    use anvilwrite_core::{Block, ChartKind, CrossRefKind, PageMargins};
+
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    // 1. Canlı Çok Sütunlu Düzen (1 / 2 / 3 Sütun + Sütun Sonu + DOCX/PDF/HTML export!)
+    app.doc.blocks.clear();
+    let h1 = app.doc.push_paragraph("Yönetici Özeti", ParagraphStyle::Heading1);
+    let p1 = app.doc.push_paragraph(
+        "İlk sütunda yer alan Türkçe rapor paragrafı. Yazılım performansı yüksektir.",
+        ParagraphStyle::Normal,
+    );
+    let p2 = app.doc.push_paragraph(
+        "İkinci sütun başlangıcı burada yer alır ve sütun sonu özelliğini doğrular.",
+        ParagraphStyle::Normal,
+    );
+    app.active_block = p2;
+    assert!(app.toggle_active_column_break());
+    assert!(app.doc.blocks[p2].as_paragraph().unwrap().column_break_before);
+
+    for cols in [1u8, 2u8, 3u8] {
+        app.doc.page_setup.columns = cols;
+        app.doc.page_setup.column_gap_mm = 9.0;
+        app.active_tab = RibbonTab::Layout;
+        run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+        run_frame_at(&mut app, &ctx, Vec2::new(920.0, 560.0));
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    app.doc.page_setup.columns = 2;
+    app.doc.page_setup.column_gap_mm = 10.0;
+    let docx_col = dir.path().join("v370_cols.docx");
+    let html_col = dir.path().join("v370_cols.html");
+    let pdf_col = dir.path().join("v370_cols.pdf");
+    anvilwrite_io::save_document(&app.doc, &docx_col).unwrap();
+    anvilwrite_io::save_document(&app.doc, &html_col).unwrap();
+    app.export_pdf_to_path(pdf_col.clone(), false).unwrap();
+
+    let reopened = anvilwrite_io::open_document(&docx_col).unwrap();
+    assert_eq!(reopened.page_setup.columns, 2);
+    assert!((reopened.page_setup.column_gap_mm - 10.0).abs() < 0.8);
+    assert!(
+        reopened
+            .blocks
+            .iter()
+            .filter_map(|b| b.as_paragraph())
+            .any(|p| p.column_break_before),
+        "DOCX roundtrip column_break_before korunmalı!"
+    );
+    let html_str = std::fs::read_to_string(&html_col).unwrap();
+    assert!(html_str.contains("column-count:2;"), "HTML column-count eksik!");
+    assert!(html_str.contains("break-before:column;"), "HTML column break eksik!");
+    assert!(pdf_col.is_file() && std::fs::metadata(&pdf_col).unwrap().len() > 800);
+    assert_eq!(app.last_exported_pdf_path.as_deref(), Some(pdf_col.as_path()));
+
+    // 2. Özelleştirilebilir Kısayollar + Hızlı Parçalar (Snippets: /imza, /adres, /gizli, /tarih + Undo)
+    assert!(app.settings.snippets.iter().any(|s| s.trigger == "/imza"));
+    assert!(app.settings.snippets.iter().any(|s| s.trigger == "/adres"));
+    assert!(app.settings.snippets.iter().any(|s| s.trigger == "/gizli"));
+    assert!(app.settings.snippets.iter().any(|s| s.trigger == "/tarih"));
+
+    let (exp_imza, trig) = app.try_expand_snippet_in_text("Not: /imza ").unwrap();
+    assert_eq!(trig, "/imza");
+    assert!(exp_imza.contains("Saygılarımla"));
+    let (exp_tarih, _) = app.try_expand_snippet_in_text("/tarih\t").unwrap();
+    assert!(!exp_tarih.contains("{TARIH}") && exp_tarih.contains('.'));
+
+    app.active_block = p1;
+    app.insert_snippet_content("Test Parçacık", "Özel");
+    assert!(app.doc.blocks[p1].as_paragraph().unwrap().plain_text().contains("Test Parçacık"));
+    app.undo();
+    assert!(!app.doc.blocks[p1].as_paragraph().unwrap().plain_text().contains("Test Parçacık"));
+
+    // Özel kısayol: focus_mode -> Ctrl+Shift+K
+    app.settings
+        .custom_shortcuts
+        .insert("focus_mode".to_string(), "Ctrl+Shift+K".to_string());
+    let ctrl_shift = egui::Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Default::default()
+    };
+    let raw = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+        modifiers: ctrl_shift,
+        events: vec![egui::Event::Key {
+            key: egui::Key::K,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: ctrl_shift,
+        }],
+        ..Default::default()
+    };
+    assert!(!app.focus_mode);
+    let _ = ctx.run(raw, |c| app.render_frame(c));
+    assert!(app.focus_mode, "Özelleştirilmiş Ctrl+Shift+K Odak Modu'nu açmalı!");
+    app.focus_mode = false;
+    app.settings.custom_shortcuts.clear();
+
+    // 3. Akıllı Çapraz Başvuru (`insert_cross_reference` + `refresh_cross_references`) + Modal render
+    let t_idx = app.doc.insert_table_after(p2, 2, 2);
+    let t_id = app.doc.blocks[t_idx].block_id().unwrap();
+    let ch_idx = app.doc.insert_chart_after(t_idx, ChartKind::Bar);
+    let ch_id = app.doc.blocks[ch_idx].block_id().unwrap();
+    let h1_id = app.doc.blocks[h1].block_id().unwrap();
+    assert_eq!(
+        app.doc.insert_cross_reference(p1, h1_id, CrossRefKind::Heading).as_deref(),
+        Some("Bkz. Bölüm 1")
+    );
+    assert_eq!(
+        app.doc.insert_cross_reference(p1, t_id, CrossRefKind::Table).as_deref(),
+        Some("Bkz. Tablo 1")
+    );
+    assert_eq!(
+        app.doc.insert_cross_reference(p1, ch_id, CrossRefKind::Figure).as_deref(),
+        Some("Bkz. Şekil 1")
+    );
+    app.doc.insert_table_after(p1, 2, 2);
+    assert_eq!(app.doc.refresh_cross_references(), 1);
+    assert!(app.doc.blocks[p1].as_paragraph().unwrap().plain_text().contains("Bkz. Tablo 2"));
+
+    app.show_cross_ref_modal = true;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    app.show_cross_ref_modal = false;
+
+    // 4. Ateşman Okunabilirlik + Belge İstatistikleri Modalı
+    let rep = app.doc.analyze_readability();
+    assert!(rep.words > 10 && rep.syllables > rep.words);
+    assert!((0.0..=100.0).contains(&rep.atesman_score));
+    app.show_word_count = true;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    app.show_word_count = false;
+
+    // 5. Cross-Suite Köprü (`import_bridge_table_from_path` + `refresh_linked_table` + `AnvilPress'te Aç`)
+    let csv_src = dir.path().join("satis.csv");
+    std::fs::write(&csv_src, "Ürün;Adet;Gelir\nDefter;10;500\nKalem;25;250\n").unwrap();
+    let bridge_json = dir.path().join("bridge_last_table.json");
+    let payload = serde_json::json!({
+        "source_path": csv_src.display().to_string(),
+        "sheet_name": "Satışlar",
+        "range_a1": "A1:C3",
+        "title": "Q4 Satış Özeti",
+        "rows": [
+            ["Ürün", "Adet", "Gelir"],
+            ["Defter", "10", "500"],
+            ["Kalem", "25", "250"]
+        ]
+    });
+    std::fs::write(&bridge_json, serde_json::to_string_pretty(&payload).unwrap()).unwrap();
+    let linked_idx = app.import_bridge_table_from_path(&bridge_json).unwrap();
+    assert!(matches!(app.doc.blocks[linked_idx], Block::Table(_)));
+    assert_eq!(
+        app.doc.blocks[linked_idx]
+            .as_table()
+            .unwrap()
+            .linked_grid_source
+            .as_ref()
+            .unwrap()
+            .sheet_name,
+        "Satışlar"
+    );
+    // CSV kaynağını güncelle ve `refresh_linked_table` ile canlı yenile!
+    std::fs::write(&csv_src, "Ürün;Adet;Gelir\nDefter;20;1000\nKalem;40;400\n").unwrap();
+    let refreshed_rows = app.refresh_linked_table(linked_idx).unwrap();
+    assert_eq!(refreshed_rows, 3);
+    assert_eq!(app.doc.blocks[linked_idx].as_table().unwrap().rows[1][2].text, "1000");
+
+    // 6. Sorun Bildir / Geri Bildirim (`FeedbackModal`, `build_feedback_markdown`, `build_github_issue_url`)
+    let fb_md = crate::modals::build_feedback_markdown(
+        crate::app::FeedbackCategory::Bug,
+        "Çok sütun testi",
+        "Örnek açıklama",
+        true,
+        app.settings.theme.label_tr(),
+        app.ram_mb,
+    );
+    assert!(fb_md.contains("AnvilWrite v3.7.0"), "fb_md={}", fb_md);
+    assert!(fb_md.contains("Windows"));
+    assert!(fb_md.contains("multisampling=0"));
+    let gh_url = crate::modals::build_github_issue_url(
+        crate::app::FeedbackCategory::Bug,
+        "Çok sütun testi",
+        &fb_md,
+    );
+    assert!(gh_url.starts_with("https://github.com/mertdmrc8/AnvilWrite/issues/new?title="));
+    assert!(gh_url.contains("&labels=bug"));
+    app.show_feedback_modal = true;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    app.show_feedback_modal = false;
+
+    // 7. Manuel Şerit Yazı Tipi Boyutu (10.5, 42, clamp 6..=144 + Undo!)
+    app.active_block = p1;
+    app.ribbon_font_size_text = "10.5".to_string();
+    assert_eq!(app.apply_ribbon_font_size_input(), Some(10.5));
+    assert!((app.active_paragraph_style().font_size - 10.5).abs() < 0.01);
+    app.ribbon_font_size_text = "200".to_string();
+    assert_eq!(app.apply_ribbon_font_size_input(), Some(144.0));
+    app.undo();
+    assert!((app.active_paragraph_style().font_size - 10.5).abs() < 0.01);
+
+    // 8. Baskı Modalı Görsel Kenar Boşluğu Önizlemeleri + Manuel mm Girişleri + AnvilPress'te Aç
+    app.doc.page_setup.margins = PageMargins {
+        top_mm: 18.0,
+        bottom_mm: 22.0,
+        left_mm: 15.0,
+        right_mm: 30.0,
+    };
+    app.show_print_modal = true;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    assert!(app.telemetry.last_print_paper_rect.is_some());
+    app.show_print_modal = false;
+
+    // 9. Varsayılan Program (HKCU) Kayıt Defteri Girdileri (host kayıt defterine dokunmadan!)
+    let fake_exe = std::path::Path::new(r"C:\Program Files\AnvilWrite\AnvilWrite.exe");
+    let reg_entries = crate::settings::default_app_registry_entries(fake_exe);
+    assert!(reg_entries.iter().any(|e| {
+        e.key == r"HKCU\Software\Classes\AnvilWrite.Document\shell\open\command"
+            && e.value_data == r#""C:\Program Files\AnvilWrite\AnvilWrite.exe" "%1""#
+    }));
+    assert!(reg_entries.iter().any(|e| {
+        e.key == r"HKCU\Software\RegisteredApplications"
+            && e.value_name == "AnvilWrite"
+            && e.value_data == r"Software\AnvilWrite\Capabilities"
+    }));
+    for ext in [".docx", ".odt", ".rtf", ".md", ".txt"] {
+        assert!(
+            reg_entries.iter().any(|e| e.key == format!(r"HKCU\Software\Classes\{}\OpenWithProgids", ext)),
+            "OpenWithProgids eksik: {}",
+            ext
+        );
+        assert!(
+            reg_entries.iter().any(|e| {
+                e.key == r"HKCU\Software\AnvilWrite\Capabilities\FileAssociations"
+                    && e.value_name == ext
+                    && e.value_data == "AnvilWrite.Document"
+            }),
+            "FileAssociations eksik: {}",
+            ext
+        );
+    }
+
+    // 10. Ayarlar modalı tüm kategoriler (Kısayollar + Hızlı Parçalar + Varsayılan Program + Hakkında) paniksiz çizilmeli
+    app.show_settings = true;
+    for &cat in crate::app::SettingsCategory::ALL {
+        app.settings_cat = cat;
+        run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+        run_frame_at(&mut app, &ctx, Vec2::new(920.0, 560.0));
+    }
+    app.show_settings = false;
 }

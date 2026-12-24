@@ -64,6 +64,8 @@ pub enum SettingsCategory {
     General,
     Display,
     Writing,
+    Shortcuts,
+    Snippets,
     Save,
     About,
 }
@@ -73,6 +75,8 @@ impl SettingsCategory {
         SettingsCategory::General,
         SettingsCategory::Display,
         SettingsCategory::Writing,
+        SettingsCategory::Shortcuts,
+        SettingsCategory::Snippets,
         SettingsCategory::Save,
         SettingsCategory::About,
     ];
@@ -82,10 +86,65 @@ impl SettingsCategory {
             Self::General => "Genel ve Tema",
             Self::Display => "Görünüm ve Düzen",
             Self::Writing => "Yazım ve Belge",
+            Self::Shortcuts => "Kısayollar",
+            Self::Snippets => "Hızlı Parçalar",
             Self::Save => "Kaydet ve Kurtar",
             Self::About => "Hakkında ve Güncelleme",
         }
     }
+}
+
+/// Geri bildirim / sorun bildirimi kategorisi (`FeedbackModal`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeedbackCategory {
+    Bug,
+    Feature,
+    Performance,
+    General,
+}
+
+impl FeedbackCategory {
+    pub const ALL: &'static [FeedbackCategory] = &[
+        Self::Bug,
+        Self::Feature,
+        Self::Performance,
+        Self::General,
+    ];
+
+    pub fn label_tr(self) -> &'static str {
+        match self {
+            Self::Bug => "Hata Bildir",
+            Self::Feature => "Özellik Önerisi",
+            Self::Performance => "Performans / Çökme",
+            Self::General => "Genel Görüş",
+        }
+    }
+
+    pub fn github_label(self) -> &'static str {
+        match self {
+            Self::Bug => "bug",
+            Self::Feature => "enhancement",
+            Self::Performance => "performance",
+            Self::General => "feedback",
+        }
+    }
+}
+
+/// AnvilGrid -> AnvilWrite canlı bağlı tablo köprüsü JSON şeması.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct AnvilGridBridgePayload {
+    #[serde(default)]
+    pub source_path: String,
+    #[serde(default)]
+    pub sheet_name: String,
+    #[serde(default)]
+    pub range_a1: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub headers: Vec<String>,
+    #[serde(default)]
+    pub rows: Vec<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +171,7 @@ pub enum ActivePopup {
     CalloutPicker,
     ChartPicker,
     EquationPicker,
+    SnippetsPicker,
 }
 
 /// MS Word 365 Görünüm Modları.
@@ -206,6 +266,19 @@ pub struct AnvilWriteApp {
     pub popup_trigger_rect: Option<Rect>,
     pub popup_just_opened: bool,
     pub font_search: String,
+    pub ribbon_font_size_text: String,
+    pub ribbon_font_size_editing: bool,
+    pub new_snippet_trigger: String,
+    pub new_snippet_title: String,
+    pub new_snippet_content: String,
+    pub cross_ref_filter: u8,
+    pub show_feedback_modal: bool,
+    pub feedback_category: FeedbackCategory,
+    pub feedback_title: String,
+    pub feedback_description: String,
+    pub feedback_include_sysinfo: bool,
+    pub last_exported_pdf_path: Option<PathBuf>,
+    pub default_app_status: Option<String>,
 
     pub zoom: f32,
     pub settings: AppSettings,
@@ -372,6 +445,19 @@ impl AnvilWriteApp {
             popup_trigger_rect: None,
             popup_just_opened: false,
             font_search: String::new(),
+            ribbon_font_size_text: format_font_size_compact(settings.default_font_size),
+            ribbon_font_size_editing: false,
+            new_snippet_trigger: String::new(),
+            new_snippet_title: String::new(),
+            new_snippet_content: String::new(),
+            cross_ref_filter: 0,
+            show_feedback_modal: false,
+            feedback_category: FeedbackCategory::Bug,
+            feedback_title: String::new(),
+            feedback_description: String::new(),
+            feedback_include_sysinfo: true,
+            last_exported_pdf_path: None,
+            default_app_status: None,
             zoom: 1.0,
             applied_theme: settings.theme,
             settings,
@@ -524,6 +610,7 @@ impl AnvilWriteApp {
             || self.pending_encrypted_path.is_some()
             || self.show_close_confirm
             || self.update_dialog_open
+            || self.show_feedback_modal
     }
 
     fn reset_doc_transient_state(&mut self) {
@@ -1845,38 +1932,372 @@ impl AnvilWriteApp {
         false
     }
 
+    pub fn export_pdf_to_path(
+        &mut self,
+        mut path: PathBuf,
+        use_print_selection: bool,
+    ) -> Result<(), String> {
+        if path.extension().is_none() {
+            path.set_extension("pdf");
+        }
+        let (target_doc, meta) = if use_print_selection {
+            let (d, pnums, tot) = self.build_filtered_print_package();
+            (
+                d,
+                anvilwrite_io::pdf_writer::PdfPrintMeta {
+                    page_numbers: pnums,
+                    total_original_pages: tot,
+                },
+            )
+        } else {
+            (self.doc.clone(), anvilwrite_io::pdf_writer::PdfPrintMeta::default())
+        };
+        match anvilwrite_io::pdf_writer::write_pdf_with_meta(&target_doc, &path, &meta) {
+            Ok(()) => {
+                self.last_exported_pdf_path = Some(path.clone());
+                self.status_message = format!("PDF başarıyla oluşturuldu: {}", path.display());
+                Ok(())
+            }
+            Err(e) => {
+                let msg = format!("PDF dışa aktarma hatası: {}", e);
+                self.status_message = msg.clone();
+                Err(msg)
+            }
+        }
+    }
+
     pub fn export_pdf_dialog(&mut self, use_print_selection: bool) {
         let suggested = format!("{}.pdf", self.doc.title.replace(' ', "_"));
-        if let Some(mut path) = rfd::FileDialog::new()
+        if let Some(path) = rfd::FileDialog::new()
             .set_title("PDF Olarak Dışa Aktar")
             .set_file_name(&suggested)
             .add_filter("PDF Belgesi (*.pdf)", &["pdf"])
             .save_file()
         {
-            if path.extension().is_none() {
-                path.set_extension("pdf");
-            }
-            let (target_doc, meta) = if use_print_selection {
-                let (d, pnums, tot) = self.build_filtered_print_package();
-                (
-                    d,
-                    anvilwrite_io::pdf_writer::PdfPrintMeta {
-                        page_numbers: pnums,
-                        total_original_pages: tot,
-                    },
-                )
+            let _ = self.export_pdf_to_path(path, use_print_selection);
+        }
+    }
+
+    /// Şeritteki manuel yazı tipi boyutu girişini ayrıştırır (`6.0..=144.0`, `.5` ondalık destekli) ve Undo ile uygular.
+    pub fn apply_ribbon_font_size_input(&mut self) -> Option<f32> {
+        let cleaned = self.ribbon_font_size_text.trim().replace(',', ".");
+        let parsed = cleaned.parse::<f32>().ok()?;
+        if !parsed.is_finite() {
+            return None;
+        }
+        let clamped = ((parsed * 2.0).round() / 2.0).clamp(6.0, 144.0);
+        self.mutate_active_paragraph_style(|st| st.font_size = clamped);
+        self.ribbon_font_size_text = format_font_size_compact(clamped);
+        self.status_message = format!("Yazı tipi boyutu: {} pt", self.ribbon_font_size_text);
+        Some(clamped)
+    }
+
+    /// Aktif paragrafta sütun sonu (`column_break_before`) özelliğini açar/kapatır (Undo destekli).
+    pub fn toggle_active_column_break(&mut self) -> bool {
+        if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
+            self.snapshot_before_edit();
+            let now_on = if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {
+                p.column_break_before = !p.column_break_before;
+                p.column_break_before
             } else {
-                (self.doc.clone(), anvilwrite_io::pdf_writer::PdfPrintMeta::default())
+                false
             };
-            match anvilwrite_io::pdf_writer::write_pdf_with_meta(&target_doc, &path, &meta) {
-                Ok(()) => {
-                    self.status_message = format!("PDF başarıyla oluşturuldu: {}", path.display());
-                }
-                Err(e) => {
-                    self.status_message = format!("PDF dışa aktarma hatası: {}", e);
+            self.status_message = if now_on {
+                "Paragraf öncesine sütun sonu eklendi.".to_string()
+            } else {
+                "Paragraf öncesindeki sütun sonu kaldırıldı.".to_string()
+            };
+            return now_on;
+        }
+        false
+    }
+
+    /// Hızlı parça içeriğindeki `{TARIH}` değişkenini güncel tarihle genişletir.
+    pub fn expand_snippet_body(content: &str) -> String {
+        if content.contains("{TARIH}") {
+            let today = current_date_tr();
+            content.replace("{TARIH}", &today)
+        } else {
+            content.to_string()
+        }
+    }
+
+    /// Metnin sonu `<tetikleyici> ` veya `<tetikleyici>\t` ile bitiyorsa ilgili Hızlı Parça içeriğini genişletir.
+    pub fn try_expand_snippet_in_text(&self, text: &str) -> Option<(String, String)> {
+        let trimmed_end = text
+            .strip_suffix(' ')
+            .or_else(|| text.strip_suffix('\t'))?;
+        for sn in &self.settings.snippets {
+            let trig = sn.trigger.trim();
+            if trig.is_empty() {
+                continue;
+            }
+            if let Some(prefix) = trimmed_end.strip_suffix(trig) {
+                let boundary_ok = prefix.is_empty()
+                    || prefix
+                        .chars()
+                        .next_back()
+                        .map(|c| c.is_whitespace() || c == '(' || c == '[')
+                        .unwrap_or(true);
+                if boundary_ok {
+                    let body = Self::expand_snippet_body(&sn.content);
+                    let mut out = String::with_capacity(prefix.len() + body.len());
+                    out.push_str(prefix);
+                    out.push_str(&body);
+                    return Some((out, trig.to_string()));
                 }
             }
         }
+        None
+    }
+
+    /// Metnin sonu doğrudan bir Hızlı Parça tetikleyicisiyle bitiyorsa (Tab basıldığında) genişletir.
+    pub fn try_expand_snippet_exact_suffix(&self, text: &str) -> Option<(String, String)> {
+        for sn in &self.settings.snippets {
+            let trig = sn.trigger.trim();
+            if trig.is_empty() {
+                continue;
+            }
+            if let Some(prefix) = text.strip_suffix(trig) {
+                let boundary_ok = prefix.is_empty()
+                    || prefix
+                        .chars()
+                        .next_back()
+                        .map(|c| c.is_whitespace() || c == '(' || c == '[')
+                        .unwrap_or(true);
+                if boundary_ok {
+                    let body = Self::expand_snippet_body(&sn.content);
+                    let mut out = String::with_capacity(prefix.len() + body.len());
+                    out.push_str(prefix);
+                    out.push_str(&body);
+                    return Some((out, trig.to_string()));
+                }
+            }
+        }
+        None
+    }
+
+    /// Seçilen Hızlı Parça içeriğini aktif paragrafa Undo destekli olarak ekler.
+    pub fn insert_snippet_content(&mut self, content: &str, title: &str) {
+        let body = Self::expand_snippet_body(content);
+        if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
+            self.snapshot_before_edit();
+            let body_chars = body.chars().count();
+            if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {
+                let t = p.plain_text();
+                let char_len = t.chars().count();
+                let pos_c = self.active_cursor_char.min(char_len);
+                let byte_idx = t
+                    .char_indices()
+                    .nth(pos_c)
+                    .map(|(b, _)| b)
+                    .unwrap_or(t.len());
+                let mut next = String::with_capacity(t.len() + body.len());
+                next.push_str(&t[..byte_idx]);
+                next.push_str(&body);
+                next.push_str(&t[byte_idx..]);
+                p.set_plain_text_preserving_style(next);
+                self.active_cursor_char = pos_c + body_chars;
+            }
+            self.status_message = format!("Hızlı parça eklendi: {}", title);
+        }
+    }
+
+    /// AnvilGrid -> AnvilWrite ortak köprü dosyası (`%LOCALAPPDATA%\AnvilForge\bridge_last_table.json`).
+    pub fn anvilgrid_bridge_json_path() -> PathBuf {
+        let base = std::env::var("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| std::env::temp_dir());
+        base.join("AnvilForge").join("bridge_last_table.json")
+    }
+
+    /// Verilen köprü JSON yolundan canlı bağlı `TableBlock` oluşturup belgeye ekler (test edilebilir).
+    pub fn import_bridge_table_from_path(&mut self, json_path: &std::path::Path) -> Result<usize, String> {
+        let raw = std::fs::read_to_string(json_path)
+            .map_err(|e| format!("AnvilGrid köprü dosyası okunamadı ({}): {}", json_path.display(), e))?;
+        let payload: AnvilGridBridgePayload = serde_json::from_str(&raw)
+            .map_err(|e| format!("AnvilGrid köprü JSON biçimi geçersiz: {}", e))?;
+
+        let mut all_rows = extract_bridge_rows(&payload)?;
+        if all_rows.is_empty() {
+            return Err("AnvilGrid tablo köprüsünde aktarılacak satır bulunamadı.".to_string());
+        }
+        let col_count = all_rows.iter().map(Vec::len).max().unwrap_or(1).clamp(1, 20);
+        all_rows.truncate(50);
+
+        self.snapshot_before_edit();
+        let tidx = self
+            .doc
+            .insert_table_after(self.active_block, all_rows.len(), col_count);
+        if let Some(tbl) = self.doc.blocks.get_mut(tidx).and_then(|b| b.as_table_mut()) {
+            let source_path = if payload.source_path.trim().is_empty() {
+                json_path.display().to_string()
+            } else {
+                payload.source_path.clone()
+            };
+            let sheet_name = if payload.sheet_name.trim().is_empty() {
+                "Sayfa1".to_string()
+            } else {
+                payload.sheet_name.clone()
+            };
+            let range_a1 = if payload.range_a1.trim().is_empty() {
+                format!("A1:{}{}", (b'A' + (col_count.saturating_sub(1) as u8).min(25)) as char, all_rows.len())
+            } else {
+                payload.range_a1.clone()
+            };
+            tbl.caption = if !payload.title.trim().is_empty() {
+                payload.title.trim().to_string()
+            } else {
+                format!("AnvilGrid Tablosu — {}!{}", sheet_name, range_a1)
+            };
+            tbl.linked_grid_source = Some(anvilwrite_core::LinkedGridSource {
+                source_path,
+                sheet_name,
+                range_a1,
+            });
+            for (r_idx, row_vals) in all_rows.iter().enumerate() {
+                if let Some(row_cells) = tbl.rows.get_mut(r_idx) {
+                    for (c_idx, val) in row_vals.iter().take(col_count).enumerate() {
+                        if let Some(cell) = row_cells.get_mut(c_idx) {
+                            cell.text = val.clone();
+                        }
+                    }
+                }
+            }
+        }
+        self.active_block = tidx;
+        self.status_message = format!("AnvilGrid canlı bağlı tablo eklendi ({} satır).", all_rows.len());
+        Ok(tidx)
+    }
+
+    /// Varsayılan `%LOCALAPPDATA%\AnvilForge\bridge_last_table.json` köprüsünden bağlı tablo ekler.
+    pub fn import_anvilgrid_bridge_table(&mut self) -> Result<usize, String> {
+        let p = Self::anvilgrid_bridge_json_path();
+        let res = self.import_bridge_table_from_path(&p);
+        if let Err(ref e) = res {
+            self.status_message = e.clone();
+        }
+        res
+    }
+
+    /// Belgedeki bağlı bir `TableBlock`'un hücrelerini kaynak JSON/CSV veya son köprü dosyasından canlı yeniler.
+    pub fn refresh_linked_table(&mut self, block_idx: usize) -> Result<usize, String> {
+        let src = self
+            .doc
+            .blocks
+            .get(block_idx)
+            .and_then(|b| b.as_table())
+            .and_then(|t| t.linked_grid_source.clone())
+            .ok_or_else(|| "Bu tablo bir AnvilGrid kaynağına bağlı değil.".to_string())?;
+
+        let src_path = PathBuf::from(&src.source_path);
+        let new_rows: Vec<Vec<String>> = if src_path.is_file() {
+            let ext = src_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if ext == "json" {
+                let raw = std::fs::read_to_string(&src_path)
+                    .map_err(|e| format!("Kaynak JSON okunamadı: {}", e))?;
+                let payload: AnvilGridBridgePayload = serde_json::from_str(&raw)
+                    .map_err(|e| format!("Kaynak JSON geçersiz: {}", e))?;
+                extract_bridge_rows(&payload)?
+            } else if matches!(ext.as_str(), "csv" | "tsv" | "txt") {
+                let raw = std::fs::read_to_string(&src_path)
+                    .map_err(|e| format!("Kaynak CSV okunamadı: {}", e))?;
+                parse_simple_delimited_rows(&raw)
+            } else {
+                // Diğer kaynaklar (ör. .xlsx) için en güncel köprü JSON yedeğini dene
+                let bridge = Self::anvilgrid_bridge_json_path();
+                let raw = std::fs::read_to_string(&bridge)
+                    .map_err(|e| format!("AnvilGrid köprüsü okunamadı: {}", e))?;
+                let payload: AnvilGridBridgePayload = serde_json::from_str(&raw)
+                    .map_err(|e| format!("AnvilGrid köprüsü geçersiz: {}", e))?;
+                extract_bridge_rows(&payload)?
+            }
+        } else {
+            let bridge = Self::anvilgrid_bridge_json_path();
+            let raw = std::fs::read_to_string(&bridge)
+                .map_err(|e| format!("Kaynak dosya bulunamadı ({}): {}", src.source_path, e))?;
+            let payload: AnvilGridBridgePayload = serde_json::from_str(&raw)
+                .map_err(|e| format!("AnvilGrid köprüsü geçersiz: {}", e))?;
+            extract_bridge_rows(&payload)?
+        };
+
+        if new_rows.is_empty() {
+            return Err("Yenilenecek veri satırı bulunamadı.".to_string());
+        }
+        let col_count = new_rows.iter().map(Vec::len).max().unwrap_or(1).clamp(1, 20);
+        let row_count = new_rows.len().clamp(1, 50);
+
+        self.snapshot_before_edit();
+        if let Some(tbl) = self.doc.blocks.get_mut(block_idx).and_then(|b| b.as_table_mut()) {
+            let mut rebuilt = Vec::with_capacity(row_count);
+            for (r_idx, r_vals) in new_rows.iter().take(row_count).enumerate() {
+                let mut row_cells = Vec::with_capacity(col_count);
+                for c_idx in 0..col_count {
+                    let mut cell = anvilwrite_core::TableCell::default();
+                    cell.text = r_vals.get(c_idx).cloned().unwrap_or_default();
+                    if r_idx == 0 && tbl.header_row {
+                        cell.bold = true;
+                        cell.shading = Some(anvilwrite_core::ColorRgb::new(235, 241, 250));
+                    }
+                    row_cells.push(cell);
+                }
+                rebuilt.push(row_cells);
+            }
+            tbl.rows = rebuilt;
+        }
+        self.status_message = format!(
+            "Bağlı tablo verisi yenilendi ({}×{} — {}!{}).",
+            row_count, col_count, src.sheet_name, src.range_a1
+        );
+        Ok(row_count)
+    }
+
+    /// Kurulu `AnvilPress.exe` ikili dosyasının yolunu arar.
+    pub fn find_anvilpress_exe() -> Option<PathBuf> {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Ok(cur) = std::env::current_exe() {
+            if let Some(dir) = cur.parent() {
+                candidates.push(dir.join("AnvilPress.exe"));
+                if let Some(parent) = dir.parent() {
+                    candidates.push(parent.join("AnvilPress").join("AnvilPress.exe"));
+                }
+            }
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let base = PathBuf::from(local);
+            candidates.push(base.join("Programs").join("AnvilPress").join("AnvilPress.exe"));
+            candidates.push(base.join("AnvilForge").join("AnvilPress").join("AnvilPress.exe"));
+            candidates.push(base.join("AnvilPress").join("AnvilPress.exe"));
+        }
+        if let Ok(pf) = std::env::var("ProgramFiles") {
+            let base = PathBuf::from(pf);
+            candidates.push(base.join("AnvilPress").join("AnvilPress.exe"));
+            candidates.push(base.join("AnvilForge").join("AnvilPress").join("AnvilPress.exe"));
+        }
+        candidates.into_iter().find(|p| p.is_file())
+    }
+
+    /// Dışa aktarılan PDF dosyasını kurulu AnvilPress uygulamasında açar.
+    pub fn open_pdf_in_anvilpress(&mut self, pdf_path: &std::path::Path) -> Result<(), String> {
+        let Some(exe) = Self::find_anvilpress_exe() else {
+            let msg = "AnvilPress kurulu bulunamadı. PDF dosyası diskte hazır.".to_string();
+            self.status_message = msg.clone();
+            return Err(msg);
+        };
+        std::process::Command::new(&exe)
+            .arg(pdf_path)
+            .spawn()
+            .map_err(|e| {
+                let msg = format!("AnvilPress başlatılamadı: {}", e);
+                self.status_message = msg.clone();
+                msg
+            })?;
+        self.status_message = format!("PDF AnvilPress'te açılıyor: {}", pdf_path.display());
+        Ok(())
     }
 
     pub fn save_to_path(&mut self, path: PathBuf) -> bool {
@@ -2339,6 +2760,7 @@ impl AnvilWriteApp {
                 self.show_word_count = false;
                 self.show_header_footer = false;
                 self.show_close_confirm = false;
+                self.show_feedback_modal = false;
                 self.update_dialog_open = false;
                 self.pending_encrypted_path = None;
                 if self.show_password_save_modal {
@@ -2350,6 +2772,40 @@ impl AnvilWriteApp {
             }
             return;
         }
+
+        // Özelleştirilebilir klavye kısayolları (`settings.custom_shortcuts`) kontrolü
+        if !modal_open {
+            let mut matched_action: Option<String> = None;
+            let raw_ctrl = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
+            let raw_shift = ctx.input(|i| i.modifiers.shift);
+            let raw_alt = ctx.input(|i| i.modifiers.alt);
+            for (action_id, spec) in &self.settings.custom_shortcuts {
+                if let Some((need_c, need_s, need_a, key)) =
+                    crate::settings::parse_shortcut_binding(spec)
+                {
+                    if raw_ctrl == need_c
+                        && raw_shift == need_s
+                        && raw_alt == need_a
+                        && ctx.input(|i| i.key_pressed(key))
+                    {
+                        matched_action = Some(action_id.clone());
+                        break;
+                    }
+                }
+            }
+            if let Some(act_id) = matched_action {
+                self.dispatch_custom_shortcut_action(&act_id);
+                return;
+            }
+        }
+
+        let is_overridden = |id: &str| -> bool {
+            self.settings
+                .custom_shortcuts
+                .get(id)
+                .and_then(|s| crate::settings::parse_shortcut_binding(s))
+                .is_some()
+        };
 
         // Ctrl+Alt+... kısayolları — Türkçe-Q AltGr (£, #, $, ½, >) metin girişiyle çakışmaz!
         if ctrl_alt && !produced_text {
@@ -2449,7 +2905,7 @@ impl AnvilWriteApp {
                 self.refresh_search();
             } else if ctx.input(|i| i.key_pressed(Key::F7)) {
                 self.run_spellcheck_and_open();
-            } else if ctx.input(|i| i.key_pressed(Key::F11)) {
+            } else if ctx.input(|i| i.key_pressed(Key::F11)) && !is_overridden("focus_mode") {
                 self.focus_mode = !self.focus_mode;
             } else if ctx.input(|i| i.key_pressed(Key::F12)) {
                 self.save_as_dialog();
@@ -2498,6 +2954,7 @@ impl AnvilWriteApp {
                     self.show_word_count = false;
                     self.show_header_footer = false;
                     self.show_close_confirm = false;
+                    self.show_feedback_modal = false;
                     self.update_dialog_open = false;
                     self.pending_encrypted_path = None;
                     if self.show_password_save_modal {
@@ -2522,7 +2979,7 @@ impl AnvilWriteApp {
             return;
         }
 
-        if ctx.input(|i| i.key_pressed(Key::S)) {
+        if ctx.input(|i| i.key_pressed(Key::S)) && (shift || !is_overridden("save")) {
             if shift {
                 self.save_as_dialog();
             } else {
@@ -2536,7 +2993,7 @@ impl AnvilWriteApp {
             } else {
                 self.new_document();
             }
-        } else if ctx.input(|i| i.key_pressed(Key::P)) {
+        } else if ctx.input(|i| i.key_pressed(Key::P)) && (shift || !is_overridden("print")) {
             if shift {
                 self.print_current_document();
             } else {
@@ -2569,19 +3026,19 @@ impl AnvilWriteApp {
                     self.paste_from_clipboard();
                 }
             }
-        } else if ctx.input(|i| i.key_pressed(Key::B)) {
+        } else if ctx.input(|i| i.key_pressed(Key::B)) && !is_overridden("bold") {
             let cur = self.active_paragraph_style().bold;
             self.mutate_active_paragraph_style(|st| st.bold = !cur);
-        } else if ctx.input(|i| i.key_pressed(Key::I)) {
+        } else if ctx.input(|i| i.key_pressed(Key::I)) && !is_overridden("italic") {
             let cur = self.active_paragraph_style().italic;
             self.mutate_active_paragraph_style(|st| st.italic = !cur);
-        } else if ctx.input(|i| i.key_pressed(Key::U)) {
+        } else if ctx.input(|i| i.key_pressed(Key::U)) && !is_overridden("underline") {
             let cur = self.active_paragraph_style().underline;
             self.mutate_active_paragraph_style(|st| st.underline = !cur);
-        } else if ctx.input(|i| i.key_pressed(Key::F) || i.key_pressed(Key::H)) {
+        } else if ctx.input(|i| (i.key_pressed(Key::F) && !is_overridden("find")) || i.key_pressed(Key::H)) {
             self.show_find_replace = true;
             self.refresh_search();
-        } else if ctx.input(|i| i.key_pressed(Key::G)) {
+        } else if ctx.input(|i| i.key_pressed(Key::G)) && (!shift || !is_overridden("word_count")) {
             if shift {
                 self.show_word_count = true;
             } else {
@@ -2684,6 +3141,38 @@ impl AnvilWriteApp {
                 p.line_spacing = spacing;
             }
             self.status_message = format!("Satır aralığı: {:.2}x", spacing);
+        }
+    }
+
+    pub fn dispatch_custom_shortcut_action(&mut self, action_id: &str) {
+        match action_id {
+            "save" => {
+                let _ = self.save_current();
+            }
+            "print" => self.open_print_modal(),
+            "find" => {
+                self.show_find_replace = true;
+                self.refresh_search();
+            }
+            "focus_mode" => {
+                self.focus_mode = !self.focus_mode;
+            }
+            "bold" => {
+                let cur = self.active_paragraph_style().bold;
+                self.mutate_active_paragraph_style(|st| st.bold = !cur);
+            }
+            "italic" => {
+                let cur = self.active_paragraph_style().italic;
+                self.mutate_active_paragraph_style(|st| st.italic = !cur);
+            }
+            "underline" => {
+                let cur = self.active_paragraph_style().underline;
+                self.mutate_active_paragraph_style(|st| st.underline = !cur);
+            }
+            "word_count" => {
+                self.show_word_count = true;
+            }
+            _ => {}
         }
     }
 
@@ -3388,4 +3877,55 @@ fn detect_image_mime_from_bytes(bytes: &[u8]) -> Option<(&'static str, &'static 
     } else {
         None
     }
+}
+
+pub fn format_font_size_compact(sz: f32) -> String {
+    let rounded = (sz * 2.0).round() / 2.0;
+    if (rounded - rounded.round()).abs() < 0.05 {
+        format!("{}", rounded.round() as i32)
+    } else {
+        format!("{:.1}", rounded)
+    }
+}
+
+fn extract_bridge_rows(payload: &AnvilGridBridgePayload) -> Result<Vec<Vec<String>>, String> {
+    let mut rows = Vec::new();
+    if !payload.headers.is_empty() {
+        let dup = payload
+            .rows
+            .first()
+            .map(|r| r == &payload.headers)
+            .unwrap_or(false);
+        if !dup {
+            rows.push(payload.headers.clone());
+        }
+    }
+    rows.extend(payload.rows.iter().cloned());
+    if rows.is_empty() && !payload.source_path.trim().is_empty() {
+        let p = std::path::Path::new(&payload.source_path);
+        if p.is_file() {
+            if let Ok(raw) = std::fs::read_to_string(p) {
+                rows = parse_simple_delimited_rows(&raw);
+            }
+        }
+    }
+    Ok(rows)
+}
+
+fn parse_simple_delimited_rows(raw: &str) -> Vec<Vec<String>> {
+    let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let delim = if lines[0].contains(';') {
+        ';'
+    } else if lines[0].contains('\t') {
+        '\t'
+    } else {
+        ','
+    };
+    lines
+        .into_iter()
+        .map(|l| l.split(delim).map(|c| c.trim().trim_matches('"').to_string()).collect())
+        .collect()
 }

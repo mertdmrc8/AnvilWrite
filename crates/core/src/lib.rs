@@ -12,10 +12,11 @@ pub mod templates;
 
 pub use autoformat::{apply_smart_typography, evaluate_autoformat, is_horizontal_rule_trigger, AutoFormatAction};
 pub use document::{
-    format_roman_lower, Block, CalloutBlock, CalloutKind, ChartBlock, ChartKind, Document,
-    DocumentStats, DocumentStyleSet, FindReplaceOptions, HeadingOutlineItem, ImageBlock,
-    ImageBorderStyle, ImagePositionMode, Paragraph, SearchMatch, TableBlock, TableCell,
-    TableStylePreset, TextRun, UndoHistory,
+    format_roman_lower, Block, CalloutBlock, CalloutKind, ChartBlock, ChartKind, CrossRef,
+    CrossRefKind, Document, DocumentStats, DocumentStyleSet, FindReplaceOptions,
+    HeadingOutlineItem, ImageBlock, ImageBorderStyle, ImagePositionMode, LinkedGridSource,
+    Paragraph, ReadabilityReport, SearchMatch, TableBlock, TableCell, TableStylePreset, TextRun,
+    UndoHistory,
 };
 pub use equation::{format_latex_to_unicode, EquationBlock, EQUATION_PRESETS};
 pub use mail_merge::{merge_all_rows_into_document, merge_document_for_row, MailMergeData};
@@ -599,5 +600,93 @@ mod tests {
         assert!(fdoc.is_toc_entry_at(1), "Şekiller Dizini satırı tıklanabilir olmalı!");
         let target = fdoc.find_figure_or_table_target("Tablo 1: Deney Sonuçları");
         assert!(target.is_some(), "Tablo hedefi bulunmalı!");
+    }
+
+    #[test]
+    fn test_v370_multicolumn_crossref_atesman_and_linked_table_core() {
+        // 1. PageSetup multi-column defaults & serde backward-compat + Paragraph::column_break_before
+        let mut doc = Document::new_blank("v3.7.0 Core", "Calibri", 11.0);
+        assert_eq!(doc.page_setup.columns, 1);
+        assert!((doc.page_setup.column_gap_mm - 8.0).abs() < 0.01);
+        doc.page_setup.columns = 3;
+        doc.page_setup.column_gap_mm = 10.0;
+        doc.blocks.clear();
+
+        let h1_idx = doc.push_paragraph("Giriş", ParagraphStyle::Heading1);
+        let p_intro = doc.push_paragraph(
+            "AnvilWrite yerel performans ve Türkçe okunabilirlik için tasarlandı. Kısa cümleler okunabilirliği artırır. Performans analizi önemlidir.",
+            ParagraphStyle::Normal,
+        );
+        let p_col2 = doc.push_paragraph("İkinci sütun başlangıcı.", ParagraphStyle::Normal);
+        doc.blocks[p_col2].as_paragraph_mut().unwrap().column_break_before = true;
+        assert!(doc.blocks[p_col2].as_paragraph().unwrap().column_break_before);
+
+        // 2. Smart Cross-References (Heading, Figure, Table) + dynamic renumbering via refresh_cross_references!
+        let tbl1 = doc.insert_table_after(p_col2, 2, 2);
+        let tbl1_id = doc.blocks[tbl1].block_id().unwrap();
+        let ch1 = doc.insert_chart_after(tbl1, ChartKind::Bar);
+        let ch1_id = doc.blocks[ch1].block_id().unwrap();
+        let h1_id = doc.blocks[h1_idx].block_id().unwrap();
+
+        let ref_h = doc
+            .insert_cross_reference(p_intro, h1_id, CrossRefKind::Heading)
+            .unwrap();
+        let ref_t = doc
+            .insert_cross_reference(p_intro, tbl1_id, CrossRefKind::Table)
+            .unwrap();
+        let ref_f = doc
+            .insert_cross_reference(p_intro, ch1_id, CrossRefKind::Figure)
+            .unwrap();
+        assert_eq!(ref_h, "Bkz. Bölüm 1");
+        assert_eq!(ref_t, "Bkz. Tablo 1");
+        assert_eq!(ref_f, "Bkz. Şekil 1");
+        assert_eq!(doc.cross_refs.len(), 3);
+
+        // Insert a new Table and a new Chart BEFORE the original ones so numbering shifts 1 -> 2!
+        let early_tbl = doc.insert_table_after(p_intro, 2, 2);
+        doc.insert_chart_after(early_tbl, ChartKind::Pie);
+        let updated = doc.refresh_cross_references();
+        assert_eq!(updated, 2, "Tablo 1 -> Tablo 2 ve Şekil 1 -> Şekil 2 güncellenmeli");
+        let refreshed_text = doc.blocks[p_intro].as_paragraph().unwrap().plain_text();
+        assert!(refreshed_text.contains("Bkz. Tablo 2"), "refreshed={}", refreshed_text);
+        assert!(refreshed_text.contains("Bkz. Şekil 2"), "refreshed={}", refreshed_text);
+        assert!(refreshed_text.contains("Bkz. Bölüm 1"), "refreshed={}", refreshed_text);
+
+        // 3. Ateşman (1997) Turkish Readability Analysis
+        let mut rdoc = Document::new_blank("Okunabilirlik", "Calibri", 11.0);
+        rdoc.blocks.clear();
+        rdoc.push_paragraph(
+            "Ali eve gel. Top oyna. Güzel hava var. Türkçe yazılım hızlı çalışır. Yazılım kalitesi yazılım başarısını artırır.",
+            ParagraphStyle::Normal,
+        );
+        let report = rdoc.analyze_readability();
+        assert!(report.words >= 15);
+        assert!(report.sentences >= 5);
+        assert!(report.syllables >= report.words);
+        assert!((0.0..=100.0).contains(&report.atesman_score));
+        assert!(
+            matches!(
+                report.level_label_tr.as_str(),
+                "Çok Kolay" | "Kolay" | "Orta" | "Zor" | "Çok Zor"
+            ),
+            "level={}",
+            report.level_label_tr
+        );
+        assert!(report.speaking_time_secs >= report.reading_time_secs);
+        assert!(
+            report.top_words.iter().any(|(w, c)| w == "yazılım" && *c == 3),
+            "top_words={:?}",
+            report.top_words
+        );
+
+        // 4. LinkedGridSource on TableBlock
+        let mut tbl = TableBlock::new(99, 2, 2);
+        tbl.linked_grid_source = Some(LinkedGridSource {
+            source_path: "C:\\Data\\butce.csv".to_string(),
+            sheet_name: "Gelir".to_string(),
+            range_a1: "A1:C5".to_string(),
+        });
+        assert_eq!(tbl.linked_grid_source.as_ref().unwrap().sheet_name, "Gelir");
+        assert_eq!(tbl.linked_grid_source.as_ref().unwrap().range_a1, "A1:C5");
     }
 }

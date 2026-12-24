@@ -237,7 +237,7 @@ fn test_real_ms_word_com_opens_anvilwrite_docx_cleanly() {
     doc.page_setup.watermark = Some(anvilwrite_core::Watermark::preset("TASLAK"));
     doc.page_setup.page_color = Some(ColorRgb::new(252, 253, 255));
     doc.page_setup.page_border = anvilwrite_core::PageBorderStyle::Thin;
-    doc.page_setup.column_count = 2;
+    doc.page_setup.columns = 2;
     let first_pid = doc.blocks[0].as_paragraph().unwrap().id;
     doc.add_comment(
         first_pid,
@@ -257,7 +257,7 @@ fn test_real_ms_word_com_opens_anvilwrite_docx_cleanly() {
     let img_back = roundtripped.blocks.iter().find_map(|b| b.as_image()).expect("Görsel okunmalıydı");
     assert_eq!(img_back.bytes, tiny_png);
     assert_eq!(roundtripped.comments.len(), 1);
-    assert_eq!(roundtripped.page_setup.column_count, 2);
+    assert_eq!(roundtripped.page_setup.columns, 2);
 
     let escaped = docx_path.display().to_string().replace('\'', "''");
     let script = format!(
