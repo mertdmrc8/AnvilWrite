@@ -7,7 +7,7 @@ use anvilwrite_core::{
     Alignment, Block, ChartBlock, ChartKind, CitationSource, CitationStyle, ColorRgb, Document,
     EquationBlock, ImageBlock, ImageBorderStyle, ImagePositionMode, ListKind, Orientation,
     PageBorderStyle, Paragraph, ParagraphStyle, ShapeBlock, ShapeKind, TableBlock, TextRun,
-    TextStyle,
+    TextStyle, Watermark,
 };
 use serde::Serialize;
 use zip::write::SimpleFileOptions;
@@ -80,8 +80,9 @@ fn write_docx_to_writer<W: Write + Seek>(
                 }
             }
             Block::Image(im) => {
-                let target = format!("media/image{}.{}", img_counter, im.extension());
-                images.push((format!("rId{}", next_rel), target, b_idx, None));
+                let (ext, transcoded_png) = prepare_docx_image(im);
+                let target = format!("media/image{}.{}", img_counter, ext);
+                images.push((format!("rId{}", next_rel), target, b_idx, transcoded_png));
                 next_rel += 1;
                 img_counter += 1;
             }
@@ -178,16 +179,16 @@ fn write_docx_to_writer<W: Write + Seek>(
     let total_pages = doc.compute_block_page_map().1.max(1);
     if has_header {
         zip.start_file("word/header1.xml", opts)?;
-        let hdr_text = if let Some(wm) = &doc.page_setup.watermark {
-            if doc.page_setup.header_text.trim().is_empty() {
-                format!("[{}]", wm.text)
-            } else {
-                format!("{}  [{}]", doc.page_setup.header_text.trim(), wm.text)
-            }
-        } else {
-            doc.page_setup.header_text.clone()
-        };
-        zip.write_all(build_header_xml(doc, &hdr_text, total_pages, file_name).as_bytes())?;
+        zip.write_all(
+            build_header_xml(
+                doc,
+                &doc.page_setup.header_text,
+                doc.page_setup.watermark.as_ref(),
+                total_pages,
+                file_name,
+            )
+            .as_bytes(),
+        )?;
     }
     if has_footer {
         zip.start_file("word/footer1.xml", opts)?;
@@ -240,6 +241,8 @@ fn build_content_types(
         s.push_str(r#"<Default Extension="png" ContentType="image/png"/>"#);
         s.push_str(r#"<Default Extension="jpg" ContentType="image/jpeg"/>"#);
         s.push_str(r#"<Default Extension="jpeg" ContentType="image/jpeg"/>"#);
+        s.push_str(r#"<Default Extension="gif" ContentType="image/gif"/>"#);
+        s.push_str(r#"<Default Extension="webp" ContentType="image/webp"/>"#);
     }
     s.push_str(r#"<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>"#);
     s.push_str(r#"<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>"#);
@@ -595,11 +598,58 @@ fn write_hf_template_runs_xml(
     }
 }
 
-fn build_header_xml(doc: &Document, text: &str, total_pages: usize, file_name: Option<&str>) -> String {
+fn prepare_docx_image(im: &ImageBlock) -> (&'static str, Option<Vec<u8>>) {
+    let bytes = &im.bytes;
+    let is_png = bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n";
+    let is_jpeg = bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF;
+    if is_png {
+        return ("png", None);
+    }
+    if is_jpeg {
+        return ("jpg", None);
+    }
+    if let Ok(img) = image::load_from_memory(bytes) {
+        let mut png_buf = Cursor::new(Vec::new());
+        if img.write_to(&mut png_buf, image::ImageFormat::Png).is_ok() {
+            return ("png", Some(png_buf.into_inner()));
+        }
+    }
+    let low_mime = im.mime.to_ascii_lowercase();
+    let is_gif = (bytes.len() >= 6 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a"))
+        || low_mime.contains("gif");
+    if is_gif {
+        return ("gif", None);
+    }
+    let is_webp = (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+        || low_mime.contains("webp");
+    if is_webp {
+        return ("webp", None);
+    }
+    (im.extension(), None)
+}
+
+fn build_header_xml(
+    doc: &Document,
+    text: &str,
+    watermark: Option<&Watermark>,
+    total_pages: usize,
+    file_name: Option<&str>,
+) -> String {
     let mut s = String::with_capacity(512);
     s.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
-    s.push_str(r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:pPr><w:jc w:val="right"/></w:pPr>"#);
-    write_hf_template_runs_xml(&mut s, doc, text, total_pages, file_name);
+    s.push_str(r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#);
+    if let Some(wm) = watermark {
+        if let Ok(json) = serde_json::to_string(wm) {
+            let xml_safe = json.replace("--", r"\u002d\u002d");
+            s.push_str("<!--anvil-watermark:");
+            s.push_str(&xml_safe);
+            s.push_str("-->");
+        }
+    }
+    s.push_str(r#"<w:p><w:pPr><w:jc w:val="right"/></w:pPr>"#);
+    if !text.trim().is_empty() {
+        write_hf_template_runs_xml(&mut s, doc, text, total_pages, file_name);
+    }
     s.push_str("</w:p></w:hdr>");
     s
 }
@@ -750,19 +800,12 @@ fn write_document_xml<W: Write>(
                     .map(|(i, _)| i + 1)
                     .collect();
                 let heading_prefix = doc.heading_number_prefix(b_idx);
-                let is_toc = p.parse_toc_entry().is_some();
+                let is_toc = doc.is_toc_entry_at(b_idx);
                 let prev_is_toc = b_idx
                     .checked_sub(1)
-                    .and_then(|i| doc.blocks.get(i))
-                    .and_then(|b| b.as_paragraph())
-                    .map(|pp| pp.parse_toc_entry().is_some())
+                    .map(|i| doc.is_toc_entry_at(i))
                     .unwrap_or(false);
-                let next_is_toc = doc
-                    .blocks
-                    .get(b_idx + 1)
-                    .and_then(|b| b.as_paragraph())
-                    .map(|np| np.parse_toc_entry().is_some())
-                    .unwrap_or(false);
+                let next_is_toc = b_idx + 1 < doc.blocks.len() && doc.is_toc_entry_at(b_idx + 1);
                 let toc_begin = is_toc && !prev_is_toc;
                 let toc_end = is_toc && !next_is_toc;
                 let in_bib = bib_start.map(|bs| b_idx >= bs).unwrap_or(false);
@@ -778,6 +821,7 @@ fn write_document_xml<W: Write>(
                     &c_ids,
                     &fn_ids,
                     &heading_prefix,
+                    is_toc,
                     toc_begin,
                     toc_end,
                     active_cites,
@@ -892,6 +936,7 @@ fn write_paragraph_xml(
     comment_ids: &[usize],
     footnote_ids: &[usize],
     heading_prefix: &str,
+    is_toc: bool,
     toc_begin: bool,
     toc_end: bool,
     citation_patterns: &[(String, u64)],
@@ -914,6 +959,9 @@ fn write_paragraph_xml(
     }
     if p.page_break_before {
         out.push_str("<w:pageBreakBefore/>");
+    }
+    if p.drop_cap {
+        out.push_str(r#"<w:framePr w:dropCap="drop" w:lines="3"/>"#);
     }
     if p.list_kind != ListKind::None {
         let num_id = match p.list_kind {
@@ -967,8 +1015,8 @@ fn write_paragraph_xml(
         out.push_str("/>");
     }
 
-    if p.parse_toc_entry().is_some() {
-        // Gerçek MS Word sağa hizalı noktalı sekme durağı (A4 2.54cm kenar boşluğu = 9026 twips)
+    if is_toc {
+        // Sağa hizalı noktalı sekme durağı (A4 2.54cm kenar boşluğu = 9026 twips)
         out.push_str(r#"<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9026"/></w:tabs>"#);
     }
     if p.alignment != Alignment::Left {

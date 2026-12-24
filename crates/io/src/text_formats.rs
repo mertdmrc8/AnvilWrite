@@ -385,6 +385,10 @@ pub struct HtmlPrintMeta {
     pub printer_name: String,
     /// Kopya sayısı (rozet için).
     pub copies: u32,
+    /// Filtreli baskıda her dipnotun orijinal 1-tabanlı numarası (boşsa `1..=N`).
+    pub footnote_numbers: Vec<usize>,
+    /// Filtreli baskıda her sonnotun orijinal 1-tabanlı numarası (boşsa `1..=N`).
+    pub endnote_numbers: Vec<usize>,
 }
 
 pub fn write_printable_html(doc: &Document, path: &Path) -> Result<(), IoError> {
@@ -489,6 +493,7 @@ pub fn write_printable_html_with_meta(
     html.push_str("@media print { .print-toolbar { display: none !important; } body { background: #fff; padding: 0; } .page { box-shadow: none; width: auto; min-height: calc(100vh - 2mm); margin: 0; padding: 0; overflow: visible; } }\n");
     html.push_str(".doc-header { color: #7f7f7f; font-size: 9pt; text-align: right; border-bottom: 1px solid #e6e9ef; padding-bottom: 5px; margin-bottom: 12px; position: relative; z-index: 1; }\n");
     html.push_str(".doc-footer { color: #7f7f7f; font-size: 9pt; text-align: center; border-top: 1px solid #e6e9ef; padding-top: 5px; margin-top: 16px; position: relative; z-index: 1; }\n");
+    html.push_str(".drop-cap::first-letter { float: left; font-size: 3.1em; line-height: 0.85; font-weight: 700; padding-right: 6px; padding-top: 2px; font-family: Georgia, serif; }\n");
     html.push_str("hr { border: none; border-top: 1px solid #c4cbd4; margin: 12px 0; }\n");
     html.push_str("</style></head><body>");
 
@@ -715,19 +720,21 @@ pub fn write_printable_html_with_meta(
                     html.push_str(&render_shape_svg_html(sh));
                 }
                 Block::Paragraph(p) => {
-                    if let Some((toc_title, toc_page)) = p.parse_toc_entry() {
-                        let st = p.primary_style();
-                        let fw = if st.bold { "700" } else { "400" };
-                        let safe_ff = sanitize_css_font(&st.font_family);
-                        html.push_str(&format!(
-                            "<div style=\"display:flex;align-items:baseline;margin:{}pt 0 {}pt {}pt;font-family:'{}',serif;font-size:{}pt;font-weight:{};\"><span>",
-                            p.space_before_pt, p.space_after_pt, p.indent_left_pt, safe_ff, st.font_size, fw
-                        ));
-                        push_xml_escaped(&mut html, &toc_title);
-                        html.push_str("</span><span style=\"flex:1;border-bottom:1.2px dotted #94a3b8;margin:0 8px;position:relative;top:-3px;\"></span><span>");
-                        push_xml_escaped(&mut html, &toc_page);
-                        html.push_str("</span></div>");
-                        continue;
+                    if doc.is_toc_entry_at(idx) {
+                        if let Some((toc_title, toc_page)) = p.parse_toc_entry() {
+                            let st = p.primary_style();
+                            let fw = if st.bold { "700" } else { "400" };
+                            let safe_ff = sanitize_css_font(&st.font_family);
+                            html.push_str(&format!(
+                                "<div style=\"display:flex;align-items:baseline;margin:{}pt 0 {}pt {}pt;font-family:'{}',serif;font-size:{}pt;font-weight:{};\"><span>",
+                                p.space_before_pt, p.space_after_pt, p.indent_left_pt, safe_ff, st.font_size, fw
+                            ));
+                            push_xml_escaped(&mut html, &toc_title);
+                            html.push_str("</span><span style=\"flex:1;border-bottom:1.2px dotted #94a3b8;margin:0 8px;position:relative;top:-3px;\"></span><span>");
+                            push_xml_escaped(&mut html, &toc_page);
+                            html.push_str("</span></div>");
+                            continue;
+                        }
                     }
                     let tag = match p.style {
                         ParagraphStyle::Title | ParagraphStyle::Heading1 => "h1",
@@ -759,9 +766,10 @@ pub fn write_printable_html_with_meta(
                     if p.column_break_before {
                         bg.push_str("break-before:column;-webkit-column-break-before:always;");
                     }
+                    let dc_cls = if p.drop_cap { " class=\"drop-cap\"" } else { "" };
                     html.push_str(&format!(
-                        "<{} style=\"text-align:{};margin:{}pt 0 {}pt {}pt;line-height:{};text-indent:{}pt;{}\">",
-                        tag, align, p.space_before_pt, p.space_after_pt, indent, p.line_spacing, p.first_line_indent_pt, bg
+                        "<{}{} style=\"text-align:{};margin:{}pt 0 {}pt {}pt;line-height:{};text-indent:{}pt;{}\">",
+                        tag, dc_cls, align, p.space_before_pt, p.space_after_pt, indent, p.line_spacing, p.first_line_indent_pt, bg
                     ));
                     match p.list_kind {
                         ListKind::Bullet => html.push_str("•&nbsp;"),
@@ -855,7 +863,8 @@ pub fn write_printable_html_with_meta(
             if !page_fns.is_empty() {
                 html.push_str("<hr/><div style=\"font-size:9pt;color:#555;\">");
                 for (i, f) in page_fns {
-                    html.push_str(&format!("<div><sup>{}</sup> ", i + 1));
+                    let fn_num = meta.footnote_numbers.get(i).copied().unwrap_or(i + 1);
+                    html.push_str(&format!("<div><sup>{}</sup> ", fn_num));
                     push_xml_escaped(&mut html, &f.text);
                     html.push_str("</div>");
                 }
@@ -866,9 +875,10 @@ pub fn write_printable_html_with_meta(
         if pg_i + 1 == page_count && !doc.endnotes.is_empty() {
             html.push_str("<hr/><div style=\"font-size:9.2pt;color:#475569;margin-top:10pt;\"><div style=\"font-weight:700;color:#1e3a5f;margin-bottom:4pt;\">SONNOTLAR</div>");
             for (ei, en) in doc.endnotes.iter().enumerate() {
+                let en_num = meta.endnote_numbers.get(ei).copied().unwrap_or(ei + 1);
                 html.push_str(&format!(
                     "<div><sup>{}</sup> ",
-                    anvilwrite_core::format_roman_lower(ei + 1)
+                    anvilwrite_core::format_roman_lower(en_num)
                 ));
                 push_xml_escaped(&mut html, &en.text);
                 html.push_str("</div>");

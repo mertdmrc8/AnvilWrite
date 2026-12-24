@@ -9,7 +9,7 @@ use anvilwrite_core::{
     Alignment, Block, CitationSource, CitationStyle, ColorRgb, Document, DocumentComment,
     EquationBlock, Footnote, ImageBlock, ImageBorderStyle, ImagePositionMode, ListKind,
     Orientation, PageBorderStyle, PageMargins, PageSetup, PageSize, Paragraph, ParagraphStyle,
-    TableBlock, TableCell, TextRun, TextStyle, PT_PER_MM, TWIPS_PER_PT,
+    TableBlock, TableCell, TextRun, TextStyle, Watermark, PT_PER_MM, TWIPS_PER_PT,
 };
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -75,12 +75,17 @@ fn read_docx_from_reader<R: Read + Seek>(
     .map(|x| parse_numbering(&x))
     .unwrap_or_default();
 
-    // 4. Üstbilgi ve Altbilgi (`word/header1..3.xml`, `word/footer1..3.xml` — farklı ilk sayfa destekli)
+    // 4. Üstbilgi, Filigran ve Altbilgi (`word/header1..3.xml`, `word/footer1..3.xml`)
     for hdr_name in ["word/header1.xml", "word/header2.xml", "word/header3.xml"] {
         if let Some(hdr_xml) = read_zip_string_limited(&mut archive, hdr_name, &mut total_decompressed)? {
-            let txt = extract_simple_text(&hdr_xml);
-            if !txt.trim().is_empty() {
+            let (txt, _, wm_opt) = extract_hf_content(&hdr_xml);
+            if doc.page_setup.watermark.is_none() && wm_opt.is_some() {
+                doc.page_setup.watermark = wm_opt;
+            }
+            if doc.page_setup.header_text.is_empty() && !txt.trim().is_empty() {
                 doc.page_setup.header_text = txt;
+            }
+            if !doc.page_setup.header_text.is_empty() && doc.page_setup.watermark.is_some() {
                 break;
             }
         }
@@ -89,16 +94,36 @@ fn read_docx_from_reader<R: Read + Seek>(
     let mut any_footer_has_page = false;
     for ftr_name in ["word/footer1.xml", "word/footer2.xml", "word/footer3.xml"] {
         if let Some(ftr_xml) = read_zip_string_limited(&mut archive, ftr_name, &mut total_decompressed)? {
-            let has_page = ftr_xml.contains("PAGE") || ftr_xml.contains("w:fldSimple");
-            let raw_txt = extract_simple_text_excluding_fields(&ftr_xml);
-            let cleaned = raw_txt
-                .trim()
-                .trim_end_matches("Sayfa")
-                .trim()
-                .trim_end_matches('—')
-                .trim_end_matches('-')
-                .trim()
-                .to_string();
+            let (raw_txt, saw_page_field, _) = extract_hf_content(&ftr_xml);
+            let has_page = saw_page_field || ftr_xml.contains("PAGE");
+            let trimmed = raw_txt.trim();
+            // Varsayılan otomatik eklenen "  —  Sayfa {{SAYFA}}" sonekini ya da yalın "{{SAYFA}}" alanını
+            // kullanıcı şablonunu bozmadan ayrıştır!
+            let cleaned = if trimmed == "{{SAYFA}}" {
+                String::new()
+            } else if let Some(prefix) = trimmed
+                .strip_suffix("—  Sayfa {{SAYFA}}")
+                .or_else(|| trimmed.strip_suffix("— Sayfa {{SAYFA}}"))
+                .or_else(|| trimmed.strip_suffix("- Sayfa {{SAYFA}}"))
+            {
+                prefix.trim().to_string()
+            } else if !trimmed.contains("{{TOPLAM_SAYFA}}") {
+                if let Some(prefix) = trimmed.strip_suffix("{{SAYFA}}") {
+                    if !prefix.is_empty()
+                        && !prefix.ends_with(|c: char| {
+                            c.is_whitespace() || c == '/' || c == '-' || c == '—' || c == ':'
+                        })
+                    {
+                        prefix.trim().to_string()
+                    } else {
+                        trimmed.to_string()
+                    }
+                } else {
+                    trimmed.to_string()
+                }
+            } else {
+                trimmed.to_string()
+            };
             if has_page {
                 any_footer_has_page = true;
             }
@@ -453,13 +478,14 @@ fn parse_relationships(xml: &str) -> HashMap<String, String> {
     map
 }
 
-fn parse_numbering(xml: &str) -> HashMap<String, ListKind> {
-    let mut abstract_kinds: HashMap<String, ListKind> = HashMap::new();
+fn parse_numbering(xml: &str) -> HashMap<(String, u8), ListKind> {
+    let mut abstract_kinds: HashMap<(String, u8), ListKind> = HashMap::new();
     let mut num_to_abstract: HashMap<String, String> = HashMap::new();
 
     let mut reader = Reader::from_str(xml);
     let mut buf = Vec::new();
     let mut cur_abstract: Option<String> = None;
+    let mut cur_ilvl: u8 = 0;
     let mut cur_num: Option<String> = None;
 
     loop {
@@ -468,6 +494,11 @@ fn parse_numbering(xml: &str) -> HashMap<String, ListKind> {
                 let tag = local_name_str(e.name().as_ref());
                 if tag == "abstractNum" {
                     cur_abstract = get_attr(&e, "abstractNumId");
+                    cur_ilvl = 0;
+                } else if tag == "lvl" {
+                    cur_ilvl = get_attr(&e, "ilvl")
+                        .and_then(|s| s.parse::<u8>().ok())
+                        .unwrap_or(0);
                 } else if tag == "num" {
                     cur_num = get_attr(&e, "numId");
                 } else if tag == "numFmt" {
@@ -478,7 +509,9 @@ fn parse_numbering(xml: &str) -> HashMap<String, ListKind> {
                         } else {
                             ListKind::Numbered
                         };
-                        abstract_kinds.entry(abs_id.clone()).or_insert(kind);
+                        abstract_kinds
+                            .entry((abs_id.clone(), cur_ilvl))
+                            .or_insert(kind);
                     }
                 } else if tag == "abstractNumId" {
                     if let (Some(nid), Some(val)) = (cur_num.as_ref(), get_attr(&e, "val")) {
@@ -496,7 +529,9 @@ fn parse_numbering(xml: &str) -> HashMap<String, ListKind> {
                         } else {
                             ListKind::Numbered
                         };
-                        abstract_kinds.entry(abs_id.clone()).or_insert(kind);
+                        abstract_kinds
+                            .entry((abs_id.clone(), cur_ilvl))
+                            .or_insert(kind);
                     }
                 } else if tag == "abstractNumId" {
                     if let (Some(nid), Some(val)) = (cur_num.as_ref(), get_attr(&e, "val")) {
@@ -508,6 +543,9 @@ fn parse_numbering(xml: &str) -> HashMap<String, ListKind> {
                 let tag = local_name_str(e.name().as_ref());
                 if tag == "abstractNum" {
                     cur_abstract = None;
+                    cur_ilvl = 0;
+                } else if tag == "lvl" {
+                    cur_ilvl = 0;
                 } else if tag == "num" {
                     cur_num = None;
                 }
@@ -520,60 +558,123 @@ fn parse_numbering(xml: &str) -> HashMap<String, ListKind> {
 
     let mut out = HashMap::new();
     for (num_id, abs_id) in num_to_abstract {
-        if let Some(&kind) = abstract_kinds.get(&abs_id) {
-            out.insert(num_id, kind);
+        for ((a_id, ilvl), &kind) in &abstract_kinds {
+            if a_id == &abs_id {
+                out.insert((num_id.clone(), *ilvl), kind);
+            }
         }
     }
     out
 }
 
-fn extract_simple_text(xml: &str) -> String {
-    extract_simple_text_impl(xml, false)
-}
-
-fn extract_simple_text_excluding_fields(xml: &str) -> String {
-    extract_simple_text_impl(xml, true)
-}
-
-fn extract_simple_text_impl(xml: &str, skip_fields: bool) -> String {
+/// Üstbilgi/altbilgi XML'inden metni (`PAGE` -> `{{SAYFA}}`, `NUMPAGES` -> `{{TOPLAM_SAYFA}}`),
+/// sayfa alanı varlığını ve isteğe bağlı gömülü filigran üstverisini çıkarır.
+fn extract_hf_content(xml: &str) -> (String, bool, Option<Watermark>) {
     let mut reader = Reader::from_str(xml);
     let mut buf = Vec::new();
     let mut in_t = false;
-    let mut field_depth = 0usize;
+    let mut in_instr = false;
+    let mut fld_simple_depth = 0usize;
     let mut in_complex_field = false;
+    let mut complex_instr = String::new();
+    let mut saw_page_field = false;
+    let mut watermark: Option<Watermark> = None;
     let mut out = String::new();
+
+    let map_instr_token = |instr: &str, out: &mut String, saw_page: &mut bool| {
+        if let Some(cmd) = instr.split_whitespace().next() {
+            if cmd.eq_ignore_ascii_case("PAGE") {
+                out.push_str("{{SAYFA}}");
+                *saw_page = true;
+            } else if cmd.eq_ignore_ascii_case("NUMPAGES") {
+                out.push_str("{{TOPLAM_SAYFA}}");
+            }
+        }
+    };
+
     loop {
         match reader.read_event_into(&mut buf) {
+            Ok(Event::Comment(c)) => {
+                if watermark.is_none() {
+                    if let Ok(raw) = std::str::from_utf8(c.as_ref()) {
+                        if let Some(json_str) = raw.trim().strip_prefix("anvil-watermark:") {
+                            if let Ok(wm) = serde_json::from_str::<Watermark>(json_str.trim()) {
+                                watermark = Some(wm);
+                            }
+                        }
+                    }
+                }
+            }
             Ok(Event::Start(e)) => {
                 let ln = local_name_str(e.name().as_ref());
-                if skip_fields && ln == "fldSimple" {
-                    field_depth += 1;
-                } else if ln == "t" && field_depth == 0 && !in_complex_field {
+                if ln == "fldSimple" {
+                    if fld_simple_depth == 0 {
+                        if let Some(instr) = get_attr(&e, "instr") {
+                            map_instr_token(&instr, &mut out, &mut saw_page_field);
+                        }
+                    }
+                    fld_simple_depth += 1;
+                } else if ln == "instrText" && in_complex_field {
+                    in_instr = true;
+                } else if ln == "t" && fld_simple_depth == 0 && !in_complex_field {
                     in_t = true;
+                } else if ln == "textpath" && watermark.is_none() {
+                    if let Some(s) = get_attr(&e, "string") {
+                        let trimmed = s.trim();
+                        if !trimmed.is_empty() {
+                            watermark = Some(Watermark::preset(trimmed));
+                        }
+                    }
                 }
             }
             Ok(Event::Empty(e)) => {
-                if skip_fields && local_name_str(e.name().as_ref()) == "fldChar" {
+                let ln = local_name_str(e.name().as_ref());
+                if ln == "fldSimple" && fld_simple_depth == 0 {
+                    if let Some(instr) = get_attr(&e, "instr") {
+                        map_instr_token(&instr, &mut out, &mut saw_page_field);
+                    }
+                } else if ln == "fldChar" {
                     if let Some(ft) = get_attr(&e, "fldCharType") {
                         if ft == "begin" {
                             in_complex_field = true;
+                            complex_instr.clear();
                         } else if ft == "end" {
+                            if in_complex_field {
+                                map_instr_token(&complex_instr, &mut out, &mut saw_page_field);
+                            }
                             in_complex_field = false;
+                            in_instr = false;
+                            complex_instr.clear();
+                        }
+                    }
+                } else if ln == "textpath" && watermark.is_none() {
+                    if let Some(s) = get_attr(&e, "string") {
+                        let trimmed = s.trim();
+                        if !trimmed.is_empty() {
+                            watermark = Some(Watermark::preset(trimmed));
                         }
                     }
                 }
             }
             Ok(Event::End(e)) => {
                 let ln = local_name_str(e.name().as_ref());
-                if skip_fields && ln == "fldSimple" {
-                    field_depth = field_depth.saturating_sub(1);
+                if ln == "fldSimple" {
+                    fld_simple_depth = fld_simple_depth.saturating_sub(1);
+                } else if ln == "instrText" {
+                    in_instr = false;
                 } else if ln == "t" {
                     in_t = false;
                 }
             }
-            Ok(Event::Text(t)) if in_t && field_depth == 0 && !in_complex_field => {
-                if let Ok(s) = t.unescape() {
-                    out.push_str(&s);
+            Ok(Event::Text(t)) => {
+                if in_instr && in_complex_field {
+                    if let Ok(s) = t.unescape() {
+                        complex_instr.push_str(&s);
+                    }
+                } else if in_t && fld_simple_depth == 0 && !in_complex_field {
+                    if let Ok(s) = t.unescape() {
+                        out.push_str(&s);
+                    }
                 }
             }
             Ok(Event::Eof) | Err(_) => break,
@@ -581,7 +682,7 @@ fn extract_simple_text_impl(xml: &str, skip_fields: bool) -> String {
         }
         buf.clear();
     }
-    out.trim().to_string()
+    (out.trim().to_string(), saw_page_field, watermark)
 }
 
 #[derive(Clone, Debug)]
@@ -629,6 +730,7 @@ struct TableFrame {
 
 struct ParaFrame {
     para: Paragraph,
+    num_id: Option<String>,
     in_ppr: bool,
     in_r: bool,
     in_rpr: bool,
@@ -653,6 +755,7 @@ impl ParaFrame {
         p.runs.clear();
         Self {
             para: p,
+            num_id: None,
             in_ppr: false,
             in_r: false,
             in_rpr: false,
@@ -764,7 +867,7 @@ fn emit_drawings_for_para(
 fn parse_document_xml(
     xml: &str,
     rels: &HashMap<String, String>,
-    numbering_map: &HashMap<String, ListKind>,
+    numbering_map: &HashMap<(String, u8), ListKind>,
     media_files: &HashMap<String, Vec<u8>>,
     footnotes_map: &HashMap<String, String>,
     referenced_fn_ids: &mut Vec<(u64, String)>,
@@ -782,8 +885,9 @@ fn parse_document_xml(
     let mut deferred_txbx_blocks: Vec<Block> = Vec::new();
     let mut pending_comment_ids: Vec<String> = Vec::new();
 
-    // `<mc:Fallback>` bloklarını atla (SmartArt / Metin Kutusu çiftlenmesini önler)
+    // `<mc:Fallback>` ve izlenen değişiklik geçmişi (`pPrChange`, `rPrChange`, `tblPrChange`, `sectPrChange`, `del`) bloklarını atla
     let mut fallback_depth: usize = 0;
+    let mut skip_change_depth: usize = 0;
 
     loop {
         match reader.read_event_into(&mut buf) {
@@ -795,6 +899,19 @@ fn parse_document_xml(
                     continue;
                 }
                 if fallback_depth > 0 {
+                    buf.clear();
+                    continue;
+                }
+                if skip_change_depth > 0 {
+                    skip_change_depth += 1;
+                    buf.clear();
+                    continue;
+                }
+                if matches!(
+                    tag.as_str(),
+                    "pPrChange" | "rPrChange" | "tblPrChange" | "sectPrChange" | "del"
+                ) {
+                    skip_change_depth = 1;
                     buf.clear();
                     continue;
                 }
@@ -1035,7 +1152,7 @@ fn parse_document_xml(
                         if let Some(tf) = table_stack.last_mut().filter(|t| t.in_tcpr) {
                             apply_tcpr_element(&tag, &e, tf);
                         } else if let Some(pf) = cur_pf.as_mut().filter(|p| p.in_ppr) {
-                            apply_ppr_element(&tag, &e, &mut pf.para, numbering_map);
+                            apply_ppr_element(&tag, &e, pf);
                         } else if let Some(pf) = cur_pf.as_mut().filter(|p| p.in_rpr) {
                             apply_rpr_element(&tag, &e, &mut pf.cur_run_style);
                         } else if in_sectpr {
@@ -1045,11 +1162,18 @@ fn parse_document_xml(
                 }
             }
             Ok(Event::Empty(e)) => {
-                if fallback_depth > 0 {
+                if fallback_depth > 0 || skip_change_depth > 0 {
                     buf.clear();
                     continue;
                 }
                 let tag = local_name_str(e.name().as_ref());
+                if matches!(
+                    tag.as_str(),
+                    "pPrChange" | "rPrChange" | "tblPrChange" | "sectPrChange" | "del"
+                ) {
+                    buf.clear();
+                    continue;
+                }
                 if tag == "commentRangeStart" || tag == "commentReference" {
                     if let Some(cid) = get_attr(&e, "id") {
                         if let Some(pf) = cur_pf.as_ref() {
@@ -1065,7 +1189,7 @@ fn parse_document_xml(
                 } else if let Some(tf) = table_stack.last_mut().filter(|t| t.in_tcpr) {
                     apply_tcpr_element(&tag, &e, tf);
                 } else if let Some(pf) = cur_pf.as_mut().filter(|p| p.in_ppr) {
-                    apply_ppr_element(&tag, &e, &mut pf.para, numbering_map);
+                    apply_ppr_element(&tag, &e, pf);
                 } else if let Some(pf) = cur_pf.as_mut().filter(|p| p.in_rpr) {
                     apply_rpr_element(&tag, &e, &mut pf.cur_run_style);
                 } else if in_sectpr {
@@ -1130,7 +1254,7 @@ fn parse_document_xml(
                 }
             }
             Ok(Event::Text(t)) => {
-                if fallback_depth > 0 {
+                if fallback_depth > 0 || skip_change_depth > 0 {
                     buf.clear();
                     continue;
                 }
@@ -1165,6 +1289,11 @@ fn parse_document_xml(
                     continue;
                 }
                 if fallback_depth > 0 {
+                    buf.clear();
+                    continue;
+                }
+                if skip_change_depth > 0 {
+                    skip_change_depth -= 1;
                     buf.clear();
                     continue;
                 }
@@ -1229,6 +1358,15 @@ fn parse_document_xml(
                     }
                     "pPr" => {
                         if let Some(pf) = cur_pf.as_mut() {
+                            if let Some(nid) = pf.num_id.take() {
+                                if nid != "0" {
+                                    pf.para.list_kind = numbering_map
+                                        .get(&(nid.clone(), pf.para.list_level))
+                                        .or_else(|| numbering_map.get(&(nid, 0)))
+                                        .copied()
+                                        .unwrap_or(ListKind::Bullet);
+                                }
+                            }
                             if pf.para.style.heading_level().is_some()
                                 && pf.para.list_kind == ListKind::Numbered
                             {
@@ -1337,7 +1475,22 @@ fn parse_document_xml(
                                 }
                             }
                             let is_nested_para = !para_stack.is_empty();
-                            if is_nested_para {
+                            if let Some(cell) =
+                                table_stack.last_mut().and_then(|tf| tf.cur_cell.as_mut())
+                            {
+                                let txt = pf.para.plain_text();
+                                if !cell.text.is_empty() && !txt.is_empty() {
+                                    cell.text.push('\n');
+                                }
+                                cell.text.push_str(&txt);
+                                cell.alignment = pf.para.alignment;
+                                if pf.para.runs.iter().any(|r| r.style.bold) {
+                                    cell.bold = true;
+                                }
+                                if is_nested_para {
+                                    cur_pf = para_stack.pop();
+                                }
+                            } else if is_nested_para {
                                 // `<w:txbxContent>` içindeki paragraf: dış paragrafı asla ezme, metni gecikmeli blok olarak koru
                                 if !pf.para.plain_text().trim().is_empty() {
                                     pf.para.merge_adjacent_runs();
@@ -1353,18 +1506,6 @@ fn parse_document_xml(
                                     );
                                 }
                                 cur_pf = para_stack.pop();
-                            } else if let Some(cell) =
-                                table_stack.last_mut().and_then(|tf| tf.cur_cell.as_mut())
-                            {
-                                let txt = pf.para.plain_text();
-                                if !cell.text.is_empty() && !txt.is_empty() {
-                                    cell.text.push('\n');
-                                }
-                                cell.text.push_str(&txt);
-                                cell.alignment = pf.para.alignment;
-                                if pf.para.runs.iter().any(|r| r.style.bold) {
-                                    cell.bold = true;
-                                }
                             } else if !pf.drawings.is_empty() {
                                 // Metin + birden çok görsel + isteğe bağlı sayfa sonu: hepsini sırayla koru!
                                 let has_para_text = !pf.para.plain_text().trim().is_empty();
@@ -1507,9 +1648,9 @@ fn parse_finite_f64(e: &quick_xml::events::BytesStart<'_>, attr: &str) -> Option
 fn apply_ppr_element(
     tag: &str,
     e: &quick_xml::events::BytesStart<'_>,
-    p: &mut Paragraph,
-    numbering_map: &HashMap<String, ListKind>,
+    pf: &mut ParaFrame,
 ) {
+    let p = &mut pf.para;
     match tag {
         "pStyle" => {
             if let Some(val) = get_attr(e, "val") {
@@ -1582,6 +1723,13 @@ fn apply_ppr_element(
         "pageBreakBefore" => {
             p.page_break_before = get_attr(e, "val").as_deref() != Some("0");
         }
+        "framePr" => {
+            if let Some(dc) = get_attr(e, "dropCap") {
+                if !dc.eq_ignore_ascii_case("none") {
+                    p.drop_cap = true;
+                }
+            }
+        }
         "ilvl" => {
             if let Some(lvl) = get_attr(e, "val").and_then(|s| s.parse::<u8>().ok()) {
                 p.list_level = lvl.min(4);
@@ -1589,9 +1737,7 @@ fn apply_ppr_element(
         }
         "numId" => {
             if let Some(nid) = get_attr(e, "val") {
-                if nid != "0" {
-                    p.list_kind = numbering_map.get(&nid).copied().unwrap_or(ListKind::Bullet);
-                }
+                pf.num_id = Some(nid);
             }
         }
         _ => {}

@@ -870,6 +870,31 @@ impl TableBlock {
         if self.rows.len() <= start + 1 || col_idx >= self.col_count() {
             return;
         }
+        // Sıralama öncesi `start..` aralığıyla kesişen tüm dikey birleştirmeleri çöz
+        // ki satır sırası değişince sahipsiz `merged_hidden` / bozuk `row_span` kalmasın.
+        self.sanitize_merges();
+        let rc = self.rows.len();
+        for r in 0..rc {
+            let cc = self.rows[r].len();
+            for c in 0..cc {
+                if self.rows[r][c].merged_hidden {
+                    continue;
+                }
+                let rs = self.rows[r][c].row_span.max(1);
+                if rs > 1 && r + rs > start {
+                    let cs = self.rows[r][c].col_span.max(1);
+                    let new_rs = if r < start { start - r } else { 1 };
+                    self.rows[r][c].row_span = new_rs;
+                    for rr in (r + new_rs)..(r + rs).min(rc) {
+                        for cc_idx in c..(c + cs).min(self.rows[rr].len()) {
+                            self.rows[rr][cc_idx].merged_hidden = false;
+                            self.rows[rr][cc_idx].row_span = 1;
+                            self.rows[rr][cc_idx].col_span = 1;
+                        }
+                    }
+                }
+            }
+        }
         self.rows[start..].sort_by(|a, b| {
             let ta = a.get(col_idx).map(|c| c.text.trim()).unwrap_or("");
             let tb = b.get(col_idx).map(|c| c.text.trim()).unwrap_or("");
@@ -879,6 +904,7 @@ impl TableBlock {
             };
             if ascending { ord } else { ord.reverse() }
         });
+        self.sanitize_merges();
     }
 
     /// MS Word `Tablo → Düzen → Formül` motoru (`=SUM(ABOVE)`, `=TOPLA(YUKARI)`, `=AVERAGE(ABOVE)`,
@@ -1866,7 +1892,28 @@ impl Document {
             return 0;
         }
         if idx < self.blocks.len() {
-            self.blocks.remove(idx);
+            let removed = self.blocks.remove(idx);
+            let removed_pid = removed.as_paragraph().map(|p| p.id);
+            if let Some(pid) = removed_pid {
+                self.footnotes.retain(|f| f.paragraph_id != pid);
+                self.endnotes.retain(|e| e.paragraph_id != pid);
+                self.comments.retain(|c| c.paragraph_id != pid);
+            }
+            self.bookmarks.retain(|b| b.block_index != idx);
+            for b in &mut self.bookmarks {
+                if b.block_index > idx {
+                    b.block_index -= 1;
+                }
+            }
+            self.tracked_changes.retain(|tc| {
+                tc.block_index != idx
+                    && removed_pid.map(|pid| tc.paragraph_id != pid).unwrap_or(true)
+            });
+            for tc in &mut self.tracked_changes {
+                if tc.block_index > idx {
+                    tc.block_index -= 1;
+                }
+            }
         }
         self.ensure_non_empty();
         idx.saturating_sub(1).min(self.blocks.len() - 1)

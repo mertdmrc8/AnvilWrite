@@ -417,90 +417,102 @@ fn draw_header_footer_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.set_width(380.0);
+            if app.doc.read_only {
+                ui.label(
+                    egui::RichText::new("Belge Salt Okunur modda — değişiklik yapılamaz.")
+                        .font(regular_font(10.8))
+                        .color(Color32::from_rgb(217, 119, 6)),
+                );
+                ui.add_space(4.0);
+            }
             let before_ps = app.doc.page_setup.clone();
             let mut changed = false;
-            ui.label(egui::RichText::new("Üstbilgi Metni:").font(bold_font(11.5)));
-            changed |= ui
-                .add(
-                    egui::TextEdit::singleline(&mut app.doc.page_setup.header_text)
-                        .hint_text("Ör: {{BASLIK}} — {{TARIH}}")
-                        .desired_width(360.0),
-                )
-                .changed();
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
-                for &(lbl, tok) in &[
-                    ("Sayfa X/Y", "Sayfa {{SAYFA}} / {{TOPLAM_SAYFA}}"),
-                    ("Tarih", "{{TARIH}}"),
-                    ("Başlık", "{{BASLIK}}"),
-                    ("Yazar", "{{YAZAR}}"),
-                    ("Dosya", "{{DOSYA}}"),
-                ] {
-                    let r = ui.small_button(lbl);
-                    if r.hovered() {
-                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if r.clicked() {
-                        if !app.doc.page_setup.header_text.is_empty()
-                            && !app.doc.page_setup.header_text.ends_with(' ')
-                        {
-                            app.doc.page_setup.header_text.push_str("  ");
+            ui.add_enabled_ui(!app.doc.read_only, |ui| {
+                ui.label(egui::RichText::new("Üstbilgi Metni:").font(bold_font(11.5)));
+                changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut app.doc.page_setup.header_text)
+                            .hint_text("Ör: {{BASLIK}} — {{TARIH}}")
+                            .desired_width(360.0),
+                    )
+                    .changed();
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+                    for &(lbl, tok) in &[
+                        ("Sayfa X/Y", "Sayfa {{SAYFA}} / {{TOPLAM_SAYFA}}"),
+                        ("Tarih", "{{TARIH}}"),
+                        ("Başlık", "{{BASLIK}}"),
+                        ("Yazar", "{{YAZAR}}"),
+                        ("Dosya", "{{DOSYA}}"),
+                    ] {
+                        let r = ui.small_button(lbl);
+                        if r.hovered() {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
-                        app.doc.page_setup.header_text.push_str(tok);
-                        changed = true;
-                    }
-                }
-            });
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new("Altbilgi Metni:").font(bold_font(11.5)));
-            changed |= ui
-                .add(
-                    egui::TextEdit::singleline(&mut app.doc.page_setup.footer_text)
-                        .hint_text("Ör: {{YAZAR}} — Sayfa {{SAYFA}} / {{TOPLAM_SAYFA}}")
-                        .desired_width(360.0),
-                )
-                .changed();
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
-                for &(lbl, tok) in &[
-                    ("Sayfa X/Y", "Sayfa {{SAYFA}} / {{TOPLAM_SAYFA}}"),
-                    ("Tarih", "{{TARIH}}"),
-                    ("Başlık", "{{BASLIK}}"),
-                    ("Yazar", "{{YAZAR}}"),
-                    ("Dosya", "{{DOSYA}}"),
-                ] {
-                    let r = ui.small_button(lbl);
-                    if r.hovered() {
-                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if r.clicked() {
-                        if !app.doc.page_setup.footer_text.is_empty()
-                            && !app.doc.page_setup.footer_text.ends_with(' ')
-                        {
-                            app.doc.page_setup.footer_text.push_str("  ");
+                        if r.clicked() {
+                            if !app.doc.page_setup.header_text.is_empty()
+                                && !app.doc.page_setup.header_text.ends_with(' ')
+                            {
+                                app.doc.page_setup.header_text.push_str("  ");
+                            }
+                            app.doc.page_setup.header_text.push_str(tok);
+                            changed = true;
                         }
-                        app.doc.page_setup.footer_text.push_str(tok);
-                        changed = true;
                     }
-                }
+                });
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("Altbilgi Metni:").font(bold_font(11.5)));
+                changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut app.doc.page_setup.footer_text)
+                            .hint_text("Ör: {{YAZAR}} — Sayfa {{SAYFA}} / {{TOPLAM_SAYFA}}")
+                            .desired_width(360.0),
+                    )
+                    .changed();
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+                    for &(lbl, tok) in &[
+                        ("Sayfa X/Y", "Sayfa {{SAYFA}} / {{TOPLAM_SAYFA}}"),
+                        ("Tarih", "{{TARIH}}"),
+                        ("Başlık", "{{BASLIK}}"),
+                        ("Yazar", "{{YAZAR}}"),
+                        ("Dosya", "{{DOSYA}}"),
+                    ] {
+                        let r = ui.small_button(lbl);
+                        if r.hovered() {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if r.clicked() {
+                            if !app.doc.page_setup.footer_text.is_empty()
+                                && !app.doc.page_setup.footer_text.ends_with(' ')
+                            {
+                                app.doc.page_setup.footer_text.push_str("  ");
+                            }
+                            app.doc.page_setup.footer_text.push_str(tok);
+                            changed = true;
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                changed |= ui
+                    .checkbox(
+                        &mut app.doc.page_setup.show_page_numbers,
+                        "Altbilgide sayfa numarası göster",
+                    )
+                    .changed();
+                changed |= ui
+                    .checkbox(
+                        &mut app.doc.page_setup.different_first_page,
+                        "İlk sayfada farklı üstbilgi/altbilgi (.docx uyumlu)",
+                    )
+                    .changed();
             });
-            ui.add_space(6.0);
-            changed |= ui
-                .checkbox(
-                    &mut app.doc.page_setup.show_page_numbers,
-                    "Altbilgide sayfa numarası göster",
-                )
-                .changed();
-            changed |= ui
-                .checkbox(
-                    &mut app.doc.page_setup.different_first_page,
-                    "İlk sayfada farklı üstbilgi/altbilgi (.docx uyumlu)",
-                )
-                .changed();
-            if changed {
+            if changed && !app.doc.read_only {
                 let after_ps = std::mem::replace(&mut app.doc.page_setup, before_ps);
                 app.snapshot_before_edit();
                 app.doc.page_setup = after_ps;
+            } else if changed {
+                app.doc.page_setup = before_ps;
             }
             ui.add_space(10.0);
             modal_footer_row(ui, |ui| {
@@ -546,7 +558,8 @@ fn draw_hyperlink_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
             );
             ui.add_space(10.0);
             modal_footer_row(ui, |ui| {
-                if fluent_primary_btn(ui, &pal, "Ekle").clicked()
+                if !app.doc.read_only
+                    && fluent_primary_btn(ui, &pal, "Ekle").clicked()
                     && !app.hyperlink_url.trim().is_empty()
                 {
                     let url = app.hyperlink_url.trim().to_string();
@@ -1266,7 +1279,7 @@ fn draw_watermark_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
             ui.add(egui::TextEdit::singleline(&mut app.watermark_draft).desired_width(340.0));
             ui.add_space(10.0);
             modal_footer_row(ui, |ui| {
-                if fluent_primary_btn(ui, &pal, "Uygula").clicked() {
+                if !app.doc.read_only && fluent_primary_btn(ui, &pal, "Uygula").clicked() {
                     let txt = app.watermark_draft.trim().to_string();
                     app.snapshot_before_edit();
                     app.doc.page_setup.watermark = if txt.is_empty() {
@@ -1276,7 +1289,7 @@ fn draw_watermark_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     };
                     app.show_watermark_modal = false;
                 }
-                if fluent_danger_btn(ui, &pal, "Kaldır").clicked() {
+                if !app.doc.read_only && fluent_danger_btn(ui, &pal, "Kaldır").clicked() {
                     app.snapshot_before_edit();
                     app.doc.page_setup.watermark = None;
                     app.show_watermark_modal = false;
@@ -1313,7 +1326,8 @@ fn draw_comment_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
             );
             ui.add_space(8.0);
             modal_footer_row(ui, |ui| {
-                if fluent_primary_btn(ui, &pal, "Yorum Ekle").clicked()
+                if !app.doc.read_only
+                    && fluent_primary_btn(ui, &pal, "Yorum Ekle").clicked()
                     && !app.comment_draft.trim().is_empty()
                 {
                     let pid = app
@@ -1361,7 +1375,8 @@ fn draw_footnote_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
             ui.add(egui::TextEdit::singleline(&mut app.footnote_draft).desired_width(340.0));
             ui.add_space(8.0);
             modal_footer_row(ui, |ui| {
-                if fluent_primary_btn(ui, &pal, "Ekle").clicked()
+                if !app.doc.read_only
+                    && fluent_primary_btn(ui, &pal, "Ekle").clicked()
                     && !app.footnote_draft.trim().is_empty()
                 {
                     let pid = app
@@ -1408,7 +1423,8 @@ fn draw_endnote_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
             ui.add(egui::TextEdit::singleline(&mut app.endnote_draft).desired_width(340.0));
             ui.add_space(8.0);
             modal_footer_row(ui, |ui| {
-                if fluent_primary_btn(ui, &pal, "Ekle").clicked()
+                if !app.doc.read_only
+                    && fluent_primary_btn(ui, &pal, "Ekle").clicked()
                     && !app.endnote_draft.trim().is_empty()
                 {
                     let txt = app.endnote_draft.trim().to_string();
@@ -2581,21 +2597,26 @@ fn draw_cross_ref_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
             });
         });
 
-    if let Some((target_id, kind)) = insert_target {
-        app.snapshot_before_edit();
-        if let Some(disp) = app.doc.insert_cross_reference(app.active_block, target_id, kind) {
-            app.status_message = format!("Akıllı çapraz başvuru eklendi: {}", disp);
+    if !app.doc.read_only {
+        if let Some((target_id, kind)) = insert_target {
+            app.snapshot_before_edit();
+            if let Some(disp) = app.doc.insert_cross_reference(app.active_block, target_id, kind) {
+                app.status_message = format!("Akıllı çapraz başvuru eklendi: {}", disp);
+            }
+            app.show_cross_ref_modal = false;
         }
-        app.show_cross_ref_modal = false;
-    }
-    if refresh_all_clicked {
-        app.snapshot_before_edit();
-        let updated = app.doc.refresh_cross_references();
-        app.status_message = if updated == 0 {
-            format!("Tüm çapraz başvurular güncel ({} kayıt kontrol edildi).", app.doc.cross_refs.len())
-        } else {
-            format!("{} çapraz başvuru canlı olarak güncellendi.", updated)
-        };
+        if refresh_all_clicked {
+            app.snapshot_before_edit();
+            let updated = app.doc.refresh_cross_references();
+            app.status_message = if updated == 0 {
+                format!("Tüm çapraz başvurular güncel ({} kayıt kontrol edildi).", app.doc.cross_refs.len())
+            } else {
+                format!("{} çapraz başvuru canlı olarak güncellendi.", updated)
+            };
+        }
+    } else if insert_target.is_some() || refresh_all_clicked {
+        app.status_message =
+            "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
     }
     if let Some(r) = resp {
         app.telemetry.last_modal_rect = Some(r.response.rect);
@@ -5002,7 +5023,6 @@ fn draw_print_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                         anvilwrite_core::Orientation::Portrait;
                                     app.print_range_mode = 0;
                                     app.print_page_range.clear();
-                                    app.mark_modified();
                                 }
                                 if print_seg_btn(ui, &pal, "Yatay", !is_port).clicked() {
                                     app.snapshot_before_edit();
@@ -5010,7 +5030,6 @@ fn draw_print_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                         anvilwrite_core::Orientation::Landscape;
                                     app.print_range_mode = 0;
                                     app.print_page_range.clear();
-                                    app.mark_modified();
                                 }
                             });
 
@@ -5037,7 +5056,6 @@ fn draw_print_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                                 app.doc.page_setup.size = ps;
                                                 app.print_range_mode = 0;
                                                 app.print_page_range.clear();
-                                                app.mark_modified();
                                             }
                                         }
                                     });
@@ -5125,7 +5143,6 @@ fn draw_print_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                             app.doc.page_setup.margins = preset;
                                             app.print_range_mode = 0;
                                             app.print_page_range.clear();
-                                            app.mark_modified();
                                         }
                                     }
                                 }
@@ -5190,7 +5207,6 @@ fn draw_print_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                 app.doc.page_setup.margins.bottom_mm = m_bot.clamp(5.0, 100.0);
                                 app.doc.page_setup.margins.left_mm = m_left.clamp(5.0, 100.0);
                                 app.doc.page_setup.margins.right_mm = m_right.clamp(5.0, 100.0);
-                                app.mark_modified();
                             }
 
                             ui.add_space(8.0);
@@ -5198,13 +5214,11 @@ fn draw_print_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             if ui.checkbox(&mut show_pnum, "Altbilgide Sayfa Numarası Göster").changed() {
                                 app.snapshot_before_edit();
                                 app.doc.page_setup.show_page_numbers = show_pnum;
-                                app.mark_modified();
                             }
                             let mut diff_first = app.doc.page_setup.different_first_page;
                             if ui.checkbox(&mut diff_first, "İlk Sayfada Üst/Alt Bilgiyi Gizle").changed() {
                                 app.snapshot_before_edit();
                                 app.doc.page_setup.different_first_page = diff_first;
-                                app.mark_modified();
                             }
 
                             ui.add_space(8.0);
@@ -5645,24 +5659,26 @@ fn draw_real_print_page_preview(
                     .map(|c| Color32::from_rgb(c.r, c.g, c.b))
                     .unwrap_or(Color32::from_rgb(24, 28, 34));
                 let font = if st.bold { bold_font(fs) } else { regular_font(fs) };
-                if let Some((toc_t, toc_p)) = p.parse_toc_entry() {
-                    let ind = (p.indent_left_pt * scale).min(30.0);
-                    inner_painter.text(
-                        Pos2::new(inner.min.x + ind, y),
-                        Align2::LEFT_TOP,
-                        toc_t,
-                        font.clone(),
-                        col,
-                    );
-                    inner_painter.text(
-                        Pos2::new(inner.max.x, y),
-                        Align2::RIGHT_TOP,
-                        toc_p,
-                        font,
-                        col,
-                    );
-                    y += fs * 1.45;
-                    continue;
+                if app.doc.is_toc_entry_at(b_idx) {
+                    if let Some((toc_t, toc_p)) = p.parse_toc_entry() {
+                        let ind = (p.indent_left_pt * scale).min(30.0);
+                        inner_painter.text(
+                            Pos2::new(inner.min.x + ind, y),
+                            Align2::LEFT_TOP,
+                            toc_t,
+                            font.clone(),
+                            col,
+                        );
+                        inner_painter.text(
+                            Pos2::new(inner.max.x, y),
+                            Align2::RIGHT_TOP,
+                            toc_p,
+                            font,
+                            col,
+                        );
+                        y += fs * 1.45;
+                        continue;
+                    }
                 }
                 let hp = app.doc.heading_number_prefix(b_idx);
                 let display = if !hp.is_empty() && !txt.trim_start().starts_with(hp.trim()) {
@@ -5742,50 +5758,30 @@ fn draw_real_print_page_preview(
                 y += 5.0;
             }
             Block::Image(im) => {
-                let rotated_90 = (im.rotation_deg % 180) == 90;
-                let (bw, bh) = if rotated_90 {
-                    (im.height_pt.max(24.0), im.width_pt.max(24.0))
-                } else {
-                    (im.width_pt.max(24.0), im.height_pt.max(24.0))
-                };
+                // Serbest konumlandırılmış görseller akış taşmasından etkilenmemesi için ayrı geçişte çizilir!
+                if im.position_mode == anvilwrite_core::ImagePositionMode::FreeFloating {
+                    continue;
+                }
+                let (bw, bh) = (im.width_pt.max(24.0), im.height_pt.max(24.0));
                 let raw_w = (bw * 1.333 * scale).max(20.0);
                 let raw_h = (bh * 1.333 * scale).max(16.0);
-                let ir = if im.position_mode == anvilwrite_core::ImagePositionMode::FreeFloating {
-                    let fk = ((paper_rect.width() - 8.0) / raw_w)
-                        .min((paper_rect.height() - 8.0) / raw_h)
-                        .min(1.0);
-                    let w = (raw_w * fk).max(18.0);
-                    let h = (raw_h * fk).max(14.0);
-                    let fx = (paper_rect.min.x + im.pos_x_pt * 1.333 * scale)
-                        .clamp(paper_rect.min.x + 4.0, (paper_rect.max.x - w - 4.0).max(paper_rect.min.x + 4.0));
-                    let fy = (paper_rect.min.y + im.pos_y_pt * 1.333 * scale)
-                        .clamp(paper_rect.min.y + 4.0, (paper_rect.max.y - h - 4.0).max(paper_rect.min.y + 4.0));
-                    Rect::from_min_size(Pos2::new(fx, fy), Vec2::new(w, h))
-                } else {
-                    let avail_h = (inner.max.y - y).max(18.0);
-                    let fit_k = (inner.width() / raw_w).min(avail_h / raw_h).min(1.0);
-                    let w = (raw_w * fit_k).max(18.0);
-                    let h = (raw_h * fit_k).max(14.0);
-                    let x = match im.alignment {
-                        Alignment::Center => inner.min.x + ((inner.width() - w) * 0.5).max(0.0),
-                        Alignment::Right => (inner.max.x - w).max(inner.min.x),
-                        _ => inner.min.x,
-                    };
-                    let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
-                    y += h + 6.0;
-                    rect
+                let avail_h = (inner.max.y - y).max(18.0);
+                let fit_k = (inner.width() / raw_w).min(avail_h / raw_h).min(1.0);
+                let w = (raw_w * fit_k).max(18.0);
+                let h = (raw_h * fit_k).max(14.0);
+                let x = match im.alignment {
+                    Alignment::Center => inner.min.x + ((inner.width() - w) * 0.5).max(0.0),
+                    Alignment::Right => (inner.max.x - w).max(inner.min.x),
+                    _ => inner.min.x,
                 };
+                let ir = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+                y += h + 6.0;
                 let key = (im.id, im.flip_horizontal, im.flip_vertical, im.rotation_deg % 360);
-                let img_p = if im.position_mode == anvilwrite_core::ImagePositionMode::FreeFloating {
-                    painter.with_clip_rect(paper_rect.intersect(painter.clip_rect()))
-                } else {
-                    inner_painter.clone()
-                };
                 if let Some(tex) = app.image_textures.get(&key) {
-                    img_p.image(tex.id(), ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                    inner_painter.image(tex.id(), ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                 } else {
-                    img_p.rect_filled(ir, CornerRadius::same(2), Color32::from_rgb(236, 242, 250));
-                    img_p.rect_stroke(ir, CornerRadius::same(2), Stroke::new(0.6_f32, Color32::from_gray(170)), egui::StrokeKind::Inside);
+                    inner_painter.rect_filled(ir, CornerRadius::same(2), Color32::from_rgb(236, 242, 250));
+                    inner_painter.rect_stroke(ir, CornerRadius::same(2), Stroke::new(0.6_f32, Color32::from_gray(170)), egui::StrokeKind::Inside);
                 }
             }
             Block::Callout(cb) => {
@@ -5817,8 +5813,13 @@ fn draw_real_print_page_preview(
                 inner_painter.rect_filled(cr, CornerRadius::same(2), Color32::from_rgb(248, 250, 252));
                 inner_painter.rect_stroke(cr, CornerRadius::same(2), Stroke::new(0.6_f32, Color32::from_gray(195)), egui::StrokeKind::Inside);
                 inner_painter.text(Pos2::new(cr.min.x + 5.0, cr.min.y + 3.0), Align2::LEFT_TOP, &ch.title, bold_font(6.0), Color32::from_rgb(24, 90, 189));
-                // Mini grafik çubukları önizlemesi
-                let max_v = ch.values.iter().map(|v| v.abs()).fold(1.0_f64, f64::max) as f32;
+                // Mini grafik çubukları önizlemesi (NaN / Inf korumalı)
+                let safe_v = |v: f64| if v.is_finite() { v } else { 0.0 };
+                let max_v = ch
+                    .values
+                    .iter()
+                    .map(|&v| safe_v(v).abs())
+                    .fold(1.0_f64, f64::max) as f32;
                 let n = ch.values.len().min(8).max(1);
                 let plot_w = (cr.width() - 16.0).max(20.0);
                 let slot = plot_w / n as f32;
@@ -5829,7 +5830,8 @@ fn draw_real_print_page_preview(
                     Color32::from_rgb(16, 185, 129),
                     Color32::from_rgb(245, 158, 11),
                 ];
-                for (i, &v) in ch.values.iter().take(n).enumerate() {
+                for (i, &raw_v) in ch.values.iter().take(n).enumerate() {
+                    let v = safe_v(raw_v);
                     let bh = ((v.max(0.0) as f32 / max_v) * 24.0).max(2.0);
                     let bx = cr.min.x + 8.0 + i as f32 * slot + (slot - bw) * 0.5;
                     inner_painter.rect_filled(
@@ -5894,6 +5896,51 @@ fn draw_real_print_page_preview(
                 y += h + 5.0;
             }
             Block::PageBreak => {}
+        }
+    }
+
+    // Serbest konumlandırılmış (`FreeFloating`) görselleri dolu sayfalarda bile düşmeden üst katmanda çiz!
+    let float_painter = painter.with_clip_rect(paper_rect.intersect(painter.clip_rect()));
+    for &b_idx in slice {
+        let Some(Block::Image(im)) = app.doc.blocks.get(b_idx) else {
+            continue;
+        };
+        if im.position_mode != anvilwrite_core::ImagePositionMode::FreeFloating {
+            continue;
+        }
+        let (bw, bh) = (im.width_pt.max(24.0), im.height_pt.max(24.0));
+        let raw_w = (bw * 1.333 * scale).max(20.0);
+        let raw_h = (bh * 1.333 * scale).max(16.0);
+        let fk = ((paper_rect.width() - 8.0) / raw_w)
+            .min((paper_rect.height() - 8.0) / raw_h)
+            .min(1.0);
+        let w = (raw_w * fk).max(18.0);
+        let h = (raw_h * fk).max(14.0);
+        let fx = (paper_rect.min.x + im.pos_x_pt * 1.333 * scale).clamp(
+            paper_rect.min.x + 4.0,
+            (paper_rect.max.x - w - 4.0).max(paper_rect.min.x + 4.0),
+        );
+        let fy = (paper_rect.min.y + im.pos_y_pt * 1.333 * scale).clamp(
+            paper_rect.min.y + 4.0,
+            (paper_rect.max.y - h - 4.0).max(paper_rect.min.y + 4.0),
+        );
+        let ir = Rect::from_min_size(Pos2::new(fx, fy), Vec2::new(w, h));
+        let key = (im.id, im.flip_horizontal, im.flip_vertical, im.rotation_deg % 360);
+        if let Some(tex) = app.image_textures.get(&key) {
+            float_painter.image(
+                tex.id(),
+                ir,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            float_painter.rect_filled(ir, CornerRadius::same(2), Color32::from_rgb(236, 242, 250));
+            float_painter.rect_stroke(
+                ir,
+                CornerRadius::same(2),
+                Stroke::new(0.6_f32, Color32::from_gray(170)),
+                egui::StrokeKind::Inside,
+            );
         }
     }
 

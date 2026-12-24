@@ -1696,6 +1696,7 @@ fn test_v330_print_and_round3_audit_regressions() {
         total_original_pages: 3,
         printer_name: "TestPrinter".into(),
         copies: 1,
+        ..Default::default()
     };
     anvilwrite_io::text_formats::write_printable_html_with_meta(&app.doc, &html_p, false, &meta)
         .expect("HTML baskı yazılmalı");
@@ -1719,6 +1720,7 @@ fn test_v330_print_and_round3_audit_regressions() {
         &anvilwrite_io::pdf_writer::PdfPrintMeta {
             page_numbers: pnums,
             total_original_pages: tot_orig,
+            ..Default::default()
         },
     )
     .expect("PDF yazılmalı");
@@ -2515,7 +2517,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
         save_version_snapshot_to_dir, MAX_VERSION_SNAPSHOTS,
     };
 
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.2");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.3");
 
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -2716,7 +2718,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
 
 #[test]
 fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_and_spellcheck() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.2");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.3");
     let dir = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -3031,7 +3033,7 @@ fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_an
 
 #[test]
 fn test_v310_spellcheck_sentence_context_and_plain_export_warning() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.2");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.3");
     let dir = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -3367,4 +3369,146 @@ fn test_round6_password_modal_clears_on_escape_and_code_style_exists() {
     app.doc.push_paragraph("a -> b -- c", ParagraphStyle::Code);
     assert_eq!(app.doc.blocks[0].as_paragraph().unwrap().style, ParagraphStyle::Code);
     assert_eq!(app.doc.blocks[0].as_paragraph().unwrap().plain_text(), "a -> b -- c");
+}
+
+#[test]
+fn test_round7_table_sort_vertical_merges_and_remove_block_cleanup() {
+    let mut doc = anvilwrite_core::Document::new_blank("R7 Core", "Calibri", 11.0);
+    doc.blocks.clear();
+    let mut tbl = anvilwrite_core::TableBlock::new(doc.alloc_id(), 4, 2);
+    tbl.rows[0][0].text = "Ad".into();
+    tbl.rows[0][1].text = "Puan".into();
+    tbl.rows[1][0].text = "Zeynep".into();
+    tbl.rows[1][1].text = "30".into();
+    tbl.rows[2][0].text = "Ahmet".into();
+    tbl.rows[2][1].text = "10".into();
+    tbl.rows[3][0].text = "Mehmet".into();
+    tbl.rows[3][1].text = "20".into();
+    assert!(tbl.merge_down(1, 0));
+    tbl.sort_by_column_opts(1, true, true);
+    for row in &tbl.rows {
+        for cell in row {
+            assert!(!cell.merged_hidden, "Sıralama sonrası sahipsiz merged_hidden kalmamalı!");
+            assert_eq!(cell.row_span, 1, "Sıralama öncesi dikey birleştirmeler çözülmüş olmalı!");
+        }
+    }
+    assert_eq!(tbl.rows[1][1].text, "10");
+    assert_eq!(tbl.rows[3][1].text, "30");
+
+    // Document::remove_block dipnot/sonnot/yorum temizliği + bookmark/tracked_change indeks kaydırma
+    let mut doc2 = anvilwrite_core::Document::new_blank("R7 Remove", "Calibri", 11.0);
+    doc2.blocks.clear();
+    doc2.push_paragraph("P0", ParagraphStyle::Normal);
+    doc2.push_paragraph("P1 Silinecek", ParagraphStyle::Normal);
+    doc2.push_paragraph("P2 Kalacak", ParagraphStyle::Normal);
+    let pid1 = doc2.blocks[1].as_paragraph().unwrap().id;
+    let pid2 = doc2.blocks[2].as_paragraph().unwrap().id;
+    doc2.add_footnote(pid1, "FN1".into());
+    doc2.add_footnote(pid2, "FN2".into());
+    doc2.add_endnote(1, "EN1".into());
+    doc2.add_endnote(2, "EN2".into());
+    doc2.add_comment(pid1, "Yazar".into(), "2026".into(), "C1".into());
+    doc2.add_comment(pid2, "Yazar".into(), "2026".into(), "C2".into());
+    doc2.add_bookmark("BM1".into(), 1);
+    doc2.add_bookmark("BM2".into(), 2);
+    doc2.track_changes_enabled = true;
+    doc2.record_tracked_change(1, "Yazar".into(), anvilwrite_core::ChangeKind::Edit, "a".into(), "b".into());
+    doc2.record_tracked_change(2, "Yazar".into(), anvilwrite_core::ChangeKind::Edit, "c".into(), "d".into());
+
+    doc2.remove_block(1);
+    assert_eq!(doc2.footnotes.len(), 1);
+    assert_eq!(doc2.footnotes[0].paragraph_id, pid2);
+    assert_eq!(doc2.endnotes.len(), 1);
+    assert_eq!(doc2.endnotes[0].paragraph_id, pid2);
+    assert_eq!(doc2.comments.len(), 1);
+    assert_eq!(doc2.comments[0].paragraph_id, pid2);
+    assert_eq!(doc2.bookmarks.len(), 1);
+    assert_eq!(doc2.bookmarks[0].name, "BM2");
+    assert_eq!(doc2.bookmarks[0].block_index, 1, "BM2 indeksi 2 -> 1 kaymalı!");
+    assert_eq!(doc2.tracked_changes.len(), 1);
+    assert_eq!(doc2.tracked_changes[0].block_index, 1, "TrackedChange indeksi 2 -> 1 kaymalı!");
+}
+
+#[test]
+fn test_round7_drop_cap_turkish_and_shape_narrow_column_no_panic() {
+    use anvilwrite_core::Block;
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+    app.doc.blocks.clear();
+    app.doc.push_paragraph("istanbul boğazı eşsizdir.", ParagraphStyle::Normal);
+    app.doc.blocks[0].as_paragraph_mut().unwrap().drop_cap = true;
+
+    // Dar A5 + 3 sütun + %50 zoom'da tüm ShapeKind türleri paniklemeden çizilmeli!
+    app.doc.page_setup.size = anvilwrite_core::PageSize::A5;
+    app.doc.page_setup.columns = 3;
+    app.zoom = 0.5;
+    for &kind in anvilwrite_core::ShapeKind::ALL {
+        let id = app.doc.alloc_id();
+        app.doc.blocks.push(Block::Shape(anvilwrite_core::ShapeBlock::sample(id, kind)));
+    }
+    app.active_block = 1;
+    run_frame_at(&mut app, &ctx, Vec2::new(920.0, 560.0));
+}
+
+#[test]
+fn test_round7_undo_readonly_selection_cut_findbar_and_filtered_notes() {
+    use anvilwrite_core::Block;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    // 1. Non-modal Find Bar bloklayıcı modal sayılmamalı
+    app.show_find_replace = true;
+    assert!(!app.any_blocking_modal_open(), "Bul çubuğu blocking modal olmamalı!");
+    assert!(app.any_modal_open());
+    app.show_find_replace = false;
+
+    // 2. Selection-aware cut_active_paragraph
+    app.doc.blocks.clear();
+    app.doc.push_paragraph("Merhaba Dünya!", ParagraphStyle::Normal);
+    app.active_block = 0;
+    app.active_selection = Some((8, 13)); // "Dünya"
+    app.cut_active_paragraph();
+    assert_eq!(app.doc.blocks.len(), 1);
+    assert_eq!(app.doc.blocks[0].as_paragraph().unwrap().plain_text(), "Merhaba !");
+    assert_eq!(app.active_cursor_char, 8);
+    app.undo();
+    assert_eq!(app.doc.blocks[0].as_paragraph().unwrap().plain_text(), "Merhaba Dünya!");
+
+    // 3. Read-only koruma
+    app.doc.read_only = true;
+    app.insert_symbol("€");
+    app.insert_snippet_content("Parça", "Test");
+    app.insert_current_date_time();
+    app.cut_active_paragraph();
+    assert_eq!(app.doc.blocks[0].as_paragraph().unwrap().plain_text(), "Merhaba Dünya!");
+    app.doc.read_only = false;
+
+    // 4. apply_typography_cleanup sonrası Undo saved_rev'i korumalı (is_dirty == false!)
+    app.doc.blocks.clear();
+    app.doc.push_paragraph("İki  boşluk var.", ParagraphStyle::Normal);
+    app.history.clear();
+    app.is_dirty = false;
+    assert!(app.apply_typography_cleanup() > 0);
+    assert!(app.is_dirty);
+    app.undo();
+    assert!(!app.is_dirty, "snapshot_before_edit sonrası mark_modified kaldırıldığı için Undo temiz duruma dönmeli!");
+
+    // 5. Filtreli baskıda orijinal dipnot numarası ([2]) korunmalı ve sayfa dışı sonnotlar elenmeli!
+    app.doc.blocks.clear();
+    app.doc.push_paragraph("Sayfa bir [1]", ParagraphStyle::Normal);
+    let pid_p1 = app.doc.blocks[0].as_paragraph().unwrap().id;
+    app.doc.add_footnote(pid_p1, "Birinci dipnot".into());
+    app.doc.add_endnote(0, "Birinci sonnot".into());
+    app.doc.blocks.push(Block::PageBreak);
+    app.doc.push_paragraph("Sayfa iki [2]", ParagraphStyle::Normal);
+    let pid_p2 = app.doc.blocks[2].as_paragraph().unwrap().id;
+    app.doc.add_footnote(pid_p2, "İkinci dipnot".into());
+    app.print_range_mode = 2;
+    app.print_page_range = "2".into();
+    let pdf_p2 = dir.path().join("filtered_fn2.pdf");
+    app.export_pdf_to_path(pdf_p2.clone(), true).unwrap();
+    let pdf_s = String::from_utf8_lossy(&std::fs::read(&pdf_p2).unwrap()).into_owned();
+    assert!(pdf_s.contains("[2]"), "Sayfa 2 baskısında orijinal [2] dipnot numarası korunmalı!");
+    assert!(!pdf_s.contains("Birinci sonnot"), "Sayfa 1 sonnotu Sayfa 2 baskısına sızmamalı!");
 }

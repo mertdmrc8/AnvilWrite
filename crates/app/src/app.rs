@@ -678,12 +678,12 @@ impl AnvilWriteApp {
         }
     }
 
-    /// Herhangi bir modal veya açılır iletişim kutusu açıksa `true` döndürür.
-    pub fn any_modal_open(&self) -> bool {
+    /// Arka plan belgesini kilitleyen engelleyici bir modal açıksa `true` döndürür
+    /// (yüzen, engelleyici olmayan Bul/Değiştir çubuğu hariç).
+    pub fn any_blocking_modal_open(&self) -> bool {
         self.show_print_modal
             || self.show_settings
             || self.show_templates
-            || self.show_find_replace
             || self.show_word_count
             || self.show_header_footer
             || self.show_citation_modal
@@ -709,6 +709,26 @@ impl AnvilWriteApp {
             || self.pending_tab_close.is_some()
             || self.update_dialog_open
             || self.show_feedback_modal
+    }
+
+    /// Herhangi bir modal veya açılır iletişim kutusu (Bul/Değiştir dahil) açıksa `true` döndürür.
+    pub fn any_modal_open(&self) -> bool {
+        self.any_blocking_modal_open() || self.show_find_replace
+    }
+
+    /// Belgede artık bulunmayan görsellerin GPU doku önbelleğini temizler (VRAM birikmesini önler).
+    pub fn prune_unused_image_textures(&mut self) {
+        if self.image_textures.is_empty() {
+            return;
+        }
+        let live_ids: std::collections::HashSet<u64> = self
+            .doc
+            .blocks
+            .iter()
+            .filter_map(|b| b.as_image().map(|im| im.id))
+            .collect();
+        self.image_textures
+            .retain(|(id, _, _, _), _| live_ids.contains(id));
     }
 
     fn reset_doc_transient_state(&mut self) {
@@ -907,6 +927,11 @@ impl AnvilWriteApp {
 
     /// Aktif paragrafa özel simge/karakter ekler — imleç konumuna (`active_cursor_char`) yerleştirir!
     pub fn insert_symbol(&mut self, sym: &str) {
+        if self.doc.read_only {
+            self.status_message =
+                "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            return;
+        }
         if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
             self.snapshot_before_edit();
             let sym_chars = sym.chars().count();
@@ -1173,33 +1198,61 @@ impl AnvilWriteApp {
         self.stats_dirty = true;
     }
 
+    #[cfg(test)]
     pub fn mark_modified(&mut self) {
         self.history.invalidate_saved();
         self.is_dirty = true;
         self.stats_dirty = true;
     }
 
+    fn sync_state_after_history_restore(&mut self) {
+        self.active_block = self
+            .active_block
+            .min(self.doc.blocks.len().saturating_sub(1));
+        let cur_len = self
+            .doc
+            .blocks
+            .get(self.active_block)
+            .and_then(|b| b.as_paragraph())
+            .map(|p| p.plain_text().chars().count())
+            .unwrap_or(0);
+        self.active_cursor_char = self.active_cursor_char.min(cur_len);
+        self.active_selection = None;
+        self.active_table_cell = None;
+        self.prune_unused_image_textures();
+        if !self.find_query.is_empty() && (self.show_find_replace || !self.search_matches.is_empty())
+        {
+            self.refresh_search();
+        } else {
+            self.search_matches.clear();
+        }
+        self.stats_dirty = true;
+        // Kaydedilmiş veya başlangıç temiz revizyona dönüldüyse kapatırken kayıt sorma!
+        self.is_dirty = !self.history.is_at_saved_state();
+    }
+
     pub fn undo(&mut self) {
+        if self.doc.read_only {
+            self.status_message =
+                "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            return;
+        }
         if let Some(prev) = self.history.undo(&self.doc) {
             self.doc = prev;
-            self.active_block = self
-                .active_block
-                .min(self.doc.blocks.len().saturating_sub(1));
-            self.stats_dirty = true;
-            // Kaydedilmiş veya başlangıç temiz revizyona dönüldüyse kapatırken kayıt sorma!
-            self.is_dirty = !self.history.is_at_saved_state();
+            self.sync_state_after_history_restore();
             self.status_message = "Son işlem geri alındı (Ctrl+Z).".to_string();
         }
     }
 
     pub fn redo(&mut self) {
+        if self.doc.read_only {
+            self.status_message =
+                "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            return;
+        }
         if let Some(next) = self.history.redo(&self.doc) {
             self.doc = next;
-            self.active_block = self
-                .active_block
-                .min(self.doc.blocks.len().saturating_sub(1));
-            self.stats_dirty = true;
-            self.is_dirty = !self.history.is_at_saved_state();
+            self.sync_state_after_history_restore();
             self.status_message = "İşlem yinelendi (Ctrl+Y).".to_string();
         }
     }
@@ -1399,6 +1452,11 @@ impl AnvilWriteApp {
 
     /// Yazım hatasını seçilen öneriyle değiştirir.
     pub fn apply_spell_fix(&mut self, issue_idx: usize, replacement: &str) {
+        if self.doc.read_only {
+            self.status_message =
+                "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            return;
+        }
         let Some(issue) = self.spell_issues.get(issue_idx).cloned() else {
             return;
         };
@@ -1825,12 +1883,7 @@ impl AnvilWriteApp {
                         pages.last_mut().unwrap().push(idx);
                         continue;
                     }
-                    let rotated_90 = (im.rotation_deg % 180) == 90;
-                    let (bw, bh) = if rotated_90 {
-                        (im.height_pt.max(24.0), im.width_pt.max(24.0))
-                    } else {
-                        (im.width_pt.max(24.0), im.height_pt.max(24.0))
-                    };
+                    let (bw, bh) = (im.width_pt.max(24.0), im.height_pt.max(24.0));
                     let k = (content_w_pt / bw).min((usable_pt - 44.0).max(60.0) / bh).min(1.0);
                     let cap_h = if im.caption.trim().is_empty() { 0.0 } else { 16.0 };
                     let est_h = (bh * k).max(24.0) + cap_h + 14.0;
@@ -1961,10 +2014,20 @@ impl AnvilWriteApp {
                 }
             }
         }
-        // Yalnızca seçilen sayfalardaki paragraflara ait dipnotları tut
+        // Yalnızca seçilen sayfalardaki paragraflara ait dipnotları ve sonnotları tut
+        let includes_last_page = page_nums.contains(&total);
         filtered
             .footnotes
             .retain(|f| included_pids.contains(&f.paragraph_id));
+        filtered.endnotes.retain(|e| {
+            included_pids.contains(&e.paragraph_id)
+                || (includes_last_page
+                    && !self.doc.blocks.iter().any(|b| {
+                        b.as_paragraph()
+                            .map(|p| p.id == e.paragraph_id)
+                            .unwrap_or(false)
+                    }))
+        });
         if filtered.blocks.is_empty() {
             let st = TextStyle {
                 font_family: self.doc.default_font.clone(),
@@ -1976,6 +2039,37 @@ impl AnvilWriteApp {
                 .push(Block::Paragraph(anvilwrite_core::Paragraph::with_text(1, "", st)));
         }
         (filtered, out_page_numbers, total)
+    }
+
+    /// Filtrelenmiş baskı belgesindeki dipnot/sonnotların orijinal 1-tabanlı numaralarını döndürür.
+    pub fn filtered_note_numbers(&self, filtered: &Document) -> (Vec<usize>, Vec<usize>) {
+        let fn_nums = filtered
+            .footnotes
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                self.doc
+                    .footnotes
+                    .iter()
+                    .position(|orig| orig.id == f.id)
+                    .map(|p| p + 1)
+                    .unwrap_or(i + 1)
+            })
+            .collect();
+        let en_nums = filtered
+            .endnotes
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                self.doc
+                    .endnotes
+                    .iter()
+                    .position(|orig| orig.id == e.id)
+                    .map(|p| p + 1)
+                    .unwrap_or(i + 1)
+            })
+            .collect();
+        (fn_nums, en_nums)
     }
 
     /// Yalnızca seçilen baskı sayfalarını (`Tüm Sayfalar` / `Geçerli Sayfa` / `Özel Aralık: 1, 3, 5-8`)
@@ -2007,11 +2101,14 @@ impl AnvilWriteApp {
         let seq = PRINT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let html_path = dir.join(format!("{}_print_{}_{}.html", base, std::process::id(), seq));
         let (print_doc, page_nums, total_orig) = self.build_filtered_print_package();
+        let (footnote_numbers, endnote_numbers) = self.filtered_note_numbers(&print_doc);
         let meta = anvilwrite_io::text_formats::HtmlPrintMeta {
             page_numbers: page_nums,
             total_original_pages: total_orig,
             printer_name: self.print_selected_printer.clone(),
             copies: self.print_copies.clamp(1, 99),
+            footnote_numbers,
+            endnote_numbers,
         };
         match anvilwrite_io::text_formats::write_printable_html_with_meta(
             &print_doc,
@@ -2095,11 +2192,14 @@ impl AnvilWriteApp {
         }
         let (target_doc, meta) = if use_print_selection {
             let (d, pnums, tot) = self.build_filtered_print_package();
+            let (footnote_numbers, endnote_numbers) = self.filtered_note_numbers(&d);
             (
                 d,
                 anvilwrite_io::pdf_writer::PdfPrintMeta {
                     page_numbers: pnums,
                     total_original_pages: tot,
+                    footnote_numbers,
+                    endnote_numbers,
                 },
             )
         } else {
@@ -2221,6 +2321,11 @@ impl AnvilWriteApp {
 
     /// Seçilen anlık görüntüye geri döner; işlem öncesinde Undo kaydı aldığı için Ctrl+Z ile geri alınabilir!
     pub fn restore_version_snapshot(&mut self, id: &str) -> bool {
+        if self.doc.read_only {
+            self.status_message =
+                "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            return false;
+        }
         let Some((path, _)) = self
             .version_snapshots
             .iter()
@@ -2239,7 +2344,6 @@ impl AnvilWriteApp {
         self.active_block = self.active_block.min(self.doc.blocks.len().saturating_sub(1));
         self.active_selection = None;
         self.active_table_cell = None;
-        self.mark_modified();
         self.select_version_snapshot(id);
         self.status_message = format!(
             "Belge \"{}\" sürümüne geri döndürüldü (Ctrl+Z ile geri alınabilir).",
@@ -2272,6 +2376,11 @@ impl AnvilWriteApp {
 
     /// Seçilen tipografi temizleme kurallarını Undo anlık görüntüsü alarak uygular.
     pub fn apply_typography_cleanup(&mut self) -> usize {
+        if self.doc.read_only {
+            self.status_message =
+                "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            return 0;
+        }
         let report = self.doc.audit_typography();
         if report.total_issues() == 0 {
             self.status_message = "Belgede tipografi sorunu bulunmadı.".to_string();
@@ -2280,7 +2389,6 @@ impl AnvilWriteApp {
         self.snapshot_before_edit();
         let fixed = self.doc.clean_typography(&self.typography_clean_opts);
         self.active_block = self.active_block.min(self.doc.blocks.len().saturating_sub(1));
-        self.mark_modified();
         self.status_message = if fixed > 0 {
             format!("Belge temizlendi: {} tipografi/boşluk düzeltmesi uygulandı.", fixed)
         } else {
@@ -2356,6 +2464,11 @@ impl AnvilWriteApp {
 
     /// Seçilen Hızlı Parça içeriğini aktif paragrafa Undo destekli olarak ekler.
     pub fn insert_snippet_content(&mut self, content: &str, title: &str) {
+        if self.doc.read_only {
+            self.status_message =
+                "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            return;
+        }
         let body = Self::expand_snippet_body(content);
         if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
             self.snapshot_before_edit();
@@ -2699,14 +2812,31 @@ impl AnvilWriteApp {
             .get(self.active_block)
             .and_then(|b| b.as_paragraph())
         {
+            let plain = p.plain_text();
+            let (to_copy, is_selection) = if let Some((a, b)) = self.active_selection {
+                let chars: Vec<char> = plain.chars().collect();
+                let lo = a.min(b).min(chars.len());
+                let hi = a.max(b).min(chars.len());
+                if lo < hi {
+                    (chars[lo..hi].iter().collect::<String>(), true)
+                } else {
+                    (plain, false)
+                }
+            } else {
+                (plain, false)
+            };
             if let Ok(mut cb) = arboard::Clipboard::new() {
-                let _ = cb.set_text(p.plain_text());
-                self.status_message = "Paragraf panoya kopyalandı.".to_string();
+                let _ = cb.set_text(to_copy);
+                self.status_message = if is_selection {
+                    "Seçili metin panoya kopyalandı.".to_string()
+                } else {
+                    "Paragraf panoya kopyalandı.".to_string()
+                };
             }
         }
     }
 
-    /// Tüm belge metnini panoya kopyalar (MS Word Tümünü Seç + Kopyala).
+    /// Tüm belge metnini panoya kopyalar.
     pub fn copy_whole_document(&mut self) {
         if let Ok(mut cb) = arboard::Clipboard::new() {
             let _ = cb.set_text(self.doc.to_plain_text());
@@ -2714,8 +2844,13 @@ impl AnvilWriteApp {
         }
     }
 
-    /// Belgedeki ardışık paragrafları A'dan Z'ye veya Z'den A'ya sıralar (MS Word Giriş → Sırala).
+    /// Belgedeki ardışık paragrafları A'dan Z'ye veya Z'den A'ya sıralar (Giriş → Sırala).
     pub fn sort_paragraphs(&mut self, ascending: bool) {
+        if self.doc.read_only {
+            self.status_message =
+                "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            return;
+        }
         if self.doc.blocks.len() < 2 {
             return;
         }
@@ -2754,8 +2889,13 @@ impl AnvilWriteApp {
         };
     }
 
-    /// Belgedeki tüm paragrafların satır aralığını tek tıkla günceller (MS Word Tasarım → Paragraf Aralığı).
+    /// Belgedeki tüm paragrafların satır aralığını tek tıkla günceller (Tasarım → Paragraf Aralığı).
     pub fn apply_document_line_spacing(&mut self, spacing: f32, after_pt: f32) {
+        if self.doc.read_only {
+            self.status_message =
+                "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            return;
+        }
         self.snapshot_before_edit();
         for b in &mut self.doc.blocks {
             if let Block::Paragraph(p) = b {
@@ -2767,10 +2907,48 @@ impl AnvilWriteApp {
     }
 
     pub fn cut_active_paragraph(&mut self) {
+        if self.doc.read_only {
+            self.status_message =
+                "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            return;
+        }
         self.copy_active_paragraph();
+        if let Some((a, b)) = self.active_selection {
+            if let Some(p) = self
+                .doc
+                .blocks
+                .get(self.active_block)
+                .and_then(|blk| blk.as_paragraph())
+            {
+                let chars: Vec<char> = p.plain_text().chars().collect();
+                let lo = a.min(b).min(chars.len());
+                let hi = a.max(b).min(chars.len());
+                if lo < hi {
+                    self.snapshot_before_edit();
+                    let mut next = String::with_capacity(chars.len() - (hi - lo));
+                    next.extend(&chars[..lo]);
+                    next.extend(&chars[hi..]);
+                    if let Some(pm) = self
+                        .doc
+                        .blocks
+                        .get_mut(self.active_block)
+                        .and_then(|blk| blk.as_paragraph_mut())
+                    {
+                        pm.sync_plain_text_smart(next);
+                    }
+                    self.active_selection = None;
+                    self.active_cursor_char = lo;
+                    self.status_message = "Seçili metin kesildi.".to_string();
+                    return;
+                }
+            }
+        }
         if self.active_block < self.doc.blocks.len() {
             self.snapshot_before_edit();
             self.active_block = self.doc.remove_block(self.active_block);
+            self.active_selection = None;
+            self.active_cursor_char = 0;
+            self.prune_unused_image_textures();
             self.status_message = "Paragraf kesildi.".to_string();
         }
     }
@@ -2941,6 +3119,11 @@ impl AnvilWriteApp {
     }
 
     pub fn insert_current_date_time(&mut self) {
+        if self.doc.read_only {
+            self.status_message =
+                "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            return;
+        }
         // Harici chrono crate'i eklemeden Windows/std yerel tarih biçimi
         let now_str = current_date_tr();
         if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
@@ -3046,7 +3229,7 @@ impl AnvilWriteApp {
     /// Her karenin EN BAŞINDA (herhangi bir `TextEdit` çalışmadan ÖNCE) `Ctrl+H`, `Ctrl+F`,
     /// çok satırlı `Event::Paste` ve belge düzeyindeki `Ctrl+Z`/`Ctrl+Y` olaylarını güvenli yakalar!
     fn intercept_priority_editor_events(&mut self, ctx: &egui::Context) {
-        let blocking_modal = self.any_modal_open() && !self.show_find_replace;
+        let blocking_modal = self.any_blocking_modal_open();
         let find_overridden = self
             .settings
             .custom_shortcuts
@@ -3132,7 +3315,7 @@ impl AnvilWriteApp {
         }
 
         // 2. Gövde paragrafı odaklıyken (veya hiçbir metin kutusu odaklı değilken) çok satırlı Paste & Ctrl+Z/Y yakala!
-        if !self.any_modal_open()
+        if !self.any_blocking_modal_open()
             && !self.editing_header
             && !self.editing_footer
             && !self.ribbon_font_size_editing
@@ -3237,7 +3420,7 @@ impl AnvilWriteApp {
         }
 
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        let modal_open = self.any_modal_open();
+        let modal_open = self.any_blocking_modal_open();
 
         // Ctrl + Fare Tekerleği ile keskin %10'luk yakınlaştırma/uzaklaştırma (%50 - %250)
         // ÖNEMLİ: `egui::InputState::zoom_delta()` pürüzsüz kaydırma animasyonu boyunca ~25 kare tekrar tetiklenir
@@ -3580,11 +3763,16 @@ impl AnvilWriteApp {
                 self.open_print_modal();
             }
         } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::Enter)) {
-            self.snapshot_before_edit();
-            let next = self.doc.insert_page_break_after(self.active_block);
-            self.active_block = next;
-            self.focus_block = Some(next);
-            self.status_message = "Sayfa sonu eklendi (Ctrl+Enter).".to_string();
+            if self.doc.read_only {
+                self.status_message =
+                    "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            } else {
+                self.snapshot_before_edit();
+                let next = self.doc.insert_page_break_after(self.active_block);
+                self.active_block = next;
+                self.focus_block = Some(next);
+                self.status_message = "Sayfa sonu eklendi (Ctrl+Enter).".to_string();
+            }
         } else if ctx.input(|i| i.key_pressed(Key::T)) {
             self.open_new_tab();
         } else if ctx.input(|i| i.key_pressed(Key::W)) {
@@ -3643,11 +3831,16 @@ impl AnvilWriteApp {
                 .unwrap_or(ParagraphStyle::Normal);
             self.open_style_editor(st_kind);
         } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::M)) {
-            let delta = if shift { -18.0_f32 } else { 18.0_f32 };
-            if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
-                self.snapshot_before_edit();
-                if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {
-                    p.indent_left_pt = (p.indent_left_pt + delta).clamp(0.0, 216.0);
+            if self.doc.read_only {
+                self.status_message =
+                    "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            } else {
+                let delta = if shift { -18.0_f32 } else { 18.0_f32 };
+                if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
+                    self.snapshot_before_edit();
+                    if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {
+                        p.indent_left_pt = (p.indent_left_pt + delta).clamp(0.0, 216.0);
+                    }
                 }
             }
         } else if !in_other_input && shift && ctx.input(|i| i.key_pressed(Key::A)) {
@@ -3685,7 +3878,10 @@ impl AnvilWriteApp {
         } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::J)) {
             self.set_active_alignment(Alignment::Justify);
         } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::Space)) {
-            if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
+            if self.doc.read_only {
+                self.status_message =
+                    "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            } else if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
                 self.snapshot_before_edit();
                 let df = self.doc.default_font.clone();
                 let ds = self.doc.default_font_size;
@@ -3718,6 +3914,11 @@ impl AnvilWriteApp {
     }
 
     fn set_active_line_spacing(&mut self, spacing: f32) {
+        if self.doc.read_only {
+            self.status_message =
+                "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            return;
+        }
         if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
             self.snapshot_before_edit();
             if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {

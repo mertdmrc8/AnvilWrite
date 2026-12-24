@@ -28,6 +28,8 @@ struct PdfImageXObj {
 pub struct PdfPrintMeta {
     pub page_numbers: Vec<usize>,
     pub total_original_pages: usize,
+    pub footnote_numbers: Vec<usize>,
+    pub endnote_numbers: Vec<usize>,
 }
 
 /// Belgeyi doğrudan geçerli çok sayfalı `.pdf` dosyası olarak yazar.
@@ -251,40 +253,42 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                         0.0
                     };
                 let heading_prefix = doc.heading_number_prefix(b_idx);
-                if let Some((toc_title, toc_page)) = p.parse_toc_entry() {
-                    y -= p.space_before_pt;
-                    if y - line_h < mb {
-                        advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
-                    }
-                    let col_left = ml + cur_col as f32 * (content_w + eff_gap);
-                    let col_right = col_left + content_w;
-                    y -= line_h;
-                    let left_x = col_left + indent;
-                    let page_w_est = (toc_page.chars().count() as f32) * font_sz * 0.56;
-                    let right_x = (col_right - page_w_est).max(left_x + 40.0);
-                    let title_w_est = (toc_title.chars().count() as f32) * font_sz * 0.48;
-                    let dots_start = left_x + title_w_est + 6.0;
-                    cur_stream.push_str(&format!(
-                        "q {:.3} {:.3} {:.3} rg BT {} {:.1} Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
-                        r, g, b, font_tag, font_sz, left_x, y, encode_pdf_tr_bytes(&toc_title)
-                    ));
-                    if right_x - dots_start > 10.0 {
-                        let dot_n = (((right_x - 6.0 - dots_start) / (font_sz * 0.46)).floor() as usize).clamp(2, 90);
-                        let dots = ". ".repeat(dot_n / 2 + 1);
+                if doc.is_toc_entry_at(b_idx) {
+                    if let Some((toc_title, toc_page)) = p.parse_toc_entry() {
+                        y -= p.space_before_pt;
+                        if y - line_h < mb {
+                            advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
+                        }
+                        let col_left = ml + cur_col as f32 * (content_w + eff_gap);
+                        let col_right = col_left + content_w;
+                        y -= line_h;
+                        let left_x = col_left + indent;
+                        let page_w_est = (toc_page.chars().count() as f32) * font_sz * 0.56;
+                        let right_x = (col_right - page_w_est).max(left_x + 40.0);
+                        let title_w_est = (toc_title.chars().count() as f32) * font_sz * 0.48;
+                        let dots_start = left_x + title_w_est + 6.0;
                         cur_stream.push_str(&format!(
-                            "q 0.52 0.56 0.62 rg BT /F1 {:.1} Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
-                            (font_sz * 0.88).max(8.0),
-                            dots_start,
-                            y,
-                            encode_pdf_tr_bytes(&dots)
+                            "q {:.3} {:.3} {:.3} rg BT {} {:.1} Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                            r, g, b, font_tag, font_sz, left_x, y, encode_pdf_tr_bytes(&toc_title)
                         ));
+                        if right_x - dots_start > 10.0 {
+                            let dot_n = (((right_x - 6.0 - dots_start) / (font_sz * 0.46)).floor() as usize).clamp(2, 90);
+                            let dots = ". ".repeat(dot_n / 2 + 1);
+                            cur_stream.push_str(&format!(
+                                "q 0.52 0.56 0.62 rg BT /F1 {:.1} Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                                (font_sz * 0.88).max(8.0),
+                                dots_start,
+                                y,
+                                encode_pdf_tr_bytes(&dots)
+                            ));
+                        }
+                        cur_stream.push_str(&format!(
+                            "q {:.3} {:.3} {:.3} rg BT {} {:.1} Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                            r, g, b, font_tag, font_sz, right_x, y, encode_pdf_tr_bytes(&toc_page)
+                        ));
+                        y -= p.space_after_pt;
+                        continue;
                     }
-                    cur_stream.push_str(&format!(
-                        "q {:.3} {:.3} {:.3} rg BT {} {:.1} Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
-                        r, g, b, font_tag, font_sz, right_x, y, encode_pdf_tr_bytes(&toc_page)
-                    ));
-                    y -= p.space_after_pt;
-                    continue;
                 }
                 let plain = p.plain_text();
                 let body_text = if !heading_prefix.is_empty()
@@ -295,11 +299,47 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                     plain
                 };
                 let full_text = format!("{}{}", num_prefix, body_text);
-                let max_chars =
-                    (((content_w - indent).max(60.0)) / (font_sz * 0.50)).floor().max(10.0) as usize;
-                let wrapped = wrap_text_words(&full_text, max_chars);
+
+                // Drop Cap (Baş Harf Büyütme) PDF desteği: Türkçe 'i' -> 'İ', yinelenen harf yok!
+                let mut drop_cap_glyph: Option<String> = None;
+                let mut render_text = full_text;
+                if p.drop_cap && p.list_kind == ListKind::None && heading_prefix.is_empty() {
+                    let trimmed = render_text.trim_start();
+                    if let Some(first_ch) = trimmed.chars().next() {
+                        drop_cap_glyph = Some(anvilwrite_core::transform_text_tr(
+                            &first_ch.to_string(),
+                            anvilwrite_core::CaseTransform::Uppercase,
+                        ));
+                        render_text = trimmed[first_ch.len_utf8()..].to_string();
+                    }
+                }
+                let dc_pad = if drop_cap_glyph.is_some() {
+                    (font_sz * 1.9).clamp(18.0, 44.0)
+                } else {
+                    0.0
+                };
+                let max_chars = (((content_w - indent - dc_pad).max(60.0)) / (font_sz * 0.50))
+                    .floor()
+                    .max(10.0) as usize;
+                let wrapped = wrap_text_words(&render_text, max_chars);
 
                 y -= p.space_before_pt;
+                if let Some(ref dc_ch) = drop_cap_glyph {
+                    let dc_sz = (font_sz * 2.25).clamp(18.0, 52.0);
+                    if y - dc_sz < mb {
+                        advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
+                    }
+                    let col_left = ml + cur_col as f32 * (content_w + eff_gap);
+                    let dc_x = col_left + indent;
+                    let dc_y = y - dc_sz * 0.84;
+                    cur_stream.push_str(&format!(
+                        "q 0.094 0.353 0.741 rg BT /F2 {:.1} Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                        dc_sz,
+                        dc_x,
+                        dc_y,
+                        encode_pdf_tr_bytes(dc_ch)
+                    ));
+                }
                 for (li, line) in wrapped.iter().enumerate() {
                     if y - line_h < mb {
                         advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
@@ -308,12 +348,21 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                     let col_right = col_left + content_w;
                     let line_top = y;
                     y -= line_h;
-                    let fl_ind = if li == 0 { p.first_line_indent_pt } else { 0.0 };
+                    let dc_line_shift = if drop_cap_glyph.is_some() && li < 2 {
+                        dc_pad
+                    } else {
+                        0.0
+                    };
+                    let fl_ind = if li == 0 && drop_cap_glyph.is_none() {
+                        p.first_line_indent_pt
+                    } else {
+                        0.0
+                    };
                     let approx_w = (line.chars().count() as f32) * font_sz * 0.48;
                     let x = match p.alignment {
                         Alignment::Center => col_left + ((content_w - approx_w) * 0.5).max(0.0),
                         Alignment::Right => (col_right - approx_w).max(col_left),
-                        Alignment::Left | Alignment::Justify => col_left + indent + fl_ind,
+                        Alignment::Left | Alignment::Justify => col_left + indent + dc_line_shift + fl_ind,
                     };
                     if let Some(shd) = p.shading {
                         cur_stream.push_str(&format!(
@@ -379,12 +428,53 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                 }
                 let total_rows = tbl.rows.len();
                 for (r_idx, row) in tbl.rows.iter().enumerate() {
+                    let mut started_new_slice = false;
                     if y - row_h < mb {
                         advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
+                        started_new_slice = true;
                     }
                     let col_left = ml + cur_col as f32 * (content_w + eff_gap);
                     let row_bottom = y - row_h;
                     let rows_fit_here = ((y - mb) / row_h).floor().max(1.0) as usize;
+                    // Sayfa/sütun bölünmesinde önceki satırdan devam eden dikey birleştirilmiş hücrelerin
+                    // kenarlık ve arka plan dolgusunu yeni sayfada da kesintisiz çiz!
+                    if started_new_slice && r_idx > 0 {
+                        for sr in 0..r_idx {
+                            for (sc, owner) in tbl.rows[sr].iter().enumerate() {
+                                if owner.merged_hidden {
+                                    continue;
+                                }
+                                let rs = owner.row_span.max(1);
+                                if rs > 1 && sr + rs > r_idx {
+                                    let rem_rows = (sr + rs - r_idx)
+                                        .min(total_rows - r_idx)
+                                        .min(rows_fit_here);
+                                    let cell_w = col_w * owner.col_span.max(1) as f32;
+                                    let cell_h = row_h * rem_rows as f32;
+                                    let cell_bottom = y - cell_h;
+                                    let x0 = col_left + sc as f32 * col_w;
+                                    if let Some(shd) = owner.shading {
+                                        cur_stream.push_str(&format!(
+                                            "q {:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} {:.2} re f Q\n",
+                                            shd.r as f32 / 255.0,
+                                            shd.g as f32 / 255.0,
+                                            shd.b as f32 / 255.0,
+                                            x0,
+                                            cell_bottom,
+                                            cell_w,
+                                            cell_h
+                                        ));
+                                    }
+                                    if tbl.show_borders {
+                                        cur_stream.push_str(&format!(
+                                            "q 0.5 w 0.72 0.75 0.80 RG {:.2} {:.2} {:.2} {:.2} re S Q\n",
+                                            x0, cell_bottom, cell_w, cell_h
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
                     for (c_idx, cell) in row.iter().enumerate() {
                         if cell.merged_hidden {
                             continue;
@@ -501,12 +591,7 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                             ));
                         }
                     };
-                    let rotated_90 = (im.rotation_deg % 180) == 90;
-                    let (base_w, base_h) = if rotated_90 {
-                        (im.height_pt.max(24.0), im.width_pt.max(24.0))
-                    } else {
-                        (im.width_pt.max(24.0), im.height_pt.max(24.0))
-                    };
+                    let (base_w, base_h) = (im.width_pt.max(24.0), im.height_pt.max(24.0));
                     if im.position_mode == anvilwrite_core::ImagePositionMode::FreeFloating {
                         let max_fw = (page_w - 24.0).max(40.0);
                         let max_fh = (page_h - 24.0).max(40.0);
@@ -1076,7 +1161,8 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
         y -= 12.0;
         let fn_max_chars = (full_content_w / 4.4).floor().max(24.0) as usize;
         for (i, f) in doc.footnotes.iter().enumerate() {
-            let full_line = format!("[{}] {}", i + 1, f.text);
+            let fn_num = meta.footnote_numbers.get(i).copied().unwrap_or(i + 1);
+            let full_line = format!("[{}] {}", fn_num, f.text);
             for wln in wrap_text_words(&full_line, fn_max_chars) {
                 if y - 12.0 < mb {
                     finish_and_new_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
@@ -1117,7 +1203,8 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
         y -= 14.0;
         let en_max_chars = (full_content_w / 4.4).floor().max(24.0) as usize;
         for (i, en) in doc.endnotes.iter().enumerate() {
-            let full_line = format!("[{}] {}", anvilwrite_core::format_roman_lower(i + 1), en.text);
+            let en_num = meta.endnote_numbers.get(i).copied().unwrap_or(i + 1);
+            let full_line = format!("[{}] {}", anvilwrite_core::format_roman_lower(en_num), en.text);
             for wln in wrap_text_words(&full_line, en_max_chars) {
                 if y - 12.0 < mb {
                     finish_and_new_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);

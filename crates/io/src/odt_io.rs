@@ -355,12 +355,15 @@ pub fn read_odt(path: &Path) -> Result<Document, IoError> {
     let mut in_para = false;
     let mut cur_para_idx: Option<usize> = None;
 
-    let mut in_table = false;
-    let mut cur_table_rows: Vec<Vec<String>> = Vec::new();
-    let mut cur_row: Vec<String> = Vec::new();
-    let mut in_cell = false;
-    let mut cur_cell_text = String::new();
-    let mut cur_cell_para_count: usize = 0;
+    struct OdtTableFrame {
+        rows: Vec<Vec<String>>,
+        cur_row: Vec<String>,
+        in_cell: bool,
+        cur_cell_text: String,
+        cur_cell_para_count: usize,
+        cur_cell_repeat: usize,
+    }
+    let mut table_stack: Vec<OdtTableFrame> = Vec::new();
 
     let mut in_note = false;
     let mut in_note_citation = false;
@@ -406,6 +409,7 @@ pub fn read_odt(path: &Path) -> Result<Document, IoError> {
     };
 
     loop {
+        let in_cell = table_stack.last().map(|t| t.in_cell).unwrap_or(false);
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
                 let qname = e.name();
@@ -435,22 +439,39 @@ pub fn read_odt(path: &Path) -> Result<Document, IoError> {
                         }
                     }
                     "table" if !in_note => {
-                        in_table = true;
-                        cur_table_rows.clear();
+                        table_stack.push(OdtTableFrame {
+                            rows: Vec::new(),
+                            cur_row: Vec::new(),
+                            in_cell: false,
+                            cur_cell_text: String::new(),
+                            cur_cell_para_count: 0,
+                            cur_cell_repeat: 1,
+                        });
                     }
-                    "table-row" if in_table && !in_note => {
-                        cur_row.clear();
+                    "table-row" if !table_stack.is_empty() && !in_note => {
+                        if let Some(tf) = table_stack.last_mut() {
+                            tf.cur_row.clear();
+                        }
                     }
-                    "table-cell" if in_table && !in_note => {
-                        in_cell = true;
-                        cur_cell_text.clear();
-                        cur_cell_para_count = 0;
+                    "table-cell" if !table_stack.is_empty() && !in_note => {
+                        if let Some(tf) = table_stack.last_mut() {
+                            let rep = get_attr_local(&e, "number-columns-repeated")
+                                .and_then(|s| s.parse::<usize>().ok())
+                                .unwrap_or(1)
+                                .clamp(1, 64);
+                            tf.in_cell = true;
+                            tf.cur_cell_text.clear();
+                            tf.cur_cell_para_count = 0;
+                            tf.cur_cell_repeat = rep;
+                        }
                     }
                     "p" | "h" if in_cell && !in_note => {
-                        if cur_cell_para_count > 0 {
-                            cur_cell_text.push('\n');
+                        if let Some(tf) = table_stack.last_mut() {
+                            if tf.cur_cell_para_count > 0 {
+                                tf.cur_cell_text.push('\n');
+                            }
+                            tf.cur_cell_para_count += 1;
                         }
-                        cur_cell_para_count += 1;
                     }
                     "h" if !in_cell && !in_note => {
                         let lvl = get_attr_local(&e, "outline-level")
@@ -471,7 +492,9 @@ pub fn read_odt(path: &Path) -> Result<Document, IoError> {
                                 cur_note_text.push('\n');
                             }
                         } else if in_cell {
-                            cur_cell_text.push('\n');
+                            if let Some(tf) = table_stack.last_mut() {
+                                tf.cur_cell_text.push('\n');
+                            }
                         } else if in_para {
                             append_text_to_outer_para(&mut doc, cur_para_idx, "\n");
                         }
@@ -482,7 +505,9 @@ pub fn read_odt(path: &Path) -> Result<Document, IoError> {
                                 cur_note_text.push('\t');
                             }
                         } else if in_cell {
-                            cur_cell_text.push('\t');
+                            if let Some(tf) = table_stack.last_mut() {
+                                tf.cur_cell_text.push('\t');
+                            }
                         } else if in_para {
                             append_text_to_outer_para(&mut doc, cur_para_idx, "\t");
                         }
@@ -498,7 +523,9 @@ pub fn read_odt(path: &Path) -> Result<Document, IoError> {
                                 cur_note_text.push_str(&spaces);
                             }
                         } else if in_cell {
-                            cur_cell_text.push_str(&spaces);
+                            if let Some(tf) = table_stack.last_mut() {
+                                tf.cur_cell_text.push_str(&spaces);
+                            }
                         } else if in_para {
                             append_text_to_outer_para(&mut doc, cur_para_idx, &spaces);
                         }
@@ -510,8 +537,16 @@ pub fn read_odt(path: &Path) -> Result<Document, IoError> {
                 let qname = e.name();
                 let tag = local_name_str(qname.as_ref());
                 match tag {
-                    "table-cell" if in_table && !in_note => {
-                        cur_row.push(String::new());
+                    "table-cell" if !table_stack.is_empty() && !in_note => {
+                        if let Some(tf) = table_stack.last_mut() {
+                            let rep = get_attr_local(&e, "number-columns-repeated")
+                                .and_then(|s| s.parse::<usize>().ok())
+                                .unwrap_or(1)
+                                .clamp(1, 64);
+                            for _ in 0..rep {
+                                tf.cur_row.push(String::new());
+                            }
+                        }
                     }
                     "h" if !in_cell && !in_note => {
                         let lvl = get_attr_local(&e, "outline-level")
@@ -523,10 +558,12 @@ pub fn read_odt(path: &Path) -> Result<Document, IoError> {
                         let _ = make_body_para(&mut doc);
                     }
                     "p" | "h" if in_cell && !in_note => {
-                        if cur_cell_para_count > 0 {
-                            cur_cell_text.push('\n');
+                        if let Some(tf) = table_stack.last_mut() {
+                            if tf.cur_cell_para_count > 0 {
+                                tf.cur_cell_text.push('\n');
+                            }
+                            tf.cur_cell_para_count += 1;
                         }
-                        cur_cell_para_count += 1;
                     }
                     "line-break" => {
                         if in_note {
@@ -534,7 +571,9 @@ pub fn read_odt(path: &Path) -> Result<Document, IoError> {
                                 cur_note_text.push('\n');
                             }
                         } else if in_cell {
-                            cur_cell_text.push('\n');
+                            if let Some(tf) = table_stack.last_mut() {
+                                tf.cur_cell_text.push('\n');
+                            }
                         } else if in_para {
                             append_text_to_outer_para(&mut doc, cur_para_idx, "\n");
                         }
@@ -545,7 +584,9 @@ pub fn read_odt(path: &Path) -> Result<Document, IoError> {
                                 cur_note_text.push('\t');
                             }
                         } else if in_cell {
-                            cur_cell_text.push('\t');
+                            if let Some(tf) = table_stack.last_mut() {
+                                tf.cur_cell_text.push('\t');
+                            }
                         } else if in_para {
                             append_text_to_outer_para(&mut doc, cur_para_idx, "\t");
                         }
@@ -561,7 +602,9 @@ pub fn read_odt(path: &Path) -> Result<Document, IoError> {
                                 cur_note_text.push_str(&spaces);
                             }
                         } else if in_cell {
-                            cur_cell_text.push_str(&spaces);
+                            if let Some(tf) = table_stack.last_mut() {
+                                tf.cur_cell_text.push_str(&spaces);
+                            }
                         } else if in_para {
                             append_text_to_outer_para(&mut doc, cur_para_idx, &spaces);
                         }
@@ -576,7 +619,9 @@ pub fn read_odt(path: &Path) -> Result<Document, IoError> {
                             cur_note_text.push_str(&decoded);
                         }
                     } else if in_cell {
-                        cur_cell_text.push_str(&decoded);
+                        if let Some(tf) = table_stack.last_mut() {
+                            tf.cur_cell_text.push_str(&decoded);
+                        }
                     } else if in_para {
                         append_text_to_outer_para(&mut doc, cur_para_idx, &decoded);
                     }
@@ -646,39 +691,71 @@ pub fn read_odt(path: &Path) -> Result<Document, IoError> {
                             }
                         }
                     }
-                    "table" if in_table && !in_note => {
-                        in_table = false;
-                        if !cur_table_rows.is_empty() {
-                            let nrows = cur_table_rows.len();
-                            let ncols = cur_table_rows
-                                .iter()
-                                .map(Vec::len)
-                                .max()
-                                .unwrap_or(1)
-                                .max(1);
-                            let tid = doc.alloc_id();
-                            let mut tbl = TableBlock::new(tid, nrows, ncols);
-                            for (r, row_vals) in cur_table_rows.iter().enumerate() {
-                                for (c, val) in row_vals.iter().enumerate() {
-                                    if let Some(cell) =
-                                        tbl.rows.get_mut(r).and_then(|rv| rv.get_mut(c))
-                                    {
-                                        cell.text = val.clone();
+                    "table" if !table_stack.is_empty() && !in_note => {
+                        if let Some(tf) = table_stack.pop() {
+                            if let Some(parent_tf) = table_stack.last_mut() {
+                                // İç içe tablo: dış tabloyu silmeden içeriği üst hücreye düzleştirerek ekle
+                                if parent_tf.in_cell {
+                                    let flat_lines: Vec<String> = tf
+                                        .rows
+                                        .iter()
+                                        .map(|r| {
+                                            r.iter()
+                                                .map(|s| s.trim())
+                                                .filter(|s| !s.is_empty())
+                                                .collect::<Vec<_>>()
+                                                .join(" | ")
+                                        })
+                                        .filter(|s| !s.is_empty())
+                                        .collect();
+                                    if !flat_lines.is_empty() {
+                                        if !parent_tf.cur_cell_text.is_empty() {
+                                            parent_tf.cur_cell_text.push('\n');
+                                        }
+                                        parent_tf.cur_cell_text.push_str(&flat_lines.join("\n"));
                                     }
                                 }
+                            } else if !tf.rows.is_empty() {
+                                let nrows = tf.rows.len();
+                                let ncols = tf
+                                    .rows
+                                    .iter()
+                                    .map(Vec::len)
+                                    .max()
+                                    .unwrap_or(1)
+                                    .max(1);
+                                let tid = doc.alloc_id();
+                                let mut tbl = TableBlock::new(tid, nrows, ncols);
+                                for (r, row_vals) in tf.rows.iter().enumerate() {
+                                    for (c, val) in row_vals.iter().enumerate() {
+                                        if let Some(cell) =
+                                            tbl.rows.get_mut(r).and_then(|rv| rv.get_mut(c))
+                                        {
+                                            cell.text = val.clone();
+                                        }
+                                    }
+                                }
+                                doc.blocks.push(Block::Table(tbl));
                             }
-                            doc.blocks.push(Block::Table(tbl));
-                        }
-                        cur_table_rows.clear();
-                    }
-                    "table-row" if in_table && !in_note => {
-                        if !cur_row.is_empty() {
-                            cur_table_rows.push(std::mem::take(&mut cur_row));
                         }
                     }
-                    "table-cell" if in_table && !in_note => {
-                        in_cell = false;
-                        cur_row.push(std::mem::take(&mut cur_cell_text));
+                    "table-row" if !table_stack.is_empty() && !in_note => {
+                        if let Some(tf) = table_stack.last_mut() {
+                            if !tf.cur_row.is_empty() {
+                                tf.rows.push(std::mem::take(&mut tf.cur_row));
+                            }
+                        }
+                    }
+                    "table-cell" if !table_stack.is_empty() && !in_note => {
+                        if let Some(tf) = table_stack.last_mut() {
+                            tf.in_cell = false;
+                            let val = std::mem::take(&mut tf.cur_cell_text);
+                            let rep = tf.cur_cell_repeat.clamp(1, 64);
+                            for _ in 0..rep {
+                                tf.cur_row.push(val.clone());
+                            }
+                            tf.cur_cell_repeat = 1;
+                        }
                     }
                     "h" | "p" if !in_cell && !in_note => {
                         if let Some(Block::Paragraph(p)) =
@@ -697,7 +774,10 @@ pub fn read_odt(path: &Path) -> Result<Document, IoError> {
                     _ => {}
                 }
             }
-            Ok(Event::Eof) | Err(_) => break,
+            Ok(Event::Eof) => break,
+            Err(e) => {
+                return Err(IoError::InvalidFormat(format!("ODT XML hatası: {}", e)));
+            }
             _ => {}
         }
         buf.clear();
