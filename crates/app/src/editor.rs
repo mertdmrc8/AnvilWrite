@@ -2331,9 +2331,11 @@ fn image_tex_key(im: &anvilwrite_core::ImageBlock) -> (u64, bool, bool, u16) {
 }
 
 /// Gömülü görsel (`w:drawing`) tembel GPU dokusunu ayna/döndürme dönüşümleriyle birlikte önbellekler.
-fn ensure_image_texture(app: &mut AnvilWriteApp, ctx: &egui::Context, im: &anvilwrite_core::ImageBlock) {
+pub(crate) fn ensure_image_texture(app: &mut AnvilWriteApp, ctx: &egui::Context, im: &anvilwrite_core::ImageBlock) {
     let key = image_tex_key(im);
     if !app.image_textures.contains_key(&key) {
+        // Aynı görselin eski döndürme/ayna VRAM dokularını temizle (VRAM sızıntısı sıfır!)
+        app.image_textures.retain(|k, _| k.0 != im.id);
         if let Ok(mut decoded) = image::load_from_memory(&im.bytes) {
             if im.flip_horizontal {
                 decoded = decoded.fliph();

@@ -1375,13 +1375,16 @@ fn draw_style_editor_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 app.editing_style_draft.font_family.clone()
             };
             egui::ComboBox::from_id_salt("anvilwrite_style_font_combo")
-                .width(175.0)
+                .width(185.0)
                 .selected_text(font_label)
                 .show_ui(ui, |ui| {
+                    let mut budget = 8usize;
+                    let def_fid = app.font_mgr.resolve_preview_font(&app.doc.default_font, 13.0, &mut budget);
                     if ui
                         .selectable_label(
                             app.editing_style_draft.font_family.is_empty(),
-                            format!("Belge Varsayılanı ({})", app.doc.default_font),
+                            egui::RichText::new(format!("Belge Varsayılanı ({})", app.doc.default_font))
+                                .font(def_fid),
                         )
                         .clicked()
                     {
@@ -1397,10 +1400,11 @@ fn draw_style_editor_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         "Cambria",
                         "Consolas",
                     ] {
+                        let fid = app.font_mgr.resolve_preview_font(f, 13.5, &mut budget);
                         if ui
                             .selectable_label(
                                 app.editing_style_draft.font_family.eq_ignore_ascii_case(f),
-                                f,
+                                egui::RichText::new(format!("{}  (AaBb)", f)).font(fid),
                             )
                             .clicked()
                         {
@@ -2826,17 +2830,30 @@ fn draw_settings_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                     );
                                     ui.add_space(6.0);
                                     ui.horizontal_wrapped(|ui| {
+                                        let mut budget = 6usize;
                                         for &(lbl, fname, fsz) in &[
                                             ("Aptos 12pt (Modern)", "Aptos", 12.0),
                                             ("Calibri 11pt (Klasik)", "Calibri", 11.0),
                                             ("Segoe UI 11pt", "Segoe UI", 11.0),
                                             ("Times 12pt", "Times New Roman", 12.0),
+                                            ("Georgia 11pt", "Georgia", 11.0),
                                         ] {
                                             let active = app
                                                 .settings
                                                 .default_font
                                                 .eq_ignore_ascii_case(fname);
-                                            if ui.selectable_label(active, lbl).clicked() {
+                                            let fid = app.font_mgr.resolve_preview_font(
+                                                fname,
+                                                12.5,
+                                                &mut budget,
+                                            );
+                                            if ui
+                                                .selectable_label(
+                                                    active,
+                                                    egui::RichText::new(lbl).font(fid),
+                                                )
+                                                .clicked()
+                                            {
                                                 app.settings.default_font = fname.to_string();
                                                 app.settings.default_font_size = fsz;
                                                 changed = true;
@@ -2865,6 +2882,40 @@ fn draw_settings_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                             )
                                             .changed();
                                     });
+                                    // Canlı varsayılan yazı tipi önizleme kartı
+                                    ui.add_space(6.0);
+                                    let mut p_budget = 2usize;
+                                    let preview_px =
+                                        (app.settings.default_font_size * 1.25).clamp(11.0, 22.0);
+                                    let preview_fid = app.font_mgr.resolve_preview_font(
+                                        &app.settings.default_font,
+                                        preview_px,
+                                        &mut p_budget,
+                                    );
+                                    egui::Frame::new()
+                                        .fill(pal.input_bg)
+                                        .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(egui::Margin::symmetric(10, 7))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "Canlı Önizleme — {} ({:.0} pt)",
+                                                    app.settings.default_font,
+                                                    app.settings.default_font_size
+                                                ))
+                                                .font(regular_font(10.0))
+                                                .color(pal.text_muted),
+                                            );
+                                            ui.add_space(2.0);
+                                            ui.label(
+                                                egui::RichText::new(
+                                                    "AaBbCcÇçĞğİıÖöŞşÜü — Hızlı, temiz belge düzenleme 0123456789",
+                                                )
+                                                .font(preview_fid)
+                                                .color(pal.text_primary),
+                                            );
+                                        });
                                     ui.add_space(10.0);
                                     changed |= ui
                                         .checkbox(
@@ -3996,10 +4047,29 @@ fn draw_real_print_page_preview(
         );
     }
 
+    // Sayfadaki henüz açılmamış görsellerin GPU dokularını baskı önizlemeden önce tembel yükle!
+    let slice = &page_slices[cur_idx];
+    let pending_imgs: Vec<anvilwrite_core::ImageBlock> = slice
+        .iter()
+        .filter_map(|&b_idx| match &app.doc.blocks[b_idx] {
+            Block::Image(im) => {
+                let k = (im.id, im.flip_horizontal, im.flip_vertical, im.rotation_deg % 360);
+                if !app.image_textures.contains_key(&k) {
+                    Some(im.clone())
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    for im in &pending_imgs {
+        crate::editor::ensure_image_texture(app, ui.ctx(), im);
+    }
+
     // Sayfadaki gerçek belge bloklarını kağıt içine kırparak ölçekli çiz (boşsa tertemiz beyaz sayfa!)
     let inner_painter = painter.with_clip_rect(inner);
     let mut y = inner.min.y;
-    let slice = &page_slices[cur_idx];
     for &b_idx in slice {
         if y >= inner.max.y - 4.0 {
             break;

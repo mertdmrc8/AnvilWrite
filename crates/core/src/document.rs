@@ -2831,6 +2831,11 @@ fn is_whole_word(text: &str, byte_start: usize, byte_end: usize) -> bool {
 pub struct UndoHistory {
     undo_stack: Vec<Document>,
     redo_stack: Vec<Document>,
+    undo_revs: Vec<u64>,
+    redo_revs: Vec<u64>,
+    cur_rev: u64,
+    next_rev: u64,
+    saved_rev: Option<u64>,
     max_depth: usize,
 }
 
@@ -2845,6 +2850,11 @@ impl UndoHistory {
         Self {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            undo_revs: Vec::new(),
+            redo_revs: Vec::new(),
+            cur_rev: 0,
+            next_rev: 1,
+            saved_rev: Some(0),
             max_depth: max_depth.max(10),
         }
     }
@@ -2856,9 +2866,16 @@ impl UndoHistory {
         }
         if self.undo_stack.len() >= self.max_depth {
             self.undo_stack.remove(0);
+            if !self.undo_revs.is_empty() {
+                self.undo_revs.remove(0);
+            }
         }
         self.undo_stack.push(snapshot);
+        self.undo_revs.push(self.cur_rev);
+        self.cur_rev = self.next_rev;
+        self.next_rev = self.next_rev.wrapping_add(1).max(1);
         self.redo_stack.clear();
+        self.redo_revs.clear();
     }
 
     pub fn can_undo(&self) -> bool {
@@ -2872,18 +2889,39 @@ impl UndoHistory {
     pub fn undo(&mut self, current: &Document) -> Option<Document> {
         let prev = self.undo_stack.pop()?;
         self.redo_stack.push(current.clone());
+        self.redo_revs.push(self.cur_rev);
+        self.cur_rev = self.undo_revs.pop().unwrap_or(0);
         Some(prev)
     }
 
     pub fn redo(&mut self, current: &Document) -> Option<Document> {
         let next = self.redo_stack.pop()?;
         self.undo_stack.push(current.clone());
+        self.undo_revs.push(self.cur_rev);
+        self.cur_rev = self.redo_revs.pop().unwrap_or(self.cur_rev);
         Some(next)
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.saved_rev = Some(self.cur_rev);
+    }
+
+    pub fn invalidate_saved(&mut self) {
+        self.saved_rev = None;
+    }
+
+    pub fn is_at_saved_state(&self) -> bool {
+        self.saved_rev == Some(self.cur_rev)
     }
 
     pub fn clear(&mut self) {
         self.undo_stack.clear();
         self.redo_stack.clear();
+        self.undo_revs.clear();
+        self.redo_revs.clear();
+        self.cur_rev = 0;
+        self.next_rev = 1;
+        self.saved_rev = Some(0);
     }
 }
 

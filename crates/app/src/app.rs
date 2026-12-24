@@ -934,6 +934,7 @@ impl AnvilWriteApp {
     }
 
     pub fn mark_modified(&mut self) {
+        self.history.invalidate_saved();
         self.is_dirty = true;
         self.stats_dirty = true;
     }
@@ -945,8 +946,8 @@ impl AnvilWriteApp {
                 .active_block
                 .min(self.doc.blocks.len().saturating_sub(1));
             self.stats_dirty = true;
-            // Tüm değişiklikler ilk temiz duruma kadar geri alındıysa kapatırken kayıt sorma!
-            self.is_dirty = self.history.can_undo();
+            // Kaydedilmiş veya başlangıç temiz revizyona dönüldüyse kapatırken kayıt sorma!
+            self.is_dirty = !self.history.is_at_saved_state();
             self.status_message = "Son işlem geri alındı (Ctrl+Z).".to_string();
         }
     }
@@ -958,7 +959,7 @@ impl AnvilWriteApp {
                 .active_block
                 .min(self.doc.blocks.len().saturating_sub(1));
             self.stats_dirty = true;
-            self.is_dirty = true;
+            self.is_dirty = !self.history.is_at_saved_state();
             self.status_message = "İşlem yinelendi (Ctrl+Y).".to_string();
         }
     }
@@ -1751,6 +1752,7 @@ impl AnvilWriteApp {
                         }
                     }
                     self.file_path = Some(path.clone());
+                    self.history.mark_saved();
                     self.is_dirty = false;
                     clear_autorecover_snapshot();
                     self.settings.push_recent_file(&path.display().to_string());
@@ -2165,9 +2167,47 @@ impl AnvilWriteApp {
         let ctrl = ctx.input(|i| i.modifiers.ctrl && !i.modifiers.alt);
         let ctrl_alt = ctx.input(|i| i.modifiers.ctrl && i.modifiers.alt);
         let shift = ctx.input(|i| i.modifiers.shift);
+        let produced_text = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_))));
 
-        // Ctrl+Alt+... MS Word kısayolları (Başlık 1–6 ve Yeni Yorum)
-        if ctrl_alt {
+        if modal_open {
+            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                self.active_popup = ActivePopup::None;
+                self.context_menu_pos = None;
+                self.show_tell_me_palette = false;
+                self.show_print_modal = false;
+                self.show_find_replace = false;
+                self.show_hyperlink = false;
+                self.show_templates = false;
+                self.show_settings = false;
+                self.show_style_editor = false;
+                self.show_citation_modal = false;
+                self.show_spellcheck_modal = false;
+                self.show_mail_merge_modal = false;
+                self.show_doc_info_modal = false;
+                self.show_cross_ref_modal = false;
+                self.show_shortcuts_modal = false;
+                self.show_watermark_modal = false;
+                self.show_comment_modal = false;
+                self.show_footnote_modal = false;
+                self.show_bookmark_modal = false;
+                self.show_diff_modal = false;
+                self.show_word_count = false;
+                self.show_header_footer = false;
+                self.show_close_confirm = false;
+                self.update_dialog_open = false;
+                self.pending_encrypted_path = None;
+                if self.show_password_save_modal {
+                    self.show_password_save_modal = false;
+                    self.password_draft.clear();
+                    self.password_confirm.clear();
+                    self.password_error = None;
+                }
+            }
+            return;
+        }
+
+        // Ctrl+Alt+... kısayolları — Türkçe-Q AltGr (£, #, $, ½, >) metin girişiyle çakışmaz!
+        if ctrl_alt && !produced_text {
             if ctx.input(|i| i.key_pressed(Key::Num1)) {
                 self.apply_paragraph_named_style(ParagraphStyle::Heading1);
             } else if ctx.input(|i| i.key_pressed(Key::Num2)) {
@@ -2181,15 +2221,19 @@ impl AnvilWriteApp {
             } else if ctx.input(|i| i.key_pressed(Key::Num6)) {
                 self.apply_paragraph_named_style(ParagraphStyle::Heading6);
             } else if ctx.input(|i| i.key_pressed(Key::M)) {
+                self.active_popup = ActivePopup::None;
+                self.context_menu_pos = None;
                 self.comment_draft.clear();
                 self.show_comment_modal = true;
             }
             return;
         }
 
-        // Alt+Q: MS Word "Ne yapmak istiyorsunuz?" Akıllı Komut Paleti!
+        // Alt+Q: "Ne yapmak istiyorsunuz?" Akıllı Komut Paleti!
         let alt_only = ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl);
         if alt_only && ctx.input(|i| i.key_pressed(Key::Q)) {
+            self.active_popup = ActivePopup::None;
+            self.context_menu_pos = None;
             self.show_tell_me_palette = !self.show_tell_me_palette;
             self.tell_me_query.clear();
             self.tell_me_selected = 0;

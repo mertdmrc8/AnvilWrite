@@ -349,7 +349,7 @@ pub fn read_rtf(path: &Path) -> Result<Document, IoError> {
                         _ => {}
                     }
                 } else {
-                    i += 1;
+                    i += src[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
                 }
             }
             _ => {
@@ -363,7 +363,7 @@ pub fn read_rtf(path: &Path) -> Result<Document, IoError> {
                         i += 1;
                     }
                 } else {
-                    i += 1;
+                    i += src[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
                 }
             }
         }

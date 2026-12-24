@@ -1733,14 +1733,17 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 })
                 .show(ui, |ui| match app.active_popup {
                     ActivePopup::FontPicker => {
-                        ui.set_width(225.0);
+                        ui.set_width(272.0);
                         ui.add(
                             egui::TextEdit::singleline(&mut app.font_search)
-                                .hint_text("Yazı tipi ara (177+ sistem fontu)...")
-                                .desired_width(208.0),
+                                .hint_text(format!(
+                                    "Yazı tipi ara ({} kurulu)...",
+                                    app.font_mgr.family_names.len()
+                                ))
+                                .desired_width(256.0),
                         );
                         ui.add_space(4.0);
-                        let q = app.font_search.to_lowercase();
+                        let q = app.font_search.trim().to_lowercase();
                         let cur_font = app.active_paragraph_style().font_family;
                         let names: Vec<String> = app
                             .font_mgr
@@ -1750,14 +1753,108 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             .cloned()
                             .collect();
                         let mut picked = None;
-                        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                            for name in names {
-                                let sel = name.eq_ignore_ascii_case(&cur_font);
-                                if ui.selectable_label(sel, &name).clicked() {
-                                    picked = Some(name);
-                                }
-                            }
-                        });
+                        let mut hovered_font: Option<String> = None;
+                        let mut load_budget: usize = 4;
+                        if names.is_empty() {
+                            ui.label(
+                                egui::RichText::new("Eşleşen yazı tipi bulunamadı.")
+                                    .font(regular_font(11.5))
+                                    .color(pal.text_muted),
+                            );
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .id_salt("aw_font_picker_scroll")
+                                .max_height(264.0)
+                                .auto_shrink([false, false])
+                                .show_rows(ui, 26.0, names.len(), |ui, range| {
+                                    for idx in range {
+                                        let name = &names[idx];
+                                        let sel = name.eq_ignore_ascii_case(&cur_font);
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            Vec2::new(256.0, 25.0),
+                                            Sense::click(),
+                                        );
+                                        if resp.hovered() {
+                                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                            hovered_font = Some(name.clone());
+                                        }
+                                        if sel {
+                                            paint_active_plate(ui.painter(), rect, &pal, 4);
+                                        } else if resp.hovered() {
+                                            paint_hover_plate(ui.painter(), rect, &pal, 4);
+                                        }
+                                        let is_sym =
+                                            crate::fonts::SystemFontManager::is_symbol_font(name);
+                                        let preview_fid = app.font_mgr.resolve_preview_font(
+                                            name,
+                                            13.5,
+                                            &mut load_budget,
+                                        );
+                                        let label_fid = if is_sym {
+                                            regular_font(12.0)
+                                        } else {
+                                            preview_fid.clone()
+                                        };
+                                        let left_pad = if sel { 22.0 } else { 8.0 };
+                                        if sel {
+                                            crate::icons::paint_checkmark(
+                                                ui.painter(),
+                                                Pos2::new(rect.min.x + 11.0, rect.center().y),
+                                                8.0,
+                                                pal.word_blue_bright,
+                                            );
+                                        }
+                                        let text_clip = Rect::from_min_max(
+                                            Pos2::new(rect.min.x + left_pad, rect.min.y),
+                                            Pos2::new(rect.max.x - 42.0, rect.max.y),
+                                        );
+                                        ui.painter().with_clip_rect(text_clip).text(
+                                            Pos2::new(rect.min.x + left_pad, rect.center().y),
+                                            Align2::LEFT_CENTER,
+                                            name,
+                                            label_fid,
+                                            pal.text_primary,
+                                        );
+                                        ui.painter().text(
+                                            Pos2::new(rect.max.x - 8.0, rect.center().y),
+                                            Align2::RIGHT_CENTER,
+                                            "Aa",
+                                            preview_fid,
+                                            pal.text_muted,
+                                        );
+                                        if resp.clicked() {
+                                            picked = Some(name.clone());
+                                        }
+                                    }
+                                });
+                        }
+                        // Alt canlı önizleme şeridi (üzerine gelinen veya seçili yazı tipi)
+                        let preview_name = hovered_font.as_deref().unwrap_or(&cur_font);
+                        ui.add_space(5.0);
+                        let (pr, _) = ui.allocate_exact_size(Vec2::new(256.0, 46.0), Sense::hover());
+                        ui.painter().rect_filled(pr, CornerRadius::same(5), pal.input_bg);
+                        ui.painter().rect_stroke(
+                            pr,
+                            CornerRadius::same(5),
+                            Stroke::new(1.0_f32, pal.ribbon_border),
+                            egui::StrokeKind::Inside,
+                        );
+                        ui.painter().text(
+                            Pos2::new(pr.min.x + 8.0, pr.min.y + 11.0),
+                            Align2::LEFT_CENTER,
+                            format!("Önizleme: {}", preview_name),
+                            regular_font(9.5),
+                            pal.text_muted,
+                        );
+                        let sample_fid =
+                            app.font_mgr.resolve_preview_font(preview_name, 15.0, &mut load_budget);
+                        ui.painter().with_clip_rect(pr.shrink2(Vec2::new(6.0, 2.0))).text(
+                            Pos2::new(pr.min.x + 8.0, pr.min.y + 30.0),
+                            Align2::LEFT_CENTER,
+                            "AaBbÇçĞğİıÖöŞşÜü 0123",
+                            sample_fid,
+                            pal.text_primary,
+                        );
                         if let Some(f) = picked {
                             app.mutate_active_paragraph_style(|st| st.font_family = f.clone());
                             close_now = true;
@@ -2082,9 +2179,10 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         }
                     }
                     ActivePopup::DocFontSetPicker => {
-                        ui.set_width(248.0);
+                        ui.set_width(268.0);
                         ui.label(egui::RichText::new("Belge Yazı Tipi Seti").font(bold_font(11.5)));
                         ui.add_space(4.0);
+                        let mut budget = 6usize;
                         for (title, desc, font) in [
                             ("Modern (Aptos)", "Modern varsayılan gövde fontu", "Aptos"),
                             ("Klasik (Calibri)", "Kurumsal rapor standardı", "Calibri"),
@@ -2093,7 +2191,7 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             ("Editoryal (Georgia)", "Yüksek okunurluklu serif yazı tipi", "Georgia"),
                         ] {
                             let active = app.doc.default_font.eq_ignore_ascii_case(font);
-                            let (r, resp) = ui.allocate_exact_size(Vec2::new(236.0, 36.0), Sense::click());
+                            let (r, resp) = ui.allocate_exact_size(Vec2::new(256.0, 44.0), Sense::click());
                             if resp.hovered() {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
@@ -2102,15 +2200,23 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             } else if resp.hovered() {
                                 paint_hover_plate(ui.painter(), r, &pal, 5);
                             }
+                            let sample_fid = app.font_mgr.resolve_preview_font(font, 13.5, &mut budget);
                             ui.painter().text(
-                                Pos2::new(r.min.x + 8.0, r.min.y + 11.0),
+                                Pos2::new(r.min.x + 8.0, r.min.y + 13.0),
                                 Align2::LEFT_CENTER,
                                 title,
-                                bold_font(11.2),
+                                sample_fid.clone(),
                                 pal.text_primary,
                             );
                             ui.painter().text(
-                                Pos2::new(r.min.x + 8.0, r.min.y + 26.0),
+                                Pos2::new(r.max.x - 8.0, r.min.y + 13.0),
+                                Align2::RIGHT_CENTER,
+                                "AaBb",
+                                sample_fid,
+                                pal.word_blue_bright,
+                            );
+                            ui.painter().text(
+                                Pos2::new(r.min.x + 8.0, r.min.y + 31.0),
                                 Align2::LEFT_CENTER,
                                 desc,
                                 regular_font(10.0),
