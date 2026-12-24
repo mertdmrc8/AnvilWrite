@@ -4389,15 +4389,22 @@ fn draw_update_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         if !app.update_downloading
                             && fluent_primary_btn(ui, &pal, "İndir ve Güncelle").clicked()
                         {
-                            app.update_downloading = true;
-                            app.update_message =
-                                Some("Yeni sürüm indiriliyor, lütfen bekleyin...".to_string());
-                            updater::download_and_install_async(
-                                url,
-                                rel.is_setup_installer,
-                                app.update_tx.clone(),
-                                ctx.clone(),
-                            );
+                            if app.has_unsaved_changes() {
+                                app.update_message = Some(
+                                    "Açık sekmelerde kaydedilmemiş değişiklikler var. Güncellemeyi başlatmadan önce lütfen belgelerinizi kaydedin."
+                                        .to_string(),
+                                );
+                            } else {
+                                app.update_downloading = true;
+                                app.update_message =
+                                    Some("Yeni sürüm indiriliyor, lütfen bekleyin...".to_string());
+                                updater::download_and_install_async(
+                                    url,
+                                    rel.is_setup_installer,
+                                    app.update_tx.clone(),
+                                    ctx.clone(),
+                                );
+                            }
                         }
                     }
                     if fluent_secondary_btn(ui, &pal, "Daha Sonra").clicked() {
@@ -4687,11 +4694,15 @@ fn draw_password_modals(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                 ) {
                                     Ok(()) => {
                                         app.file_path = Some(path.clone());
+                                        app.history.mark_saved();
                                         app.is_dirty = false;
                                         crate::app::clear_autorecover_snapshot();
+                                        app.settings
+                                            .push_recent_file(&path.display().to_string());
+                                        app.settings.save();
                                         app.show_password_save_modal = false;
-                                        app.password_draft.clear();
-                                        app.password_confirm.clear();
+                                        clear_secret_string(&mut app.password_draft);
+                                        clear_secret_string(&mut app.password_confirm);
                                         app.password_error = None;
                                         app.status_message = format!(
                                             "AES-256 şifreli belge kaydedildi: {}",
@@ -4707,8 +4718,8 @@ fn draw_password_modals(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     }
                     if fluent_secondary_btn(ui, &pal, "İptal").clicked() {
                         app.show_password_save_modal = false;
-                        app.password_draft.clear();
-                        app.password_confirm.clear();
+                        clear_secret_string(&mut app.password_draft);
+                        clear_secret_string(&mut app.password_confirm);
                         app.password_error = None;
                     }
                 });
@@ -4718,6 +4729,9 @@ fn draw_password_modals(app: &mut AnvilWriteApp, ctx: &egui::Context) {
         }
         if !open {
             app.show_password_save_modal = false;
+            clear_secret_string(&mut app.password_draft);
+            clear_secret_string(&mut app.password_confirm);
+            app.password_error = None;
         }
     }
 
@@ -4760,7 +4774,7 @@ fn draw_password_modals(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     }
                     if fluent_secondary_btn(ui, &pal, "İptal").clicked() {
                         app.pending_encrypted_path = None;
-                        app.password_draft.clear();
+                        clear_secret_string(&mut app.password_draft);
                         app.password_error = None;
                     }
                 });
@@ -4770,10 +4784,21 @@ fn draw_password_modals(app: &mut AnvilWriteApp, ctx: &egui::Context) {
         }
         if !open {
             app.pending_encrypted_path = None;
-            app.password_draft.clear();
+            clear_secret_string(&mut app.password_draft);
             app.password_error = None;
         }
     }
+}
+
+fn clear_secret_string(s: &mut String) {
+    unsafe {
+        let bytes = s.as_bytes_mut();
+        for b in bytes.iter_mut() {
+            std::ptr::write_volatile(b, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    s.clear();
 }
 
 /// UI/UX Pro Max — MS Word 365 tarzı Yazdır Penceresi (`Ctrl+P`):
@@ -6282,7 +6307,7 @@ fn draw_feedback_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         if path.extension().is_none() {
                             path.set_extension("md");
                         }
-                        match std::fs::write(&path, &md) {
+                        match anvilwrite_io::atomic_fs::write_atomic(&path, md.as_bytes()) {
                             Ok(()) => {
                                 app.status_message =
                                     format!("Geri bildirim raporu kaydedildi: {}", path.display());

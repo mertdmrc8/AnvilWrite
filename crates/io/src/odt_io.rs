@@ -2,7 +2,7 @@
 //! LibreOffice Writer ve OpenDocument 1.2 standardıyla uyumlu, sıfır dış bağımlılık.
 
 use std::fs::File;
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Write};
 use std::path::Path;
 
 use anvilwrite_core::{
@@ -13,7 +13,9 @@ use quick_xml::Reader;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::IoError;
+use crate::{
+    atomic_fs, read_zip_entry_limited, IoError, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_TOTAL_BYTES,
+};
 
 const ODT_MIMETYPE: &str = "application/vnd.oasis.opendocument.text";
 
@@ -279,7 +281,7 @@ pub fn write_odt(doc: &Document, path: &Path) -> Result<(), IoError> {
         }
         zip.finish()?;
     }
-    std::fs::write(path, buf.into_inner())?;
+    atomic_fs::write_atomic(path, &buf.into_inner())?;
     Ok(())
 }
 
@@ -324,11 +326,19 @@ fn append_text_to_outer_para(doc: &mut Document, para_idx: Option<usize>, txt: &
 pub fn read_odt(path: &Path) -> Result<Document, IoError> {
     let file = File::open(path)?;
     let mut archive = ZipArchive::new(file)?;
-    let mut xml = String::new();
-    archive
+    let mut total_decompressed = 0u64;
+    let entry = archive
         .by_name("content.xml")
-        .map_err(|_| IoError::InvalidFormat("ODT içinde content.xml bulunamadı.".to_string()))?
-        .read_to_string(&mut xml)?;
+        .map_err(|_| IoError::InvalidFormat("ODT içinde content.xml bulunamadı.".to_string()))?;
+    let bytes = read_zip_entry_limited(
+        entry,
+        "content.xml",
+        &mut total_decompressed,
+        MAX_ZIP_ENTRY_BYTES,
+        MAX_ZIP_TOTAL_BYTES,
+    )?;
+    let xml = String::from_utf8(bytes)
+        .map_err(|_| IoError::InvalidFormat("ODT content.xml geçerli UTF-8 değil.".to_string()))?;
 
     let title = path
         .file_stem()

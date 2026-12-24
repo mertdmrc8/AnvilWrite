@@ -2,7 +2,7 @@
 ; Varsayılan kurulum yeri: C:\Program Files\AnvilWrite (kullanıcı değiştirebilir)
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0"
+  #define MyAppVersion "3.10.2"
 #endif
 
 #define MyAppName "AnvilWrite"

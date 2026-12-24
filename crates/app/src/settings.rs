@@ -147,10 +147,7 @@ pub fn register_as_default_app() -> Result<String, String> {
                 return Err(format!("Kayıt girdisi yazılamadı: {}", entry.key));
             }
         }
-        let _ = std::process::Command::new("cmd")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args(["/C", "start", "", "ms-settings:defaultapps"])
-            .spawn();
+        crate::app::open_path_or_uri_win32(std::ffi::OsStr::new("ms-settings:defaultapps"));
         Ok("AnvilWrite HKCU kaydı tamamlandı; Windows Varsayılan Uygulamalar penceresi açıldı.".to_string())
     }
     #[cfg(not(windows))]
@@ -329,7 +326,7 @@ impl AppSettings {
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let _ = fs::write(path, words.join("\n"));
+        let _ = anvilwrite_io::atomic_fs::write_atomic(&path, words.join("\n").as_bytes());
     }
     pub fn config_path() -> PathBuf {
         let base = std::env::var("LOCALAPPDATA")
@@ -356,7 +353,7 @@ impl AppSettings {
             let _ = fs::create_dir_all(parent);
         }
         if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(path, json);
+            let _ = anvilwrite_io::atomic_fs::write_atomic(&path, json.as_bytes());
         }
     }
 

@@ -2022,12 +2022,7 @@ impl AnvilWriteApp {
             Ok(()) => {
                 #[cfg(windows)]
                 if !cfg!(test) {
-                    use std::os::windows::process::CommandExt;
-                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                    let _ = std::process::Command::new("cmd")
-                        .args(["/C", "start", "", &html_path.display().to_string()])
-                        .creation_flags(CREATE_NO_WINDOW)
-                        .spawn();
+                    open_path_or_uri_win32(html_path.as_os_str());
                 }
                 self.status_message = format!(
                     "Yazdırma hazırlandı ({} sayfa: {} · {}) — Yazdır penceresi açıldı.",
@@ -3006,18 +3001,34 @@ impl AnvilWriteApp {
                 }
                 UpdateEvent::InstallerLaunched => {
                     self.update_downloading = false;
-                    self.allow_close = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    if self.has_unsaved_changes() {
+                        self.update_dialog_open = true;
+                        let msg = "Kurulum başlatıldı ancak kaydedilmemiş belgeleriniz var. Veri kaybını önlemek için uygulama otomatik kapatılmadı — lütfen önce belgelerinizi kaydedin.".to_string();
+                        self.update_message = Some(msg.clone());
+                        self.status_message = msg;
+                    } else {
+                        self.allow_close = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
                 }
                 UpdateEvent::DownloadFinished(exe) => {
                     self.update_downloading = false;
-                    let _ = std::process::Command::new(exe).spawn();
-                    self.allow_close = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    if self.has_unsaved_changes() {
+                        self.update_dialog_open = true;
+                        let msg = "Güncelleme indirildi ancak kaydedilmemiş belgeleriniz var. Lütfen önce değişikliklerinizi kaydedip uygulamayı yeniden başlatın.".to_string();
+                        self.update_message = Some(msg.clone());
+                        self.status_message = msg;
+                    } else {
+                        let _ = std::process::Command::new(exe).spawn();
+                        self.allow_close = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
                 }
                 UpdateEvent::DownloadError(e) => {
                     self.update_downloading = false;
-                    self.update_message = Some(e);
+                    self.update_dialog_open = true;
+                    self.update_message = Some(e.clone());
+                    self.status_message = format!("Güncelleme hatası: {}", e);
                 }
             }
         }
@@ -3523,9 +3534,9 @@ impl AnvilWriteApp {
                     self.pending_tab_close = None;
                     self.show_feedback_modal = false;
                     self.update_dialog_open = false;
-                    self.pending_encrypted_path = None;
-                    if self.show_password_save_modal {
+                    if self.show_password_save_modal || self.pending_encrypted_path.is_some() {
                         self.show_password_save_modal = false;
+                        self.pending_encrypted_path = None;
                         self.password_draft.clear();
                         self.password_confirm.clear();
                         self.password_error = None;
@@ -4326,7 +4337,7 @@ pub fn save_autorecover_snapshot(doc: &Document) {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(json) = serde_json::to_string(doc) {
-        let _ = std::fs::write(path, json);
+        let _ = anvilwrite_io::atomic_fs::write_atomic(&path, json.as_bytes());
     }
 }
 
@@ -4379,7 +4390,49 @@ fn is_supported_image_path(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Windows'ta bir yerel dosya veya URI'yi `cmd.exe` kabuk ayrıştırması olmadan doğrudan `ShellExecuteW("open")` ile açar.
+#[cfg(windows)]
+pub(crate) fn open_path_or_uri_win32(target: &std::ffi::OsStr) -> bool {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    const SW_SHOWNORMAL: i32 = 1;
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: isize,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    let op_w: Vec<u16> = OsStr::new("open")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let target_w: Vec<u16> = target
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let res = unsafe {
+        ShellExecuteW(
+            0,
+            op_w.as_ptr(),
+            target_w.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    res > 32
+}
+
 /// `.webp`, `.gif`, `.ico` gibi ek görsel biçimlerini Windows WIC (`PresentationCore`) ile sessizce PNG'ye çevirir.
+/// Dosya yolları ortam değişkenleri üzerinden (`AW_WIC_SRC` / `AW_WIC_DST`) aktarılır; kabuk tırnak enjeksiyonu imkansızdır.
 fn decode_any_windows_image_to_png(path: &std::path::Path) -> Option<Vec<u8>> {
     #[cfg(windows)]
     {
@@ -4387,30 +4440,31 @@ fn decode_any_windows_image_to_png(path: &std::path::Path) -> Option<Vec<u8>> {
             return None;
         }
         use std::os::windows::process::CommandExt;
+        use std::sync::atomic::{AtomicU64, Ordering};
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        static WIC_SEQ: AtomicU64 = AtomicU64::new(1);
+        let seq = WIC_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp_png = std::env::temp_dir().join(format!(
-            "anvilwrite_wic_{}.png",
-            std::process::id()
+            "anvilwrite_wic_{}_{}.png",
+            std::process::id(),
+            seq
         ));
-        let src_esc = path.display().to_string().replace('\'', "''");
-        let dst_esc = tmp_png.display().to_string().replace('\'', "''");
-        let script = format!(
-            "Add-Type -AssemblyName PresentationCore; \
-             $uri = [Uri]::new('{src}'); \
+        const STATIC_SCRIPT: &str = "Add-Type -AssemblyName PresentationCore; \
+             $uri = [Uri]::new($env:AW_WIC_SRC); \
              $dec = [System.Windows.Media.Imaging.BitmapDecoder]::Create($uri, [System.Windows.Media.Imaging.BitmapCreateOptions]::PreservePixelFormat, [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad); \
              $enc = New-Object System.Windows.Media.Imaging.PngBitmapEncoder; \
              $enc.Frames.Add($dec.Frames[0]); \
-             $fs = [System.IO.File]::Create('{dst}'); \
-             try {{ $enc.Save($fs) }} finally {{ $fs.Close() }}",
-            src = src_esc,
-            dst = dst_esc
-        );
+             $fs = [System.IO.File]::Create($env:AW_WIC_DST); \
+             try { $enc.Save($fs) } finally { $fs.Close() }";
         let status = std::process::Command::new("powershell.exe")
             .creation_flags(CREATE_NO_WINDOW)
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+            .env("AW_WIC_SRC", path)
+            .env("AW_WIC_DST", &tmp_png)
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", STATIC_SCRIPT])
             .status()
             .ok()?;
         if !status.success() {
+            let _ = std::fs::remove_file(&tmp_png);
             return None;
         }
         let bytes = std::fs::read(&tmp_png).ok();

@@ -2040,3 +2040,587 @@ fn test_r5_odt_roundtrip_footnotes_outer_text_and_unique_ids() {
     assert_eq!(parsed_raw.footnotes.len(), 1);
     assert_eq!(parsed_raw.footnotes[0].text, "Not metni");
 }
+
+#[test]
+fn test_round6_xss_hyperlink_and_image_mime_sanitization() {
+    use anvilwrite_core::ImageBlock;
+    use anvilwrite_io::text_formats::{sanitize_hyperlink_url, sanitize_image_mime};
+
+    assert_eq!(
+        sanitize_hyperlink_url("https://example.com/path?a=1"),
+        Some("https://example.com/path?a=1")
+    );
+    assert_eq!(
+        sanitize_hyperlink_url("mailto:test@example.com"),
+        Some("mailto:test@example.com")
+    );
+    assert_eq!(sanitize_hyperlink_url("#bolum-1"), Some("#bolum-1"));
+    assert_eq!(sanitize_hyperlink_url("javascript:alert(1)"), None);
+    assert_eq!(sanitize_hyperlink_url("  JaVaScRiPt:alert(1)"), None);
+    assert_eq!(sanitize_hyperlink_url("data:text/html,<script>alert(1)</script>"), None);
+    assert_eq!(sanitize_hyperlink_url("vbscript:msgbox(1)"), None);
+
+    assert_eq!(sanitize_image_mime("image/png"), "image/png");
+    assert_eq!(sanitize_image_mime("image/jpeg"), "image/jpeg");
+    assert_eq!(sanitize_image_mime("image/gif"), "image/gif");
+    assert_eq!(sanitize_image_mime("image/webp"), "image/webp");
+    assert_eq!(sanitize_image_mime("image/svg+xml"), "image/png");
+    assert_eq!(sanitize_image_mime("text/html\" onerror=\"alert(1)"), "image/png");
+
+    let dir = tempfile::tempdir().unwrap();
+    let html_path = dir.path().join("xss_guard.html");
+    let mut doc = Document::new_blank("XSS Test", "Calibri", 11.0);
+    doc.blocks.clear();
+
+    let idx = doc.push_paragraph("", ParagraphStyle::Normal);
+    if let Some(p) = doc.blocks[idx].as_paragraph_mut() {
+        let mut bad_st = TextStyle::with_defaults("Calibri", 11.0);
+        bad_st.hyperlink = Some("javascript:alert('xss')".to_string());
+        let mut ok_st = TextStyle::with_defaults("Calibri", 11.0);
+        ok_st.hyperlink = Some("https://anvilwrite.example".to_string());
+        p.runs = vec![
+            TextRun::new("Tehlikeli", bad_st),
+            TextRun::new(" Guvenli", ok_st),
+        ];
+    }
+    let img_id = doc.alloc_id();
+    doc.blocks.push(Block::Image(ImageBlock {
+        id: img_id,
+        filename: "evil.png".to_string(),
+        mime: "image/svg+xml\" onload=\"alert(1)".to_string(),
+        bytes: vec![1, 2, 3, 4],
+        width_pt: 80.0,
+        height_pt: 60.0,
+        alignment: Alignment::Center,
+        caption: String::new(),
+        position_mode: anvilwrite_core::ImagePositionMode::Inline,
+        pos_x_pt: 0.0,
+        pos_y_pt: 0.0,
+        lock_aspect: true,
+        border_style: anvilwrite_core::ImageBorderStyle::None,
+        border_color: ColorRgb::BLACK,
+        corner_radius_pt: 0.0,
+        drop_shadow: false,
+        flip_horizontal: false,
+        flip_vertical: false,
+        rotation_deg: 0,
+        opacity: 1.0,
+    }));
+
+    save_document(&doc, &html_path).unwrap();
+    let html = std::fs::read_to_string(&html_path).unwrap();
+    assert!(!html.contains("javascript:"), "HTML çıktısında javascript: URI olmamalı!");
+    assert!(html.contains("Tehlikeli"), "Metin düz <span> olarak korunmalı!");
+    assert!(html.contains("href=\"https://anvilwrite.example\""));
+    assert!(html.contains("src=\"data:image/png;base64,"));
+    assert!(!html.contains("onload="));
+}
+
+#[test]
+fn test_round6_jagged_table_sanitize_merge_split_and_docx_load() {
+    use anvilwrite_core::{TableBlock, TableCell};
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    // 1. Doğrudan düzensiz satırlı TableBlock üzerinde paniksiz işlem
+    let mut tbl = TableBlock {
+        id: 1,
+        rows: vec![
+            vec![TableCell::default(); 4],
+            vec![TableCell::default(); 2],
+            vec![TableCell::default(); 5],
+        ],
+        header_row: false,
+        show_borders: true,
+        caption: String::new(),
+        linked_grid_source: None,
+    };
+    assert!(!tbl.merge_down(1, 3));
+    assert!(!tbl.split_cell(1, 3));
+    tbl.sanitize_merges();
+    assert_eq!(tbl.col_count(), 5);
+    assert!(tbl.rows.iter().all(|r| r.len() == 5));
+
+    // 2. Ham düzensiz `.docx` tablosu açılırken tüm satırlar normalize edilmeli
+    let dir = tempfile::tempdir().unwrap();
+    let docx_p = dir.path().join("jagged_table.docx");
+    {
+        let f = std::fs::File::create(&docx_p).unwrap();
+        let mut z = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        z.start_file("word/document.xml", opts).unwrap();
+        z.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body>
+  <w:tbl>
+    <w:tr>
+      <w:tc><w:p><w:r><w:t>A1</w:t></w:r></w:p></w:tc>
+      <w:tc><w:p><w:r><w:t>B1</w:t></w:r></w:p></w:tc>
+    </w:tr>
+    <w:tr>
+      <w:tc><w:p><w:r><w:t>A2</w:t></w:r></w:p></w:tc>
+      <w:tc><w:p><w:r><w:t>B2</w:t></w:r></w:p></w:tc>
+      <w:tc><w:p><w:r><w:t>C2</w:t></w:r></w:p></w:tc>
+      <w:tc><w:p><w:r><w:t>D2</w:t></w:r></w:p></w:tc>
+    </w:tr>
+  </w:tbl>
+</w:body></w:document>"#,
+        )
+        .unwrap();
+        z.finish().unwrap();
+    }
+    let loaded = open_document(&docx_p).unwrap();
+    let t = loaded.blocks[0].as_table().expect("Tablo okunmalı");
+    assert_eq!(t.rows.len(), 2);
+    assert_eq!(t.rows[0].len(), 4);
+    assert_eq!(t.rows[1].len(), 4);
+    assert_eq!(t.rows[1][3].text, "D2");
+}
+
+#[test]
+fn test_round6_atomic_fs_write_and_error_preserves_target() {
+    use anvilwrite_io::atomic_fs::{write_atomic, write_atomic_with};
+    use std::io::Write;
+
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("kritik.txt");
+    write_atomic(&target, b"ilk surum").unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"ilk surum");
+
+    // Yazım ortasında hata oluşursa hedef dosya bozulmadan korunmalı ve .tmp artığı kalmamalı
+    let res: Result<(), std::io::Error> = write_atomic_with(&target, |f| {
+        f.write_all(b"yarim kalan bozuk veri")?;
+        Err(std::io::Error::new(std::io::ErrorKind::Other, "simule cokme"))
+    });
+    assert!(res.is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), b"ilk surum");
+
+    // Başarılı atomik güncelleme
+    write_atomic(&target, b"ikinci surum").unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"ikinci surum");
+    let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().collect();
+    assert_eq!(entries.len(), 1, "Geçici .tmp dosyası temizlenmiş olmalı!");
+}
+
+#[test]
+fn test_round6_zip_bomb_entry_limit_rejected() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    let dir = tempfile::tempdir().unwrap();
+    let bomb_docx = dir.path().join("bomb.docx");
+    {
+        let f = std::fs::File::create(&bomb_docx).unwrap();
+        let mut z = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        z.start_file("word/document.xml", opts).unwrap();
+        // 33 MiB tekrarlanan boşluk (~35 KB sıkıştırılmış boyut, 32 MiB sınırını aşar!)
+        let chunk = vec![b' '; 1024 * 1024];
+        for _ in 0..33 {
+            z.write_all(&chunk).unwrap();
+        }
+        z.finish().unwrap();
+    }
+    let err = open_document(&bomb_docx).unwrap_err();
+    assert!(
+        err.to_string().contains("boyut sınırı"),
+        "Beklenmeyen hata: {}",
+        err
+    );
+
+    let bomb_odt = dir.path().join("bomb.odt");
+    {
+        let f = std::fs::File::create(&bomb_odt).unwrap();
+        let mut z = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        z.start_file("content.xml", opts).unwrap();
+        let chunk = vec![b' '; 1024 * 1024];
+        for _ in 0..33 {
+            z.write_all(&chunk).unwrap();
+        }
+        z.finish().unwrap();
+    }
+    let odt_err = open_document(&bomb_odt).unwrap_err();
+    assert!(
+        odt_err.to_string().contains("boyut sınırı"),
+        "ODT ZIP bombası reddedilmeli: {}",
+        odt_err
+    );
+}
+
+#[test]
+fn test_round6_nested_table_and_txbx_content_preserve_outer() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    let dir = tempfile::tempdir().unwrap();
+    let docx_p = dir.path().join("nested_tbl_and_txbx.docx");
+    {
+        let f = std::fs::File::create(&docx_p).unwrap();
+        let mut z = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        z.start_file("word/document.xml", opts).unwrap();
+        z.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+<w:body>
+  <w:p>
+    <w:r><w:t>Dis paragraf basi </w:t></w:r>
+    <w:r><w:drawing><wps:txbx><w:txbxContent><w:p><w:r><w:t>Metin kutusu icerigi</w:t></w:r></w:p></w:txbxContent></wps:txbx></w:drawing></w:r>
+    <w:r><w:t>ve dis paragraf sonu</w:t></w:r>
+  </w:p>
+  <w:tbl>
+    <w:tr>
+      <w:tc>
+        <w:p><w:r><w:t>Dis Hucre 1</w:t></w:r></w:p>
+        <w:tbl>
+          <w:tr>
+            <w:tc><w:p><w:r><w:t>Ic A</w:t></w:r></w:p></w:tc>
+            <w:tc><w:p><w:r><w:t>Ic B</w:t></w:r></w:p></w:tc>
+          </w:tr>
+        </w:tbl>
+      </w:tc>
+      <w:tc><w:p><w:r><w:t>Dis Hucre 2</w:t></w:r></w:p></w:tc>
+    </w:tr>
+  </w:tbl>
+</w:body></w:document>"#,
+        )
+        .unwrap();
+        z.finish().unwrap();
+    }
+
+    let loaded = open_document(&docx_p).unwrap();
+    let outer_p = loaded
+        .blocks
+        .iter()
+        .find_map(|b| b.as_paragraph())
+        .expect("Dış paragraf korunmalı");
+    assert_eq!(
+        outer_p.plain_text(),
+        "Dis paragraf basi ve dis paragraf sonu",
+        "txbxContent dış paragrafı bozmamalı!"
+    );
+    assert!(
+        loaded
+            .blocks
+            .iter()
+            .filter_map(|b| b.as_paragraph())
+            .any(|p| p.plain_text().contains("Metin kutusu icerigi")),
+        "Metin kutusu içeriği de kaybolmamalı!"
+    );
+    let tbl = loaded
+        .blocks
+        .iter()
+        .find_map(|b| b.as_table())
+        .expect("Dış tablo korunmalı");
+    assert_eq!(tbl.rows.len(), 1);
+    assert_eq!(tbl.rows[0].len(), 2);
+    assert!(tbl.rows[0][0].text.contains("Dis Hucre 1"));
+    assert!(tbl.rows[0][0].text.contains("Ic A | Ic B"));
+    assert_eq!(tbl.rows[0][1].text, "Dis Hucre 2");
+}
+
+#[test]
+fn test_round6_pdf_math_symbols_preserved() {
+    use anvilwrite_core::EquationBlock;
+    use anvilwrite_io::pdf_writer::pdf_math_ascii_fallback;
+
+    let expr = "f\u{0302}(ω) = ∫ φ·ρ·τ·ψ ∀x ∃y ⊂ ∪ ∩ ∇ eⁱ⁻⁶ + x₃₉ₐₑₒₓ";
+    let mapped = pdf_math_ascii_fallback(expr);
+    for expected in [
+        "f^", "omega", "INT", "phi", "rho", "tau", "psi", "forall", "exists", "subset", "U",
+        "cap", "nabla", "^i", "^-", "^6", "_3", "_9", "_a", "_e", "_o", "_x",
+    ] {
+        assert!(
+            mapped.contains(expected),
+            "PDF matematik dönüşümünde '{}' eksik! çıktı={}",
+            expected,
+            mapped
+        );
+    }
+
+    // Tüm hazır denklem şablonları PDF çıktısında sessizce boşluğa düşmeden görünmeli
+    let dir = tempfile::tempdir().unwrap();
+    let pdf_path = dir.path().join("math_symbols.pdf");
+    let mut doc = Document::new_blank("Matematik", "Calibri", 11.0);
+    doc.blocks.clear();
+    let eq_id = doc.alloc_id();
+    doc.blocks.push(Block::Equation(EquationBlock {
+        id: eq_id,
+        latex: r"\hat{f}(\omega) = \int_{-\infty}^{\infty} f(t) e^{-i\omega t} dt".to_string(),
+        label: "Fourier".to_string(),
+        display_centered: true,
+    }));
+    save_document(&doc, &pdf_path).unwrap();
+    let pdf_bytes = std::fs::read(&pdf_path).unwrap();
+    let pdf_str = String::from_utf8_lossy(&pdf_bytes);
+    assert!(pdf_str.contains("omega"), "PDF Fourier denkleminde omega korunmalı");
+    assert!(pdf_str.contains("INT"), "PDF Fourier denkleminde INT korunmalı");
+    assert!(pdf_str.contains("f^"), "PDF Fourier denkleminde f^ korunmalı");
+}
+
+#[test]
+fn test_round6_rtf_uc0_plain_and_surrogate_pairs() {
+    let dir = tempfile::tempdir().unwrap();
+    let rtf_path = dir.path().join("uc0_plain_surrogate.rtf");
+    // \uc0 sonrası \u287 (ğ) hemen ardından gelen 'X' harfini yutmamalı;
+    // \plain kalın/italik stili sıfırlamalı;
+    // UTF-16 vekil çifti \u-10179?\u-8704? (0xD83D 0xDE00) => U+1F600 (😀) çözülmeli!
+    let raw_rtf = b"{\\rtf1\\ansi\\ansicpg1254\\uc0\\u287X {\\b\\i Kalin\\plain Duz} \\uc1\\u-10179?\\u-8704?\\par}";
+    std::fs::write(&rtf_path, raw_rtf).unwrap();
+
+    let loaded = open_document(&rtf_path).unwrap();
+    let p = loaded.blocks[0].as_paragraph().unwrap();
+    let txt = p.plain_text();
+    assert!(txt.contains("ğX"), "\\uc0 sonraki 'X' karakteri korunmalı: {:?}", txt);
+    assert!(txt.contains("😀"), "UTF-16 vekil çifti 😀 olarak çözülmeli: {:?}", txt);
+    let plain_run = p
+        .runs
+        .iter()
+        .find(|r| r.text.contains("Duz"))
+        .expect("'Duz' run bulunmalı");
+    assert!(!plain_run.style.bold && !plain_run.style.italic, "\\plain stili sıfırlamalı");
+
+    // Yazıcıda da BMP dışı emoji gidiş-dönüş (roundtrip) korunmalı
+    let rt_path = dir.path().join("emoji_rt.rtf");
+    let mut doc = Document::new_blank("Emoji", "Calibri", 11.0);
+    doc.blocks.clear();
+    doc.push_paragraph("Merhaba 🚀 AnvilWrite", ParagraphStyle::Normal);
+    save_document(&doc, &rt_path).unwrap();
+    let reloaded = open_document(&rt_path).unwrap();
+    assert_eq!(reloaded.blocks[0].as_paragraph().unwrap().plain_text(), "Merhaba 🚀 AnvilWrite");
+}
+
+#[test]
+fn test_round6_mail_merge_multiline_csv_no_chained_sub_and_footnotes() {
+    use anvilwrite_core::{
+        merge_all_rows_into_document, merge_document_for_row, MailMergeData, Watermark,
+    };
+
+    let csv = "Ad,Soyad,Adres\r\n\"{{Soyad}}\",\"Kaya\",\"Satir 1\r\nSatir \"\"2\"\"\"\r\n\"Ayse\",\"Yilmaz\",\"Ankara\"\r\n";
+    let data = MailMergeData::parse_csv(csv);
+    assert_eq!(data.headers, vec!["Ad", "Soyad", "Adres"]);
+    assert_eq!(data.rows.len(), 2);
+    assert_eq!(data.rows[0][0], "{{Soyad}}");
+    assert_eq!(data.rows[0][2], "Satir 1\nSatir \"2\"");
+
+    let mut tpl = Document::new_blank("Mektup {{Ad}}", "Calibri", 11.0);
+    tpl.blocks.clear();
+    let p_idx = tpl.push_paragraph("Sayin {{Ad}} {{Soyad}} — {{Adres}}", ParagraphStyle::Normal);
+    let p_id = tpl.blocks[p_idx].as_paragraph().unwrap().id;
+    tpl.add_footnote(p_id, "Dipnot: {{Soyad}}".to_string());
+    tpl.add_endnote(p_idx, "Sonnot: {{Ad}}".to_string());
+    tpl.page_setup.watermark = Some(Watermark::preset("OZEL {{Soyad}}"));
+
+    let single = merge_document_for_row(&tpl, &data, 0);
+    // Zincirleme ikame OLMAMALI: Ad="{{Soyad}}" iken çıktı "{{Soyad}} Kaya" olmalı ("Kaya Kaya" DEĞİL!)
+    let merged_text = single.blocks[0].as_paragraph().unwrap().plain_text();
+    assert!(
+        merged_text.starts_with("Sayin {{Soyad}} Kaya — Satir 1\nSatir \"2\""),
+        "Zincirleme ikame olmamalı! çıktı={:?}",
+        merged_text
+    );
+    assert_eq!(single.footnotes[0].text, "Dipnot: Kaya");
+    assert_eq!(single.endnotes[0].text, "Sonnot: {{Soyad}}");
+    assert_eq!(single.page_setup.watermark.as_ref().unwrap().text, "OZEL Kaya");
+
+    // Tüm satırları birleştirince dipnot ve sonnotlar da yeni paragraf kimliklerine yeniden eşlenerek birleşmeli
+    let all = merge_all_rows_into_document(&tpl, &data);
+    assert_eq!(all.footnotes.len(), 2);
+    assert_eq!(all.endnotes.len(), 2);
+    assert_eq!(all.footnotes[1].text, "Dipnot: Yilmaz");
+    assert_eq!(all.endnotes[1].text, "Sonnot: Ayse");
+    assert_ne!(
+        all.footnotes[0].paragraph_id, all.footnotes[1].paragraph_id,
+        "2. kaydın dipnotu kendi paragrafına yeniden eşlenmeli!"
+    );
+}
+
+#[test]
+fn test_round6_nan_infinity_charts_100pct_svg_pie_and_docx_nan_floats() {
+    use anvilwrite_core::{ChartBlock, ChartKind};
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    let dir = tempfile::tempdir().unwrap();
+    let html_p = dir.path().join("pie_100_and_nan.html");
+    let pdf_p = dir.path().join("pie_100_and_nan.pdf");
+    let docx_p = dir.path().join("pie_100_and_nan.docx");
+
+    let mut doc = Document::new_blank("Grafik Testi", "Calibri", 11.0);
+    doc.blocks.clear();
+    let id1 = doc.alloc_id();
+    doc.blocks.push(Block::Chart(ChartBlock {
+        id: id1,
+        kind: ChartKind::Pie,
+        title: "Tek Dilim %100".to_string(),
+        categories: vec!["Tümü".to_string(), "Boş".to_string()],
+        values: vec![100.0, f64::NAN],
+        caption: String::new(),
+    }));
+    let id2 = doc.alloc_id();
+    doc.blocks.push(Block::Chart(ChartBlock {
+        id: id2,
+        kind: ChartKind::Bar,
+        title: "Sonsuz Veri".to_string(),
+        categories: vec!["A".to_string(), "B".to_string()],
+        values: vec![f64::INFINITY, f64::NEG_INFINITY],
+        caption: String::new(),
+    }));
+
+    save_document(&doc, &html_p).unwrap();
+    save_document(&doc, &pdf_p).unwrap();
+    save_document(&doc, &docx_p).unwrap();
+
+    let html = std::fs::read_to_string(&html_p).unwrap();
+    assert!(!html.contains("NaN") && !html.contains("inf"), "HTML SVG'de NaN/inf olmamalı!");
+    assert!(
+        html.contains("<circle cx=\"145.0\" cy=\"100.0\" r=\"74.0\""),
+        "100% tek dilim pasta grafiği dejenere yay yerine <circle> üretmeli!"
+    );
+
+    let pdf_bytes = std::fs::read(&pdf_p).unwrap();
+    let pdf_str = String::from_utf8_lossy(&pdf_bytes);
+    assert!(!pdf_str.contains("NaN"), "PDF akışında NaN olmamalı!");
+
+    // NaN/Infinity float içeren bozuk `.docx` XML'i güvenle yüklenmeli
+    let bad_float_docx = dir.path().join("bad_floats.docx");
+    {
+        let f = std::fs::File::create(&bad_float_docx).unwrap();
+        let mut z = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        z.start_file("word/document.xml", opts).unwrap();
+        z.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body>
+  <w:p>
+    <w:pPr><w:spacing w:before="NaN" w:after="inf" w:line="NaN"/><w:ind w:left="inf" w:firstLine="-inf"/></w:pPr>
+    <w:r><w:rPr><w:sz w:val="NaN"/></w:rPr><w:t>Temiz</w:t></w:r>
+  </w:p>
+  <w:sectPr><w:pgMar w:top="NaN" w:bottom="inf" w:left="NaN" w:right="-inf"/></w:sectPr>
+</w:body></w:document>"#,
+        )
+        .unwrap();
+        z.finish().unwrap();
+    }
+    let loaded = open_document(&bad_float_docx).unwrap();
+    let p = loaded.blocks[0].as_paragraph().unwrap();
+    assert!(p.space_before_pt.is_finite() && p.space_after_pt.is_finite() && p.line_spacing.is_finite());
+    assert!(p.indent_left_pt.is_finite() && p.first_line_indent_pt.is_finite());
+    assert!(p.runs[0].style.font_size.is_finite());
+    assert!(loaded.page_setup.margins.top_mm.is_finite());
+}
+
+#[test]
+fn test_round6_docx_empty_first_footer_comment_anchors_and_multi_image_para() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    let tiny_png: Vec<u8> = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0x60,
+        0x60, 0xF8, 0x0F, 0x00, 0x01, 0x04, 0x01, 0x00, 0x05, 0xFE, 0x02, 0xFE, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    let dir = tempfile::tempdir().unwrap();
+    let docx_p = dir.path().join("footer_comment_multiimg.docx");
+    {
+        let f = std::fs::File::create(&docx_p).unwrap();
+        let mut z = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        z.start_file("word/_rels/document.xml.rels", opts).unwrap();
+        z.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId10" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/img1.png"/>
+  <Relationship Id="rId11" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/img2.png"/>
+</Relationships>"#,
+        )
+        .unwrap();
+        z.start_file("word/media/img1.png", opts).unwrap();
+        z.write_all(&tiny_png).unwrap();
+        z.start_file("word/media/img2.png", opts).unwrap();
+        z.write_all(&tiny_png).unwrap();
+        // Boş ilk sayfa altbilgisi (footer1.xml) + gerçek altbilgi (footer2.xml)
+        z.start_file("word/footer1.xml", opts).unwrap();
+        z.write_all(br#"<?xml version="1.0" encoding="UTF-8"?><w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p/></w:ftr>"#).unwrap();
+        z.start_file("word/footer2.xml", opts).unwrap();
+        z.write_all(br#"<?xml version="1.0" encoding="UTF-8"?><w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Gercek Altbilgi</w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>2</w:t></w:r></w:fldSimple></w:p></w:ftr>"#).unwrap();
+        z.start_file("word/comments.xml", opts).unwrap();
+        z.write_all(br#"<?xml version="1.0" encoding="UTF-8"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="7" w:author="Denetci" w:date="2026-12-24"><w:p><w:r><w:t>Ikinci paragraf yorumu</w:t></w:r></w:p></w:comment></w:comments>"#).unwrap();
+        z.start_file("word/document.xml", opts).unwrap();
+        z.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<w:body>
+  <w:p><w:r><w:t>Birinci paragraf</w:t></w:r></w:p>
+  <w:p><w:commentRangeStart w:id="7"/><w:r><w:t>Ikinci paragraf</w:t></w:r><w:commentRangeEnd w:id="7"/></w:p>
+  <w:p>
+    <w:r><w:drawing><a:blip r:embed="rId10"/></w:drawing></w:r>
+    <w:r><w:drawing><a:blip r:embed="rId11"/></w:drawing></w:r>
+    <w:r><w:br w:type="page"/></w:r>
+  </w:p>
+</w:body></w:document>"#,
+        )
+        .unwrap();
+        z.finish().unwrap();
+    }
+
+    let loaded = open_document(&docx_p).unwrap();
+    assert_eq!(loaded.page_setup.footer_text, "Gercek Altbilgi");
+    assert!(loaded.page_setup.show_page_numbers);
+
+    let p0_id = loaded.blocks[0].as_paragraph().unwrap().id;
+    let p1_id = loaded.blocks[1].as_paragraph().unwrap().id;
+    assert_eq!(loaded.comments.len(), 1);
+    assert_eq!(loaded.comments[0].paragraph_id, p1_id);
+    assert_ne!(loaded.comments[0].paragraph_id, p0_id);
+
+    let img_count = loaded
+        .blocks
+        .iter()
+        .filter(|b| matches!(b, Block::Image(_)))
+        .count();
+    assert_eq!(img_count, 2, "Aynı paragraftaki her iki görsel de korunmalı!");
+    assert!(
+        loaded.blocks.iter().any(|b| matches!(b, Block::PageBreak)),
+        "Görselli paragraftaki sayfa sonu korunmalı!"
+    );
+}
+
+#[test]
+fn test_round6_markdown_heading_no_redundant_bold_and_table_pipe_escape() {
+    let dir = tempfile::tempdir().unwrap();
+    let md_path = dir.path().join("md_escape.md");
+
+    let mut doc = Document::new_blank("MD Test", "Calibri", 11.0);
+    doc.blocks.clear();
+    let h_idx = doc.push_paragraph("Ana Baslik", ParagraphStyle::Title);
+    if let Some(p) = doc.blocks[h_idx].as_paragraph_mut() {
+        p.runs[0].style.bold = true;
+    }
+    let t_idx = doc.insert_table_after(h_idx, 2, 2);
+    if let Some(tbl) = doc.blocks[t_idx].as_table_mut() {
+        tbl.rows[0][0].text = "A | B".to_string();
+        tbl.rows[0][1].text = "Satir 1\nSatir 2".to_string();
+        tbl.rows[1][0].text = "x|y".to_string();
+        tbl.rows[1][1].text = "ok".to_string();
+    }
+
+    save_document(&doc, &md_path).unwrap();
+    let md = std::fs::read_to_string(&md_path).unwrap();
+    assert!(md.contains("# Ana Baslik\n"), "Başlık gereksiz ** ile sarılmamalı: {}", md);
+    assert!(!md.contains("# **Ana Baslik**"));
+    assert!(md.contains("A \\| B"), "Tablo hücresindeki | kaçırılmalı: {}", md);
+    assert!(md.contains("x\\|y"), "Tablo hücresindeki | kaçırılmalı: {}", md);
+    assert!(md.contains("Satir 1<br>Satir 2"), "Tablo hücresindeki yeni satır <br> olmalı: {}", md);
+}

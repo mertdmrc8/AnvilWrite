@@ -1,9 +1,13 @@
-//! MS Word "Postalar / Adres Mektup Birleştirme" (Mail Merge) motoru.
+//! Postalar / Adres Mektup Birleştirme (Mail Merge) motoru.
 //!
-//! - CSV (virgül `,` veya Türkçe Excel noktalı virgül `;` ayırıcılı) veri kaynağı okuyucu.
-//! - Belgedeki `«AlanAdı»` veya `{{AlanAdı}}` yer tutucularını her kayıt için run stillerini
-//!   bozmadan doldurur.
-//! - Tek kayıt önizlemesi veya tüm kayıtları sayfa sonlarıyla tek belgede birleştirme desteği.
+//! - RFC 4180 uyumlu CSV (virgül `,` veya noktalı virgül `;` ayırıcılı, çok satırlı tırnaklı alan
+//!   ve kaçışlı `""` destekli) veri kaynağı okuyucu.
+//! - Belgedeki `«AlanAdı»` veya `{{AlanAdı}}` yer tutucularını tek geçişli tarayıcıyla (zincirleme
+//!   ikame olmadan) run stillerini bozmadan doldurur.
+//! - Dipnotlar, sonnotlar, filigran ve üst/alt bilgiler dahil tüm kayıtları sayfa sonlarıyla tek
+//!   belgede birleştirir.
+
+use std::collections::HashMap;
 
 use crate::document::{Block, Document};
 
@@ -51,25 +55,20 @@ impl MailMergeData {
         }
     }
 
-    /// CSV metnini (`,` veya Türkçe Excel `;` ayırıcılı, tırnaklı alan destekli) ayrıştırır.
+    /// RFC 4180 uyumlu CSV metnini (`,` veya `;` ayırıcılı, çok satırlı tırnaklı alanlar ve `""` destekli) ayrıştırır.
     pub fn parse_csv(csv_text: &str) -> Self {
-        let cleaned = csv_text
-            .trim_start_matches('\u{FEFF}')
-            .replace("\r\n", "\n");
-        let mut lines = cleaned.lines().filter(|l| !l.trim().is_empty());
-        let Some(header_line) = lines.next() else {
+        let cleaned = csv_text.trim_start_matches('\u{FEFF}');
+        let delim = detect_csv_delimiter(cleaned);
+        let records = parse_csv_records(cleaned, delim);
+        let mut iter = records
+            .into_iter()
+            .filter(|rec| !rec.iter().all(|c| c.trim().is_empty()));
+        let Some(headers) = iter.next() else {
             return Self::default();
         };
-        let delim = if header_line.matches(';').count() > header_line.matches(',').count() {
-            ';'
-        } else {
-            ','
-        };
-        let headers = parse_csv_line(header_line, delim);
         let col_count = headers.len();
         let mut rows = Vec::new();
-        for line in lines {
-            let mut vals = parse_csv_line(line, delim);
+        for mut vals in iter {
             vals.resize(col_count, String::new());
             rows.push(vals);
         }
@@ -81,52 +80,216 @@ impl MailMergeData {
     }
 }
 
-fn parse_csv_line(line: &str, delim: char) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
+/// İlk tırnak-dışı satırdaki `;` ve `,` sayısını karşılaştırarak ayırıcı karakteri belirler.
+fn detect_csv_delimiter(input: &str) -> char {
     let mut in_quotes = false;
-    let chars: Vec<char> = line.chars().collect();
-    let mut i = 0;
+    let mut semis = 0usize;
+    let mut commas = 0usize;
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_quotes {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                } else {
+                    in_quotes = false;
+                }
+            }
+        } else {
+            match c {
+                '"' => in_quotes = true,
+                '\r' | '\n' => {
+                    if semis > 0 || commas > 0 {
+                        break;
+                    }
+                }
+                ';' => semis += 1,
+                ',' => commas += 1,
+                _ => {}
+            }
+        }
+    }
+    if semis > commas {
+        ';'
+    } else {
+        ','
+    }
+}
+
+/// Tek geçişli RFC 4180 CSV kayıt ayrıştırıcısı (çok satırlı tırnaklı alanları ve `""` kaçışlarını korur).
+fn parse_csv_records(input: &str, delim: char) -> Vec<Vec<String>> {
+    let mut records: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut was_quoted = false;
+    let mut saw_any_char_in_row = false;
+
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0usize;
+
+    let finish_field = |row: &mut Vec<String>, field: &mut String, was_quoted: &mut bool| {
+        let taken = std::mem::take(field);
+        if *was_quoted {
+            row.push(taken);
+        } else {
+            row.push(taken.trim().to_string());
+        }
+        *was_quoted = false;
+    };
+
     while i < chars.len() {
         let c = chars[i];
         if in_quotes {
             if c == '"' {
                 if i + 1 < chars.len() && chars[i + 1] == '"' {
-                    cur.push('"');
+                    field.push('"');
                     i += 2;
                     continue;
                 }
                 in_quotes = false;
+            } else if c == '\r' {
+                if i + 1 < chars.len() && chars[i + 1] == '\n' {
+                    i += 1;
+                }
+                field.push('\n');
             } else {
-                cur.push(c);
+                field.push(c);
             }
-        } else if c == '"' {
+        } else if c == '"' && field.trim().is_empty() && !was_quoted {
+            field.clear();
             in_quotes = true;
+            was_quoted = true;
+            saw_any_char_in_row = true;
         } else if c == delim {
-            out.push(std::mem::take(&mut cur).trim().to_string());
+            finish_field(&mut row, &mut field, &mut was_quoted);
+            saw_any_char_in_row = true;
+        } else if c == '\r' || c == '\n' {
+            if c == '\r' && i + 1 < chars.len() && chars[i + 1] == '\n' {
+                i += 1;
+            }
+            if saw_any_char_in_row || !field.is_empty() || !row.is_empty() {
+                finish_field(&mut row, &mut field, &mut was_quoted);
+                records.push(std::mem::take(&mut row));
+                saw_any_char_in_row = false;
+            }
         } else {
-            cur.push(c);
+            field.push(c);
+            saw_any_char_in_row = true;
         }
         i += 1;
     }
-    out.push(cur.trim().to_string());
-    out
+
+    if saw_any_char_in_row || !field.is_empty() || !row.is_empty() {
+        finish_field(&mut row, &mut field, &mut was_quoted);
+        records.push(row);
+    }
+
+    records
 }
 
+/// Tek geçişli yer tutucu tarayıcısı (`«Alan»` ve `{{Alan}}`):
+/// Bir alanın değeri başka bir `{{DiğerAlan}}` yer tutucusu içerse bile zincirleme ikame YAPMAZ!
 fn replace_fields_in_str(s: &str, headers: &[String], row: &[String]) -> String {
-    let mut out = s.to_string();
+    if headers.is_empty() || (!s.contains('«') && !s.contains("{{")) {
+        return s.to_string();
+    }
+    let mut map: HashMap<&str, &str> = HashMap::with_capacity(headers.len());
     for (idx, h) in headers.iter().enumerate() {
         let val = row.get(idx).map(String::as_str).unwrap_or("");
-        let g1 = format!("«{}»", h);
-        let g2 = format!("{{{{{}}}}}", h);
-        if out.contains(&g1) {
-            out = out.replace(&g1, val);
-        }
-        if out.contains(&g2) {
-            out = out.replace(&g2, val);
+        map.entry(h.as_str()).or_insert(val);
+    }
+
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0usize;
+    let bytes = s.as_bytes();
+    while i < bytes.len() {
+        let rest = &s[i..];
+        if rest.starts_with("{{") {
+            let after_open = &rest[2..];
+            if let Some(close_rel) = after_open.find("}}") {
+                let candidate = &after_open[..close_rel];
+                if !candidate.contains("{{") {
+                    if let Some(&val) = map.get(candidate) {
+                        out.push_str(val);
+                        i += 2 + close_rel + 2;
+                        continue;
+                    }
+                }
+            }
+            out.push_str("{{");
+            i += 2;
+        } else if rest.starts_with('«') {
+            let open_len = '«'.len_utf8();
+            let after_open = &rest[open_len..];
+            if let Some(close_rel) = after_open.find('»') {
+                let candidate = &after_open[..close_rel];
+                if !candidate.contains('«') {
+                    if let Some(&val) = map.get(candidate) {
+                        out.push_str(val);
+                        i += open_len + close_rel + '»'.len_utf8();
+                        continue;
+                    }
+                }
+            }
+            out.push('«');
+            i += open_len;
+        } else if let Some(ch) = rest.chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
         }
     }
     out
+}
+
+/// Bir yer tutucunun (`{{...}}` veya `«...»`) birden fazla run sınırına bölünüp bölünmediğini kontrol eder.
+fn has_placeholder_split_across_runs(runs: &[crate::TextRun]) -> bool {
+    if runs.len() <= 1 {
+        return false;
+    }
+    let mut in_curly = false;
+    let mut in_guillemet = false;
+    let mut prev_ended_with_brace = false;
+    let mut prev_ended_with_close_brace = false;
+    for run in runs {
+        let t = run.text.as_str();
+        if prev_ended_with_brace && t.starts_with('{') {
+            return true;
+        }
+        if prev_ended_with_close_brace && t.starts_with('}') && in_curly {
+            return true;
+        }
+        let bytes = t.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let rest = &t[i..];
+            if rest.starts_with("{{") {
+                in_curly = true;
+                i += 2;
+            } else if rest.starts_with("}}") {
+                in_curly = false;
+                i += 2;
+            } else if rest.starts_with('«') {
+                in_guillemet = true;
+                i += '«'.len_utf8();
+            } else if rest.starts_with('»') {
+                in_guillemet = false;
+                i += '»'.len_utf8();
+            } else if let Some(ch) = rest.chars().next() {
+                i += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if in_curly || in_guillemet {
+            return true;
+        }
+        prev_ended_with_brace = t.ends_with('{');
+        prev_ended_with_close_brace = t.ends_with('}');
+    }
+    false
 }
 
 /// Şablon belgeyi tek bir alıcı satırıyla birleştirip yeni belge döndürür (run stilleri korunur!).
@@ -144,19 +307,24 @@ pub fn merge_document_for_row(
         replace_fields_in_str(&out.page_setup.header_text, &data.headers, row);
     out.page_setup.footer_text =
         replace_fields_in_str(&out.page_setup.footer_text, &data.headers, row);
+    if let Some(wm) = out.page_setup.watermark.as_mut() {
+        wm.text = replace_fields_in_str(&wm.text, &data.headers, row);
+    }
 
     for block in &mut out.blocks {
         match block {
             Block::Paragraph(p) => {
-                for run in &mut p.runs {
-                    run.text = replace_fields_in_str(&run.text, &data.headers, row);
-                }
-                // Yer tutucu (`«Ad»` / `{{Ad}}`) birden fazla run'a bölünmüşse birleştirilmiş metin üzerinde değiştir!
-                let combined = p.plain_text();
-                if combined.contains('«') || combined.contains("{{") {
+                // Tek geçişli ikame: yer tutucu run sınırına bölünmüşse tek seferde birleşik metin
+                // üzerinde, bölünmemişse her run üzerinde tek kez değiştir (asla ikinci kez tarama!).
+                if has_placeholder_split_across_runs(&p.runs) {
+                    let combined = p.plain_text();
                     let replaced = replace_fields_in_str(&combined, &data.headers, row);
                     if replaced != combined {
                         p.sync_plain_text_smart(replaced);
+                    }
+                } else {
+                    for run in &mut p.runs {
+                        run.text = replace_fields_in_str(&run.text, &data.headers, row);
                     }
                 }
             }
@@ -189,6 +357,13 @@ pub fn merge_document_for_row(
             Block::PageBreak | Block::HorizontalRule => {}
         }
     }
+
+    for f in &mut out.footnotes {
+        f.text = replace_fields_in_str(&f.text, &data.headers, row);
+    }
+    for e in &mut out.endnotes {
+        e.text = replace_fields_in_str(&e.text, &data.headers, row);
+    }
     out
 }
 
@@ -203,10 +378,16 @@ pub fn merge_all_rows_into_document(template: &Document, data: &MailMergeData) -
     for r_idx in 1..data.rows.len() {
         let one = merge_document_for_row(template, data, r_idx);
         combined.blocks.push(Block::PageBreak);
+        let mut para_id_map: HashMap<u64, u64> = HashMap::new();
         for mut b in one.blocks {
-            // Benzersiz blok kimlikleri ata
+            // Benzersiz blok kimlikleri ata ve paragraf kimlik eşlemesini kaydet
             match &mut b {
-                Block::Paragraph(p) => p.id = combined.alloc_id(),
+                Block::Paragraph(p) => {
+                    let old_id = p.id;
+                    let new_id = combined.alloc_id();
+                    p.id = new_id;
+                    para_id_map.insert(old_id, new_id);
+                }
                 Block::Table(t) => t.id = combined.alloc_id(),
                 Block::Image(im) => im.id = combined.alloc_id(),
                 Block::Callout(cb) => cb.id = combined.alloc_id(),
@@ -216,6 +397,23 @@ pub fn merge_all_rows_into_document(template: &Document, data: &MailMergeData) -
                 Block::PageBreak | Block::HorizontalRule => {}
             }
             combined.blocks.push(b);
+        }
+        let fallback_pid = para_id_map.values().next().copied().unwrap_or(1);
+        for mut f in one.footnotes {
+            f.id = combined.alloc_id();
+            f.paragraph_id = para_id_map
+                .get(&f.paragraph_id)
+                .copied()
+                .unwrap_or(fallback_pid);
+            combined.footnotes.push(f);
+        }
+        for mut e in one.endnotes {
+            e.id = combined.alloc_id();
+            e.paragraph_id = para_id_map
+                .get(&e.paragraph_id)
+                .copied()
+                .unwrap_or(fallback_pid);
+            combined.endnotes.push(e);
         }
     }
     combined

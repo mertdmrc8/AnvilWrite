@@ -2515,7 +2515,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
         save_version_snapshot_to_dir, MAX_VERSION_SNAPSHOTS,
     };
 
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.1");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.2");
 
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -2716,7 +2716,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
 
 #[test]
 fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_and_spellcheck() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.1");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.2");
     let dir = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -3031,7 +3031,7 @@ fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_an
 
 #[test]
 fn test_v310_spellcheck_sentence_context_and_plain_export_warning() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.1");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.2");
     let dir = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -3265,4 +3265,106 @@ fn test_r5_spellcheck_turkish_proper_nouns_and_shortcut_isolation() {
         "park_active_into boş adsız sekmeyi kirli olarak saklamamalı!"
     );
     let _ = Block::PageBreak;
+}
+
+#[test]
+fn test_round6_updater_allowlist_pe_validation_and_unsaved_guard() {
+    use crate::updater::{
+        is_allowed_download_url, is_allowed_final_host, validate_pe_installer, UpdateEvent,
+        MIN_INSTALLER_BYTES,
+    };
+
+    // 1. İndirme URL ve yönlendirme sonrası alan adı izin listesi
+    assert!(is_allowed_download_url(
+        "https://github.com/mertdmrc8/AnvilWrite/releases/download/v3.10.2/AnvilWrite-Setup-v3.10.2.exe"
+    ));
+    assert!(!is_allowed_download_url(
+        "https://evil.example.com/AnvilWrite-Setup.exe"
+    ));
+    assert!(!is_allowed_download_url(
+        "http://github.com/mertdmrc8/AnvilWrite/releases/download/v3.10.2/a.exe"
+    ));
+    assert!(is_allowed_final_host("https://github.com/mertdmrc8/AnvilWrite"));
+    assert!(is_allowed_final_host(
+        "https://objects.githubusercontent.com/github-production-release-asset/123"
+    ));
+    assert!(is_allowed_final_host(
+        "https://release-assets.githubusercontent.com/abc"
+    ));
+    assert!(!is_allowed_final_host("https://evilgithub.com/file.exe"));
+    assert!(!is_allowed_final_host(
+        "https://githubusercontent.com.evil.com/file.exe"
+    ));
+    assert!(!is_allowed_final_host("http://objects.githubusercontent.com/file.exe"));
+
+    // 2. PE 'MZ' başlığı ve minimum 64 KiB boyut doğrulaması
+    let dir = tempfile::tempdir().unwrap();
+    let small_p = dir.path().join("small.exe");
+    std::fs::write(&small_p, b"MZtiny").unwrap();
+    assert!(validate_pe_installer(&small_p).is_err());
+
+    let bad_magic_p = dir.path().join("html_error.exe");
+    std::fs::write(&bad_magic_p, vec![b'<'; MIN_INSTALLER_BYTES as usize + 128]).unwrap();
+    assert!(validate_pe_installer(&bad_magic_p).is_err());
+
+    let valid_pe_p = dir.path().join("valid.exe");
+    let mut pe_bytes = vec![0u8; MIN_INSTALLER_BYTES as usize + 128];
+    pe_bytes[0] = b'M';
+    pe_bytes[1] = b'Z';
+    std::fs::write(&valid_pe_p, &pe_bytes).unwrap();
+    assert!(validate_pe_installer(&valid_pe_p).is_ok());
+
+    // 3. Kaydedilmemiş sekme varken güncelleme olayı uygulamayı zorla kapatmamalı!
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+    app.doc.blocks[0]
+        .as_paragraph_mut()
+        .unwrap()
+        .sync_plain_text_smart("Kaydedilmemis kritik taslak".to_string());
+    app.is_dirty = true;
+    assert!(app.has_unsaved_changes());
+    app.update_tx.send(UpdateEvent::InstallerLaunched).unwrap();
+    run_frame_at(&mut app, &ctx, Vec2::new(1024.0, 640.0));
+    assert!(
+        !app.allow_close,
+        "Kaydedilmemiş değişiklik varken güncelleyici uygulamayı zorla kapatmamalı!"
+    );
+    assert!(app.update_dialog_open);
+}
+
+#[test]
+fn test_round6_password_modal_clears_on_escape_and_code_style_exists() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+    app.show_password_save_modal = true;
+    app.password_draft = "Gizli123!".to_string();
+    app.password_confirm = "Gizli123!".to_string();
+    app.password_error = Some("hata".to_string());
+
+    // Escape tuşu parola tamponlarını temizleyip modalı kapatmalı
+    let mut raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1024.0, 640.0))),
+        ..Default::default()
+    };
+    raw.events.push(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    ctx.begin_pass(raw);
+    app.render_frame(&ctx);
+    let _ = ctx.end_pass();
+
+    assert!(!app.show_password_save_modal);
+    assert!(app.password_draft.is_empty());
+    assert!(app.password_confirm.is_empty());
+    assert!(app.password_error.is_none());
+
+    // Kod Bloğu paragrafında AutoFormat tetiklenmemeli (test: Code stili korunur)
+    app.doc.blocks.clear();
+    app.doc.push_paragraph("a -> b -- c", ParagraphStyle::Code);
+    assert_eq!(app.doc.blocks[0].as_paragraph().unwrap().style, ParagraphStyle::Code);
+    assert_eq!(app.doc.blocks[0].as_paragraph().unwrap().plain_text(), "a -> b -- c");
 }

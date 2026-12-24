@@ -1,16 +1,84 @@
 //! GitHub Releases tabanlı, API kota sınırsız (403'süz) AnvilWrite Windows otomatik güncelleyici.
 
 use semver::Version;
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
-
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 
 pub const GITHUB_OWNER: &str = "mertdmrc8";
 pub const GITHUB_REPO: &str = "AnvilWrite";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// İndirilen PE kurulum/çalıştırılabilir dosyası için minimum makul dosya boyutu (64 KiB).
+pub const MIN_INSTALLER_BYTES: u64 = 64 * 1024;
+
+/// İndirme bağlantısının yalnızca resmi AnvilWrite GitHub Releases deposuna işaret ettiğini doğrular.
+pub fn is_allowed_download_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b <= 0x20 || b == 0x7F) {
+        return false;
+    }
+    let prefix = format!(
+        "https://github.com/{}/{}/releases/download/",
+        GITHUB_OWNER, GITHUB_REPO
+    );
+    trimmed.starts_with(&prefix) && trimmed.len() > prefix.len()
+}
+
+/// Yönlendirme sonrası nihai URL'nin güvenli HTTPS GitHub etki alanında olduğunu doğrular.
+pub fn is_allowed_final_host(url: &str) -> bool {
+    let Some(rest) = url.trim().strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let host = match authority.split_once(':') {
+        Some((h, port)) => {
+            if port != "443" {
+                return false;
+            }
+            h
+        }
+        None => authority,
+    };
+    let lower = host.to_ascii_lowercase();
+    if lower == "github.com" {
+        return true;
+    }
+    if let Some(sub) = lower.strip_suffix(".githubusercontent.com") {
+        return !sub.is_empty()
+            && !sub.starts_with('.')
+            && !sub.ends_with('.')
+            && sub
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+    }
+    false
+}
+
+/// İndirilen çalıştırılabilir dosyanın geçerli Windows PE (`MZ`) başlığına ve minimum boyuta sahip olduğunu doğrular.
+pub fn validate_pe_installer(path: &Path) -> Result<(), String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("İndirilen dosya doğrulanamadı: {}", e))?;
+    if meta.len() < MIN_INSTALLER_BYTES {
+        return Err(format!(
+            "İndirilen kurulum dosyası beklenenden çok küçük ({} bayt); indirme bozulmuş olabilir.",
+            meta.len()
+        ));
+    }
+    let mut f = std::fs::File::open(path)
+        .map_err(|e| format!("İndirilen dosya açılamadı: {}", e))?;
+    let mut magic = [0u8; 2];
+    f.read_exact(&mut magic)
+        .map_err(|e| format!("Dosya başlığı okunamadı: {}", e))?;
+    if &magic != b"MZ" {
+        return Err("İndirilen dosya geçerli bir Windows çalıştırılabilir (PE/MZ) dosyası değil.".to_string());
+    }
+    Ok(())
+}
 
 fn build_https_agent() -> Result<ureq::Agent, String> {
     let tls = native_tls::TlsConnector::new()
@@ -148,6 +216,14 @@ pub fn download_and_install_async(
     ctx: egui::Context,
 ) {
     std::thread::spawn(move || {
+        if !is_allowed_download_url(&download_url) {
+            let _ = tx.send(UpdateEvent::DownloadError(
+                "Güvenlik doğrulaması başarısız: İndirme bağlantısı resmi AnvilWrite GitHub Releases adresine ait değil."
+                    .to_string(),
+            ));
+            ctx.request_repaint();
+            return;
+        }
         let agent = match build_https_agent() {
             Ok(a) => a,
             Err(e) => {
@@ -169,6 +245,15 @@ pub fn download_and_install_async(
             }
         };
 
+        if !is_allowed_final_host(resp.get_url()) {
+            let _ = tx.send(UpdateEvent::DownloadError(
+                "Güvenlik doğrulaması başarısız: Yönlendirilen sunucu izinli GitHub etki alanında değil."
+                    .to_string(),
+            ));
+            ctx.request_repaint();
+            return;
+        }
+
         if is_setup_installer {
             let setup_path = std::env::temp_dir().join("AnvilWrite-Setup-Update.exe");
             let mut reader = resp.into_reader();
@@ -184,12 +269,20 @@ pub fn download_and_install_async(
                 }
             };
             if let Err(e) = std::io::copy(&mut reader, &mut out_file) {
+                drop(out_file);
                 let _ = std::fs::remove_file(&setup_path);
                 let _ = tx.send(UpdateEvent::DownloadError(format!("İndirme kesildi: {}", e)));
                 ctx.request_repaint();
                 return;
             }
+            let _ = out_file.sync_all();
             drop(out_file);
+            if let Err(e) = validate_pe_installer(&setup_path) {
+                let _ = std::fs::remove_file(&setup_path);
+                let _ = tx.send(UpdateEvent::DownloadError(e));
+                ctx.request_repaint();
+                return;
+            }
             match launch_elevated_setup(&setup_path) {
                 Ok(()) => {
                     let _ = tx.send(UpdateEvent::InstallerLaunched);
@@ -222,15 +315,24 @@ pub fn download_and_install_async(
             return;
         };
         if let Err(e) = std::io::copy(&mut reader, &mut out_file) {
+            drop(out_file);
             let _ = std::fs::remove_file(&new_path);
             let _ = tx.send(UpdateEvent::DownloadError(format!("İndirme kesildi: {}", e)));
             ctx.request_repaint();
             return;
         }
+        let _ = out_file.sync_all();
         drop(out_file);
+        if let Err(e) = validate_pe_installer(&new_path) {
+            let _ = std::fs::remove_file(&new_path);
+            let _ = tx.send(UpdateEvent::DownloadError(e));
+            ctx.request_repaint();
+            return;
+        }
         let old_path = exe_path.with_extension("old.exe");
         let _ = std::fs::remove_file(&old_path);
         if std::fs::rename(&exe_path, &old_path).is_err() {
+            let _ = std::fs::remove_file(&new_path);
             let _ = tx.send(UpdateEvent::DownloadError(
                 "Mevcut dosya değiştirilemedi".to_string(),
             ));
@@ -250,21 +352,99 @@ pub fn download_and_install_async(
     });
 }
 
-fn launch_elevated_setup(setup_path: &std::path::Path) -> Result<(), String> {
+fn launch_elevated_setup(setup_path: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let escaped = setup_path.display().to_string().replace('\'', "''");
-        let ps_cmd = format!(
-            "Start-Process -FilePath '{}' -ArgumentList '/SILENT','/CLOSEAPPLICATIONS' -Verb RunAs",
-            escaped
-        );
-        std::process::Command::new("powershell.exe")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        Ok(())
+        use std::ffi::{c_void, OsStr};
+        use std::os::windows::ffi::OsStrExt;
+
+        const SEE_MASK_NOCLOSEPROCESS: u32 = 0x0000_0040;
+        const SEE_MASK_NOASYNC: u32 = 0x0000_0100;
+        const SEE_MASK_FLAG_NO_UI: u32 = 0x0000_0400;
+        const SW_SHOWNORMAL: i32 = 1;
+        const ERROR_CANCELLED: u32 = 1223;
+
+        #[repr(C)]
+        struct ShellExecuteInfoW {
+            cb_size: u32,
+            f_mask: u32,
+            hwnd: isize,
+            lp_verb: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show: i32,
+            h_inst_app: isize,
+            lp_id_list: *mut c_void,
+            lp_class: *const u16,
+            hkey_class: isize,
+            dw_hot_key: u32,
+            h_icon_or_monitor: isize,
+            h_process: isize,
+        }
+
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteExW(p_exec_info: *mut ShellExecuteInfoW) -> i32;
+        }
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetLastError() -> u32;
+            fn CloseHandle(h_object: isize) -> i32;
+        }
+
+        let verb_w: Vec<u16> = OsStr::new("runas")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let file_w: Vec<u16> = setup_path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let params_w: Vec<u16> = OsStr::new("/SILENT /CLOSEAPPLICATIONS")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        let mut sei = ShellExecuteInfoW {
+            cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
+            f_mask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+            hwnd: 0,
+            lp_verb: verb_w.as_ptr(),
+            lp_file: file_w.as_ptr(),
+            lp_parameters: params_w.as_ptr(),
+            lp_directory: std::ptr::null(),
+            n_show: SW_SHOWNORMAL,
+            h_inst_app: 0,
+            lp_id_list: std::ptr::null_mut(),
+            lp_class: std::ptr::null(),
+            hkey_class: 0,
+            dw_hot_key: 0,
+            h_icon_or_monitor: 0,
+            h_process: 0,
+        };
+
+        let ok = unsafe { ShellExecuteExW(&mut sei) };
+        if sei.h_process != 0 {
+            unsafe {
+                CloseHandle(sei.h_process);
+            }
+        }
+        if ok != 0 && sei.h_inst_app > 32 {
+            Ok(())
+        } else {
+            let err = unsafe { GetLastError() };
+            if err == ERROR_CANCELLED {
+                Err("Yönetici izni (UAC) kullanıcı tarafından iptal edildi.".to_string())
+            } else {
+                Err(format!(
+                    "Kurulum başlatılamadı (Win32 hata: {}, hInstApp: {})",
+                    err, sei.h_inst_app
+                ))
+            }
+        }
     }
     #[cfg(not(windows))]
     {

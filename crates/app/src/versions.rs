@@ -109,7 +109,8 @@ pub fn save_version_snapshot_to_dir(
     let json = serde_json::to_string(&snap)
         .map_err(|e| format!("Anlık görüntü serileştirilemedi: {}", e))?;
     let file_path = dir.join(format!("{}.json", id));
-    fs::write(&file_path, json).map_err(|e| format!("Anlık görüntü yazılamadı: {}", e))?;
+    anvilwrite_io::atomic_fs::write_atomic(&file_path, json.as_bytes())
+        .map_err(|e| format!("Anlık görüntü yazılamadı: {}", e))?;
 
     prune_old_snapshots(dir, MAX_VERSION_SNAPSHOTS);
     Ok(snap)

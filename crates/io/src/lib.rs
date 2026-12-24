@@ -1,5 +1,6 @@
 //! `anvilwrite-io` — `.docx` (OOXML), `.pdf`, `.rtf`, `.txt`, `.md`, `.html` ve şifreli `.awdoc` belge giriş/çıkış motoru.
 
+pub mod atomic_fs;
 pub mod crypto;
 pub mod docx_reader;
 pub mod docx_writer;
@@ -9,10 +10,38 @@ pub mod rtf_io;
 pub mod text_formats;
 
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use anvilwrite_core::Document;
 use thiserror::Error;
+
+/// Tek bir ZIP arşiv girdisi için izin verilen azami açılmış boyut (32 MiB — ZIP bombası koruması).
+pub const MAX_ZIP_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
+/// Tek bir arşivde toplam izin verilen açılmış bayt bütçesi (128 MiB — ZIP bombası koruması).
+pub const MAX_ZIP_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
+
+/// ZIP girdisini tek-girdi ve toplam arşiv bellek bütçesi sınırları dahilinde okur.
+pub(crate) fn read_zip_entry_limited<R: Read>(
+    entry: R,
+    entry_name: &str,
+    total_decompressed: &mut u64,
+    entry_limit: u64,
+    total_limit: u64,
+) -> Result<Vec<u8>, IoError> {
+    let remaining = total_limit.saturating_sub(*total_decompressed);
+    let cap = entry_limit.min(remaining);
+    let mut buf = Vec::new();
+    entry.take(cap.saturating_add(1)).read_to_end(&mut buf)?;
+    if (buf.len() as u64) > cap {
+        return Err(IoError::InvalidFormat(format!(
+            "Arşiv açılmış boyut sınırı aşıldı ({}): olası ZIP bombası veya bozuk belge",
+            entry_name
+        )));
+    }
+    *total_decompressed = total_decompressed.saturating_add(buf.len() as u64);
+    Ok(buf)
+}
 
 #[derive(Debug, Error)]
 pub enum IoError {
@@ -32,7 +61,7 @@ pub enum IoError {
 pub fn save_encrypted_docx(doc: &Document, path: &Path, password: &str) -> Result<(), IoError> {
     let raw_docx = docx_writer::write_docx_to_bytes(doc)?;
     let encrypted = crypto::encrypt_bytes(&raw_docx, password)?;
-    fs::write(path, encrypted)?;
+    atomic_fs::write_atomic(path, &encrypted)?;
     Ok(())
 }
 

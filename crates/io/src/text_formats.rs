@@ -10,7 +10,53 @@ use anvilwrite_core::{
 use encoding_rs::{UTF_16BE, UTF_16LE, WINDOWS_1254};
 
 use crate::docx_writer::push_xml_escaped;
-use crate::IoError;
+use crate::{atomic_fs, IoError};
+
+/// HTML/Markdown dışa aktarımları için güvenli köprü URL şema izin listesi (`http:`, `https:`, `mailto:` veya `#` iç çapa).
+pub fn sanitize_hyperlink_url(url: &str) -> Option<&str> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b < 0x20 || b == 0x7F) {
+        return None;
+    }
+    if trimmed.starts_with('#') {
+        return Some(trimmed);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:")
+    {
+        Some(trimmed)
+    } else {
+        None
+    }
+}
+
+/// HTML `data:` URI gömülü görselleri için sıkı MIME türü izin listesi.
+pub fn sanitize_image_mime(mime: &str) -> &'static str {
+    match mime.trim().to_ascii_lowercase().as_str() {
+        "image/png" => "image/png",
+        "image/jpeg" => "image/jpeg",
+        "image/gif" => "image/gif",
+        "image/webp" => "image/webp",
+        _ => "image/png",
+    }
+}
+
+fn escape_md_table_cell(text: &str) -> String {
+    text.replace('|', "\\|")
+        .replace("\r\n", "<br>")
+        .replace('\n', "<br>")
+}
+
+#[inline]
+fn safe_chart_val(v: f64) -> f64 {
+    if v.is_finite() {
+        v
+    } else {
+        0.0
+    }
+}
 
 /// Ham baytları UTF-8, UTF-16 veya Windows-1254 (Türkçe) olarak güvenle çözer.
 fn decode_bytes_smart(raw: &[u8]) -> String {
@@ -48,7 +94,7 @@ pub fn read_txt(path: &Path) -> Result<Document, IoError> {
 }
 
 pub fn write_txt(doc: &Document, path: &Path) -> Result<(), IoError> {
-    fs::write(path, doc.to_plain_text())?;
+    atomic_fs::write_atomic(path, doc.to_plain_text().as_bytes())?;
     Ok(())
 }
 
@@ -191,7 +237,7 @@ pub fn write_markdown(doc: &Document, path: &Path) -> Result<(), IoError> {
                     out.push('|');
                     for cell in row {
                         out.push(' ');
-                        out.push_str(&cell.text.replace('\n', " "));
+                        out.push_str(&escape_md_table_cell(&cell.text));
                         out.push_str(" |");
                     }
                     out.push('\n');
@@ -214,8 +260,12 @@ pub fn write_markdown(doc: &Document, path: &Path) -> Result<(), IoError> {
             Block::Chart(ch) => {
                 out.push_str(&format!("**{}** ({})\n\n", ch.title, ch.kind.label_tr()));
                 out.push_str("| Kategori | Değer |\n| --- | --- |\n");
-                for (lbl, val) in ch.categories.iter().zip(ch.values.iter()) {
-                    out.push_str(&format!("| {} | {:.2} |\n", lbl, val));
+                for (lbl, &val) in ch.categories.iter().zip(ch.values.iter()) {
+                    out.push_str(&format!(
+                        "| {} | {:.2} |\n",
+                        escape_md_table_cell(lbl),
+                        safe_chart_val(val)
+                    ));
                 }
                 out.push('\n');
             }
@@ -265,12 +315,14 @@ pub fn write_markdown(doc: &Document, path: &Path) -> Result<(), IoError> {
                     if !hp.is_empty() && !p.plain_text().trim_start().starts_with(hp.trim()) {
                         out.push_str(&hp);
                     }
+                    let is_heading =
+                        p.style == ParagraphStyle::Title || p.style.heading_level().is_some();
                     for run in &p.runs {
                         if run.text.is_empty() {
                             continue;
                         }
                         let mut seg = run.text.clone();
-                        if run.style.bold && !p.style.default_bold() {
+                        if !is_heading && run.style.bold && !p.style.default_bold() {
                             seg = format!("**{}**", seg);
                         }
                         if run.style.italic && !p.style.default_italic() {
@@ -280,7 +332,9 @@ pub fn write_markdown(doc: &Document, path: &Path) -> Result<(), IoError> {
                             seg = format!("~~{}~~", seg);
                         }
                         if let Some(url) = &run.style.hyperlink {
-                            seg = format!("[{}]({})", seg, url);
+                            if let Some(safe_url) = sanitize_hyperlink_url(url) {
+                                seg = format!("[{}]({})", seg, safe_url);
+                            }
                         }
                         out.push_str(&seg);
                     }
@@ -299,7 +353,7 @@ pub fn write_markdown(doc: &Document, path: &Path) -> Result<(), IoError> {
             ));
         }
     }
-    fs::write(path, out)?;
+    atomic_fs::write_atomic(path, out.as_bytes())?;
     Ok(())
 }
 
@@ -585,12 +639,13 @@ pub fn write_printable_html_with_meta(
                     if (im.opacity - 1.0).abs() > 0.02 {
                         fx_css.push_str(&format!("opacity:{:.2};", im.opacity.clamp(0.15, 1.0)));
                     }
+                    let safe_mime = sanitize_image_mime(&im.mime);
                     if im.position_mode == anvilwrite_core::ImagePositionMode::FreeFloating {
                         html.push_str(&format!(
                             "<div style=\"position:absolute;left:{:.1}pt;top:{:.1}pt;z-index:10;text-align:center;\"><img src=\"data:{};base64,{}\" style=\"width:{:.1}pt;height:{:.1}pt;display:block;{}\" alt=\"",
                             im.pos_x_pt,
                             im.pos_y_pt,
-                            im.mime,
+                            safe_mime,
                             encode_base64(&im.bytes),
                             im.width_pt,
                             im.height_pt,
@@ -613,7 +668,7 @@ pub fn write_printable_html_with_meta(
                         html.push_str(&format!("<div style=\"text-align:{};margin:10pt 0;\">", al));
                         html.push_str(&format!(
                             "<img src=\"data:{};base64,{}\" style=\"width:{:.1}pt;height:{:.1}pt;max-width:100%;height:auto;{}\" alt=\"",
-                            im.mime,
+                            safe_mime,
                             encode_base64(&im.bytes),
                             im.width_pt,
                             im.height_pt,
@@ -756,9 +811,13 @@ pub fn write_printable_html_with_meta(
                             if let Some(h) = st.highlight {
                                 css.push_str(&format!("background-color:#{};", h.to_hex()));
                             }
-                            if let Some(url) = &st.hyperlink {
+                            if let Some(safe_url) = st
+                                .hyperlink
+                                .as_deref()
+                                .and_then(sanitize_hyperlink_url)
+                            {
                                 html.push_str("<a href=\"");
-                                push_xml_escaped(&mut html, url);
+                                push_xml_escaped(&mut html, safe_url);
                                 html.push_str("\" style=\"");
                                 html.push_str(&css);
                                 html.push_str("\">");
@@ -847,7 +906,7 @@ pub fn write_printable_html_with_meta(
         html.push_str("<script>window.addEventListener('load', function(){ setTimeout(function(){ window.print(); }, 180); });</script>");
     }
     html.push_str("</body></html>");
-    fs::write(path, html)?;
+    atomic_fs::write_atomic(path, html.as_bytes())?;
     Ok(())
 }
 
@@ -959,15 +1018,17 @@ fn render_chart_svg_html(ch: &anvilwrite_core::ChartBlock) -> String {
     let max_v = ch
         .values
         .iter()
-        .map(|v| v.abs())
-        .fold(1.0_f64, f64::max);
+        .map(|&v| safe_chart_val(v).abs())
+        .fold(0.0_f64, f64::max)
+        .max(1e-9);
     let n = ch.values.len().max(1);
     match ch.kind {
         anvilwrite_core::ChartKind::Bar => {
             s.push_str("<line x1=\"44\" y1=\"165\" x2=\"500\" y2=\"165\" stroke=\"#94a3b8\" stroke-width=\"1\"/>");
             let slot: f64 = 440.0 / n as f64;
             let bar_w: f64 = (slot * 0.62).min(64.0);
-            for (i, (lbl, val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+            for (i, (lbl, &raw_val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+                let val = safe_chart_val(raw_val);
                 let h: f64 = (val.max(0.0) / max_v) * 135.0;
                 let x: f64 = 52.0 + i as f64 * slot + (slot - bar_w) * 0.5;
                 let y: f64 = 165.0 - h;
@@ -992,7 +1053,8 @@ fn render_chart_svg_html(ch: &anvilwrite_core::ChartBlock) -> String {
         }
         anvilwrite_core::ChartKind::HorizontalBar => {
             let row_h: f64 = (160.0 / n as f64).min(36.0);
-            for (i, (lbl, val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+            for (i, (lbl, &raw_val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+                let val = safe_chart_val(raw_val);
                 let y: f64 = 16.0 + i as f64 * row_h;
                 let bw: f64 = (val.max(0.0) / max_v) * 340.0;
                 let col = palette[i % palette.len()];
@@ -1021,7 +1083,8 @@ fn render_chart_svg_html(ch: &anvilwrite_core::ChartBlock) -> String {
             s.push_str("<line x1=\"44\" y1=\"165\" x2=\"500\" y2=\"165\" stroke=\"#94a3b8\" stroke-width=\"1\"/>");
             let step: f64 = if n > 1 { 420.0 / (n - 1) as f64 } else { 0.0 };
             let mut pts = String::new();
-            for (i, val) in ch.values.iter().enumerate() {
+            for (i, &raw_val) in ch.values.iter().enumerate() {
+                let val = safe_chart_val(raw_val);
                 let x = 60.0 + i as f64 * step;
                 let y = 165.0 - (val.max(0.0) / max_v) * 135.0;
                 pts.push_str(&format!("{:.1},{:.1} ", x, y));
@@ -1030,7 +1093,8 @@ fn render_chart_svg_html(ch: &anvilwrite_core::ChartBlock) -> String {
                 "<polyline fill=\"none\" stroke=\"#2563EB\" stroke-width=\"2.5\" points=\"{}\"/>",
                 pts.trim()
             ));
-            for (i, (lbl, val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+            for (i, (lbl, &raw_val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+                let val = safe_chart_val(raw_val);
                 let x = 60.0 + i as f64 * step;
                 let y = 165.0 - (val.max(0.0) / max_v) * 135.0;
                 s.push_str(&format!(
@@ -1042,25 +1106,39 @@ fn render_chart_svg_html(ch: &anvilwrite_core::ChartBlock) -> String {
             }
         }
         anvilwrite_core::ChartKind::Pie => {
-            let total: f64 = ch.values.iter().map(|v| v.max(0.0)).sum::<f64>().max(1.0);
+            let total: f64 = ch
+                .values
+                .iter()
+                .map(|&v| safe_chart_val(v).max(0.0))
+                .sum::<f64>()
+                .max(1e-9);
             let cx = 145.0_f64;
             let cy = 100.0_f64;
             let r = 74.0_f64;
             let mut angle = -std::f64::consts::FRAC_PI_2;
-            for (i, (lbl, val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
-                let frac = val.max(0.0) / total;
-                let sweep = frac * std::f64::consts::TAU;
-                let x1 = cx + r * angle.cos();
-                let y1 = cy + r * angle.sin();
-                let end = angle + sweep;
-                let x2 = cx + r * end.cos();
-                let y2 = cy + r * end.sin();
-                let large = if sweep > std::f64::consts::PI { 1 } else { 0 };
+            for (i, (lbl, &raw_val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+                let val = safe_chart_val(raw_val);
+                let frac = (val.max(0.0) / total).clamp(0.0, 1.0);
                 let col = palette[i % palette.len()];
-                s.push_str(&format!(
-                    "<path d=\"M {:.1} {:.1} L {:.1} {:.1} A {:.1} {:.1} 0 {} 1 {:.1} {:.1} Z\" fill=\"{}\"/>",
-                    cx, cy, x1, y1, r, r, large, x2, y2, col
-                ));
+                if frac >= 0.9999 {
+                    s.push_str(&format!(
+                        "<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"{:.1}\" fill=\"{}\"/>",
+                        cx, cy, r, col
+                    ));
+                } else if frac > 1e-6 {
+                    let sweep = frac * std::f64::consts::TAU;
+                    let x1 = cx + r * angle.cos();
+                    let y1 = cy + r * angle.sin();
+                    let end = angle + sweep;
+                    let x2 = cx + r * end.cos();
+                    let y2 = cy + r * end.sin();
+                    let large = if sweep > std::f64::consts::PI { 1 } else { 0 };
+                    s.push_str(&format!(
+                        "<path d=\"M {:.1} {:.1} L {:.1} {:.1} A {:.1} {:.1} 0 {} 1 {:.1} {:.1} Z\" fill=\"{}\"/>",
+                        cx, cy, x1, y1, r, r, large, x2, y2, col
+                    ));
+                    angle = end;
+                }
                 let ly = 34.0 + i as f64 * 22.0;
                 s.push_str(&format!(
                     "<rect x=\"260\" y=\"{:.1}\" width=\"12\" height=\"12\" rx=\"2\" fill=\"{}\"/><text x=\"278\" y=\"{:.1}\" font-size=\"11\" fill=\"#334155\">",
@@ -1068,7 +1146,6 @@ fn render_chart_svg_html(ch: &anvilwrite_core::ChartBlock) -> String {
                 ));
                 push_xml_escaped(&mut s, &format!("{} ({:.0}%)", lbl, frac * 100.0));
                 s.push_str("</text>");
-                angle = end;
             }
         }
     }

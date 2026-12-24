@@ -1,4 +1,4 @@
-//! MS Word ile tam uyumlu saf Rust `.rtf` (Rich Text Format) okuyucu ve yazıcı (Türkçe Unicode destekli).
+//! Saf Rust `.rtf` (Rich Text Format) okuyucu ve yazıcı (Türkçe Unicode ve UTF-16 vekil çift destekli).
 
 use std::fs;
 use std::path::Path;
@@ -6,7 +6,7 @@ use std::path::Path;
 use anvilwrite_core::{Alignment, Block, Document, ListKind, Paragraph, ParagraphStyle, TextRun, TextStyle};
 use encoding_rs::WINDOWS_1254;
 
-use crate::IoError;
+use crate::{atomic_fs, IoError};
 
 /// Belgeyi tam uyumlu `.rtf` dosyasına yazar (`\uXXXX?` Türkçe Unicode destekli).
 pub fn write_rtf(doc: &Document, path: &Path) -> Result<(), IoError> {
@@ -140,7 +140,7 @@ pub fn write_rtf(doc: &Document, path: &Path) -> Result<(), IoError> {
     }
 
     out.push('}');
-    fs::write(path, out)?;
+    atomic_fs::write_atomic(path, out.as_bytes())?;
     Ok(())
 }
 
@@ -162,6 +162,7 @@ pub fn read_rtf(path: &Path) -> Result<Document, IoError> {
         style: TextStyle,
         align: Alignment,
         skip_group: bool,
+        uc: usize,
     }
 
     let mut stack: Vec<RtfState> = Vec::new();
@@ -169,7 +170,9 @@ pub fn read_rtf(path: &Path) -> Result<Document, IoError> {
         style: TextStyle::with_defaults("Calibri", 11.0),
         align: Alignment::Left,
         skip_group: false,
+        uc: 1,
     };
+    let mut pending_high_surrogate: Option<u16> = None;
 
     let mut cur_para = Paragraph::new(doc.alloc_id());
     cur_para.runs.clear();
@@ -187,11 +190,13 @@ pub fn read_rtf(path: &Path) -> Result<Document, IoError> {
         let ch = bytes[i] as char;
         match ch {
             '{' => {
+                pending_high_surrogate = None;
                 flush_run(&mut cur_buf, &mut cur_para, &state.style);
                 stack.push(state.clone());
                 i += 1;
             }
             '}' => {
+                pending_high_surrogate = None;
                 flush_run(&mut cur_buf, &mut cur_para, &state.style);
                 if let Some(prev) = stack.pop() {
                     state = prev;
@@ -208,6 +213,7 @@ pub fn read_rtf(path: &Path) -> Result<Document, IoError> {
                 }
                 let next = bytes[i] as char;
                 if matches!(next, '\\' | '{' | '}') {
+                    pending_high_surrogate = None;
                     if !state.skip_group {
                         cur_buf.push(next);
                     }
@@ -217,6 +223,7 @@ pub fn read_rtf(path: &Path) -> Result<Document, IoError> {
                     && bytes[i + 1].is_ascii_hexdigit()
                     && bytes[i + 2].is_ascii_hexdigit()
                 {
+                    pending_high_surrogate = None;
                     if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
                         if let Ok(b) = u8::from_str_radix(hex, 16) {
                             if !state.skip_group {
@@ -228,9 +235,11 @@ pub fn read_rtf(path: &Path) -> Result<Document, IoError> {
                     }
                     i += 3;
                 } else if next == '*' {
+                    pending_high_surrogate = None;
                     state.skip_group = true;
                     i += 1;
                 } else if next == '~' {
+                    pending_high_surrogate = None;
                     if !state.skip_group {
                         cur_buf.push(' ');
                     }
@@ -261,6 +270,7 @@ pub fn read_rtf(path: &Path) -> Result<Document, IoError> {
                         word,
                         "fonttbl" | "colortbl" | "stylesheet" | "info" | "pict" | "header" | "footer"
                     ) {
+                        pending_high_surrogate = None;
                         state.skip_group = true;
                         continue;
                     }
@@ -268,7 +278,18 @@ pub fn read_rtf(path: &Path) -> Result<Document, IoError> {
                         continue;
                     }
 
+                    if word != "u" {
+                        pending_high_surrogate = None;
+                    }
+
                     match word {
+                        "uc" => {
+                            state.uc = param.unwrap_or(1).max(0) as usize;
+                        }
+                        "plain" => {
+                            flush_run(&mut cur_buf, &mut cur_para, &state.style);
+                            state.style = TextStyle::with_defaults("Calibri", 11.0);
+                        }
                         "u" => {
                             if let Some(code) = param {
                                 let u_val = if code < 0 {
@@ -276,28 +297,48 @@ pub fn read_rtf(path: &Path) -> Result<Document, IoError> {
                                 } else {
                                     code as u32
                                 };
-                                if let Some(c) = char::from_u32(u_val) {
-                                    cur_buf.push(c);
+                                if (0xD800..=0xDBFF).contains(&u_val) {
+                                    pending_high_surrogate = Some(u_val as u16);
+                                } else if (0xDC00..=0xDFFF).contains(&u_val) {
+                                    if let Some(hi) = pending_high_surrogate.take() {
+                                        let lo = u_val as u16;
+                                        let scalar = 0x10000
+                                            + (((hi as u32 - 0xD800) << 10) | (lo as u32 - 0xDC00));
+                                        if let Some(c) = char::from_u32(scalar) {
+                                            cur_buf.push(c);
+                                        }
+                                    }
+                                } else {
+                                    pending_high_surrogate = None;
+                                    if let Some(c) = char::from_u32(u_val) {
+                                        cur_buf.push(c);
+                                    }
                                 }
-                                // RTF `\uXXXX` sonrası ANSI yedek karakterini (`\'xx` veya tek UTF-8 karakter) güvenle atla!
-                                if i + 3 < bytes.len()
-                                    && bytes[i] == b'\\'
-                                    && bytes[i + 1] == b'\''
-                                    && bytes[i + 2].is_ascii_hexdigit()
-                                    && bytes[i + 3].is_ascii_hexdigit()
-                                {
-                                    i += 4;
-                                } else if i < bytes.len()
-                                    && bytes[i] != b'\\'
-                                    && bytes[i] != b'{'
-                                    && bytes[i] != b'}'
-                                {
-                                    let step = src[i..]
-                                        .chars()
-                                        .next()
-                                        .map(|c| c.len_utf8())
-                                        .unwrap_or(1);
-                                    i += step;
+                                // RTF `\ucN` durumuna göre tam `state.uc` adet ANSI yedek karakterini atla (`\uc0` => 0 atla!)
+                                for _ in 0..state.uc {
+                                    if i >= bytes.len() {
+                                        break;
+                                    }
+                                    if i + 3 < bytes.len()
+                                        && bytes[i] == b'\\'
+                                        && bytes[i + 1] == b'\''
+                                        && bytes[i + 2].is_ascii_hexdigit()
+                                        && bytes[i + 3].is_ascii_hexdigit()
+                                    {
+                                        i += 4;
+                                    } else if bytes[i] != b'\\'
+                                        && bytes[i] != b'{'
+                                        && bytes[i] != b'}'
+                                    {
+                                        let step = src[i..]
+                                            .chars()
+                                            .next()
+                                            .map(|c| c.len_utf8())
+                                            .unwrap_or(1);
+                                        i += step;
+                                    } else {
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -347,6 +388,21 @@ pub fn read_rtf(path: &Path) -> Result<Document, IoError> {
                             flush_run(&mut cur_buf, &mut cur_para, &state.style);
                             state.style.strikethrough = param != Some(0);
                         }
+                        "super" => {
+                            flush_run(&mut cur_buf, &mut cur_para, &state.style);
+                            state.style.superscript = true;
+                            state.style.subscript = false;
+                        }
+                        "sub" => {
+                            flush_run(&mut cur_buf, &mut cur_para, &state.style);
+                            state.style.subscript = true;
+                            state.style.superscript = false;
+                        }
+                        "nosupersub" => {
+                            flush_run(&mut cur_buf, &mut cur_para, &state.style);
+                            state.style.superscript = false;
+                            state.style.subscript = false;
+                        }
                         "fs" => {
                             if let Some(hp) = param {
                                 flush_run(&mut cur_buf, &mut cur_para, &state.style);
@@ -361,10 +417,12 @@ pub fn read_rtf(path: &Path) -> Result<Document, IoError> {
                         _ => {}
                     }
                 } else {
+                    pending_high_surrogate = None;
                     i += src[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
                 }
             }
             _ => {
+                pending_high_surrogate = None;
                 if !state.skip_group {
                     // UTF-8 çok baytlı karakterleri tam oku
                     let rest = &src[i..];
@@ -408,6 +466,12 @@ fn push_rtf_escaped(out: &mut String, text: &str) {
                     out.push_str(&format!("\\u{}?", code));
                 } else if code <= 65535 {
                     out.push_str(&format!("\\u{}?", (code as i32) - 65536));
+                } else {
+                    let mut utf16 = [0u16; 2];
+                    for unit in ch.encode_utf16(&mut utf16) {
+                        let signed = *unit as i16 as i32;
+                        out.push_str(&format!("\\u{}?", signed));
+                    }
                 }
             }
         }

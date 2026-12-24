@@ -1,4 +1,4 @@
-//! Hızlı ve MS Word 365 ile tam uyumlu OOXML `.docx` okuyucu.
+//! Hızlı OOXML `.docx` okuyucu (ZIP-bomb korumalı, iç içe tablo/metin kutusu ve çoklu görsel destekli).
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -14,9 +14,10 @@ use anvilwrite_core::{
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde::Deserialize;
+use zip::result::ZipError;
 use zip::ZipArchive;
 
-use crate::IoError;
+use crate::{read_zip_entry_limited, IoError, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_TOTAL_BYTES};
 
 #[derive(Deserialize)]
 struct AnvilBibliographyPart {
@@ -46,28 +47,37 @@ fn read_docx_from_reader<R: Read + Seek>(
     title_fallback: &str,
 ) -> Result<Document, IoError> {
     let mut archive = ZipArchive::new(reader)?;
+    let mut total_decompressed = 0u64;
 
     let mut doc = Document::new_blank(title_fallback, "Calibri", 11.0);
     doc.blocks.clear();
 
     // 1. Metadata (`docProps/core.xml`)
-    if let Some(xml) = read_zip_string(&mut archive, "docProps/core.xml") {
+    if let Some(xml) = read_zip_string_limited(&mut archive, "docProps/core.xml", &mut total_decompressed)? {
         parse_core_props(&xml, &mut doc);
     }
 
     // 2. İlişkiler (`word/_rels/document.xml.rels`) — köprü URL'leri ve üst/alt bilgi hedefleri
-    let rels = read_zip_string(&mut archive, "word/_rels/document.xml.rels")
-        .map(|x| parse_relationships(&x))
-        .unwrap_or_default();
+    let rels = read_zip_string_limited(
+        &mut archive,
+        "word/_rels/document.xml.rels",
+        &mut total_decompressed,
+    )?
+    .map(|x| parse_relationships(&x))
+    .unwrap_or_default();
 
     // 3. Numaralandırma haritası (`word/numbering.xml`): numId -> ListKind
-    let numbering_map = read_zip_string(&mut archive, "word/numbering.xml")
-        .map(|x| parse_numbering(&x))
-        .unwrap_or_default();
+    let numbering_map = read_zip_string_limited(
+        &mut archive,
+        "word/numbering.xml",
+        &mut total_decompressed,
+    )?
+    .map(|x| parse_numbering(&x))
+    .unwrap_or_default();
 
-    // 4. Üstbilgi ve Altbilgi (`word/header1..3.xml`, `word/footer1..3.xml` — MS Word farklı ilk sayfa destekli)
+    // 4. Üstbilgi ve Altbilgi (`word/header1..3.xml`, `word/footer1..3.xml` — farklı ilk sayfa destekli)
     for hdr_name in ["word/header1.xml", "word/header2.xml", "word/header3.xml"] {
-        if let Some(hdr_xml) = read_zip_string(&mut archive, hdr_name) {
+        if let Some(hdr_xml) = read_zip_string_limited(&mut archive, hdr_name, &mut total_decompressed)? {
             let txt = extract_simple_text(&hdr_xml);
             if !txt.trim().is_empty() {
                 doc.page_setup.header_text = txt;
@@ -75,12 +85,11 @@ fn read_docx_from_reader<R: Read + Seek>(
             }
         }
     }
-    let mut found_footer = false;
+    let mut found_footer_content = false;
+    let mut any_footer_has_page = false;
     for ftr_name in ["word/footer1.xml", "word/footer2.xml", "word/footer3.xml"] {
-        if let Some(ftr_xml) = read_zip_string(&mut archive, ftr_name) {
-            found_footer = true;
+        if let Some(ftr_xml) = read_zip_string_limited(&mut archive, ftr_name, &mut total_decompressed)? {
             let has_page = ftr_xml.contains("PAGE") || ftr_xml.contains("w:fldSimple");
-            doc.page_setup.show_page_numbers = has_page;
             let raw_txt = extract_simple_text_excluding_fields(&ftr_xml);
             let cleaned = raw_txt
                 .trim()
@@ -90,45 +99,65 @@ fn read_docx_from_reader<R: Read + Seek>(
                 .trim_end_matches('-')
                 .trim()
                 .to_string();
-            if !cleaned.is_empty() {
+            if has_page {
+                any_footer_has_page = true;
+            }
+            if !cleaned.is_empty() && doc.page_setup.footer_text.is_empty() {
                 doc.page_setup.footer_text = cleaned;
             }
-            break;
+            if !doc.page_setup.footer_text.is_empty() || any_footer_has_page {
+                found_footer_content = true;
+                break;
+            }
         }
     }
-    if !found_footer {
-        doc.page_setup.show_page_numbers = false;
-    }
+    doc.page_setup.show_page_numbers = found_footer_content && any_footer_has_page;
 
-    // 4b. Gömülü medya dosyalarını (`word/media/*`) önbelleğe al (LibreOffice `/word/media/...` önekleri dahil!)
+    // 4b. Gömülü medya dosyalarını (`word/media/*`) bellek bütçesiyle önbelleğe al (LibreOffice `/word/media/...` dahil)
     let mut media_files: HashMap<String, Vec<u8>> = HashMap::new();
     for target in rels.values() {
         if target.starts_with("media/") || target.contains("/media/") {
+            if media_files.contains_key(target) {
+                continue;
+            }
             let trimmed = target.trim_start_matches('/');
             let zip_name = if trimmed.starts_with("word/") {
                 trimmed.to_string()
             } else {
                 format!("word/{}", trimmed)
             };
-            if let Ok(mut entry) = archive.by_name(&zip_name) {
-                let mut bytes = Vec::with_capacity(entry.size().min(16 * 1024 * 1024) as usize);
-                if entry.read_to_end(&mut bytes).is_ok() {
+            match archive.by_name(&zip_name) {
+                Ok(entry) => {
+                    let bytes = read_zip_entry_limited(
+                        entry,
+                        &zip_name,
+                        &mut total_decompressed,
+                        MAX_ZIP_ENTRY_BYTES,
+                        MAX_ZIP_TOTAL_BYTES,
+                    )?;
                     media_files.insert(target.clone(), bytes);
                 }
+                Err(ZipError::FileNotFound) => {}
+                Err(e) => return Err(IoError::Zip(e)),
             }
         }
     }
 
     // 4c. Dipnotlar (`word/footnotes.xml`)
-    let footnotes_map = read_zip_string(&mut archive, "word/footnotes.xml")
-        .map(|x| parse_footnotes_xml(&x))
-        .unwrap_or_default();
+    let footnotes_map = read_zip_string_limited(
+        &mut archive,
+        "word/footnotes.xml",
+        &mut total_decompressed,
+    )?
+    .map(|x| parse_footnotes_xml(&x))
+    .unwrap_or_default();
 
     // 5. Ana gövde (`word/document.xml`)
-    let doc_xml = read_zip_string(&mut archive, "word/document.xml")
+    let doc_xml = read_zip_string_limited(&mut archive, "word/document.xml", &mut total_decompressed)?
         .ok_or_else(|| IoError::InvalidFormat("word/document.xml bulunamadı".to_string()))?;
 
     let mut referenced_fn_ids: Vec<(u64, String)> = Vec::new();
+    let mut comment_anchors: HashMap<String, u64> = HashMap::new();
     parse_document_xml(
         &doc_xml,
         &rels,
@@ -136,6 +165,7 @@ fn read_docx_from_reader<R: Read + Seek>(
         &media_files,
         &footnotes_map,
         &mut referenced_fn_ids,
+        &mut comment_anchors,
         &mut doc,
     )?;
 
@@ -173,13 +203,19 @@ fn read_docx_from_reader<R: Read + Seek>(
         }
     }
 
-    // 6. Yorumlar (`word/comments.xml`)
-    if let Some(comments_xml) = read_zip_string(&mut archive, "word/comments.xml") {
-        parse_comments_xml(&comments_xml, &mut doc);
+    // 6. Yorumlar (`word/comments.xml`) — gerçek paragraf çapalarına bağla
+    if let Some(comments_xml) =
+        read_zip_string_limited(&mut archive, "word/comments.xml", &mut total_decompressed)?
+    {
+        parse_comments_xml(&comments_xml, &comment_anchors, &mut doc);
     }
 
     // 7. Akademik kaynaklar ve atıf stili (`docProps/anvil_bibliography.json`)
-    if let Some(bib_json) = read_zip_string(&mut archive, "docProps/anvil_bibliography.json") {
+    if let Some(bib_json) = read_zip_string_limited(
+        &mut archive,
+        "docProps/anvil_bibliography.json",
+        &mut total_decompressed,
+    )? {
         if let Ok(part) = serde_json::from_str::<AnvilBibliographyPart>(&bib_json) {
             doc.citation_style = part.citation_style;
             let max_src_id = part.sources.iter().map(|s| s.id).max().unwrap_or(0);
@@ -265,9 +301,10 @@ fn parse_footnotes_xml(xml: &str) -> HashMap<String, String> {
     map
 }
 
-fn parse_comments_xml(xml: &str, doc: &mut Document) {
+fn parse_comments_xml(xml: &str, comment_anchors: &HashMap<String, u64>, doc: &mut Document) {
     let mut reader = Reader::from_str(xml);
     let mut buf = Vec::new();
+    let mut cur_cid = String::new();
     let mut cur_author = String::new();
     let mut cur_date = String::new();
     let mut cur_text = String::new();
@@ -275,9 +312,8 @@ fn parse_comments_xml(xml: &str, doc: &mut Document) {
     let mut in_t = false;
     let first_pid = doc
         .blocks
-        .first()
-        .and_then(|b| b.as_paragraph())
-        .map(|p| p.id)
+        .iter()
+        .find_map(|b| b.as_paragraph().map(|p| p.id))
         .unwrap_or(1);
 
     loop {
@@ -286,6 +322,7 @@ fn parse_comments_xml(xml: &str, doc: &mut Document) {
                 let tag = local_name_str(e.name().as_ref());
                 if tag == "comment" {
                     in_comment = true;
+                    cur_cid = get_attr(&e, "id").unwrap_or_default();
                     cur_author = get_attr(&e, "author").unwrap_or_else(|| "Yazar".to_string());
                     cur_date = get_attr(&e, "date").unwrap_or_default();
                     cur_text.clear();
@@ -304,14 +341,19 @@ fn parse_comments_xml(xml: &str, doc: &mut Document) {
                     in_t = false;
                 } else if tag == "comment" && in_comment {
                     let id = doc.alloc_id();
+                    let target_pid = comment_anchors
+                        .get(&cur_cid)
+                        .copied()
+                        .unwrap_or(first_pid);
                     doc.comments.push(DocumentComment {
                         id,
-                        paragraph_id: first_pid,
+                        paragraph_id: target_pid,
                         author: std::mem::take(&mut cur_author),
                         date: std::mem::take(&mut cur_date),
                         text: std::mem::take(&mut cur_text),
                         resolved: false,
                     });
+                    cur_cid.clear();
                     in_comment = false;
                 }
             }
@@ -322,11 +364,26 @@ fn parse_comments_xml(xml: &str, doc: &mut Document) {
     }
 }
 
-fn read_zip_string<R: Read + Seek>(archive: &mut ZipArchive<R>, name: &str) -> Option<String> {
-    let mut entry = archive.by_name(name).ok()?;
-    let mut buf = String::with_capacity(entry.size().min(4 * 1024 * 1024) as usize);
-    entry.read_to_string(&mut buf).ok()?;
-    Some(buf)
+fn read_zip_string_limited<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    name: &str,
+    total_decompressed: &mut u64,
+) -> Result<Option<String>, IoError> {
+    let entry = match archive.by_name(name) {
+        Ok(e) => e,
+        Err(ZipError::FileNotFound) => return Ok(None),
+        Err(e) => return Err(IoError::Zip(e)),
+    };
+    let bytes = read_zip_entry_limited(
+        entry,
+        name,
+        total_decompressed,
+        MAX_ZIP_ENTRY_BYTES,
+        MAX_ZIP_TOTAL_BYTES,
+    )?;
+    let s = String::from_utf8(bytes)
+        .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned());
+    Ok(Some(s))
 }
 
 fn parse_core_props(xml: &str, doc: &mut Document) {
@@ -527,6 +584,183 @@ fn extract_simple_text_impl(xml: &str, skip_fields: bool) -> String {
     out.trim().to_string()
 }
 
+#[derive(Clone, Debug)]
+struct ParsedDrawing {
+    rid: Option<String>,
+    ext: Option<(f32, f32)>,
+    is_anchor: bool,
+    pos_x_pt: f32,
+    pos_y_pt: f32,
+    flip_h: bool,
+    flip_v: bool,
+    rot_deg: u16,
+    border_style: ImageBorderStyle,
+    border_color: ColorRgb,
+    drop_shadow: bool,
+    corner_radius: f32,
+}
+
+impl Default for ParsedDrawing {
+    fn default() -> Self {
+        Self {
+            rid: None,
+            ext: None,
+            is_anchor: false,
+            pos_x_pt: 72.0,
+            pos_y_pt: 120.0,
+            flip_h: false,
+            flip_v: false,
+            rot_deg: 0,
+            border_style: ImageBorderStyle::None,
+            border_color: ColorRgb::new(51, 65, 85),
+            drop_shadow: false,
+            corner_radius: 0.0,
+        }
+    }
+}
+
+struct TableFrame {
+    table: TableBlock,
+    cur_row: Option<Vec<TableCell>>,
+    cur_cell: Option<TableCell>,
+    cur_cell_vmerge_cont: bool,
+    in_tcpr: bool,
+}
+
+struct ParaFrame {
+    para: Paragraph,
+    in_ppr: bool,
+    in_r: bool,
+    in_rpr: bool,
+    in_t: bool,
+    in_math: bool,
+    cur_math_text: String,
+    active_hyperlink: Option<String>,
+    cur_run_text: String,
+    cur_run_style: TextStyle,
+    para_saw_page_break: bool,
+    drawings: Vec<ParsedDrawing>,
+    active_drawing: Option<ParsedDrawing>,
+    in_pos_h: bool,
+    in_pos_v: bool,
+    in_pos_offset: bool,
+    in_pic_ln: bool,
+}
+
+impl ParaFrame {
+    fn new(id: u64) -> Self {
+        let mut p = Paragraph::new(id);
+        p.runs.clear();
+        Self {
+            para: p,
+            in_ppr: false,
+            in_r: false,
+            in_rpr: false,
+            in_t: false,
+            in_math: false,
+            cur_math_text: String::new(),
+            active_hyperlink: None,
+            cur_run_text: String::new(),
+            cur_run_style: TextStyle::default(),
+            para_saw_page_break: false,
+            drawings: Vec::new(),
+            active_drawing: None,
+            in_pos_h: false,
+            in_pos_v: false,
+            in_pos_offset: false,
+            in_pic_ln: false,
+        }
+    }
+
+    fn ensure_drawing_mut(&mut self) -> &mut ParsedDrawing {
+        if self.active_drawing.is_none() {
+            self.active_drawing = Some(ParsedDrawing::default());
+        }
+        self.active_drawing.as_mut().unwrap()
+    }
+}
+
+fn flatten_table_to_text(tbl: &TableBlock) -> String {
+    let mut lines = Vec::with_capacity(tbl.rows.len());
+    for row in &tbl.rows {
+        let cells: Vec<&str> = row
+            .iter()
+            .filter(|c| !c.merged_hidden)
+            .map(|c| c.text.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !cells.is_empty() {
+            lines.push(cells.join(" | "));
+        }
+    }
+    lines.join("\n")
+}
+
+fn emit_drawings_for_para(
+    drawings: Vec<ParsedDrawing>,
+    p_align: Alignment,
+    rels: &HashMap<String, String>,
+    media_files: &HashMap<String, Vec<u8>>,
+    doc: &mut Document,
+    out_blocks: &mut Vec<Block>,
+) {
+    for d in drawings {
+        let Some(rid) = d.rid else {
+            continue;
+        };
+        let Some(target) = rels.get(&rid) else {
+            continue;
+        };
+        let Some(bytes) = media_files.get(target) else {
+            continue;
+        };
+        let (w_pt, h_pt) = d.ext.unwrap_or((240.0, 160.0));
+        let filename = target
+            .rsplit('/')
+            .next()
+            .unwrap_or("image.png")
+            .to_string();
+        let lower = filename.to_ascii_lowercase();
+        let mime = if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+            "image/jpeg".to_string()
+        } else if lower.ends_with(".gif") {
+            "image/gif".to_string()
+        } else if lower.ends_with(".webp") {
+            "image/webp".to_string()
+        } else {
+            "image/png".to_string()
+        };
+        let id = doc.alloc_id();
+        out_blocks.push(Block::Image(ImageBlock {
+            id,
+            filename,
+            mime,
+            bytes: bytes.clone(),
+            width_pt: w_pt.clamp(36.0, 520.0),
+            height_pt: h_pt.clamp(24.0, 680.0),
+            alignment: p_align,
+            caption: String::new(),
+            position_mode: if d.is_anchor {
+                ImagePositionMode::FreeFloating
+            } else {
+                ImagePositionMode::Inline
+            },
+            pos_x_pt: d.pos_x_pt,
+            pos_y_pt: d.pos_y_pt,
+            lock_aspect: true,
+            border_style: d.border_style,
+            border_color: d.border_color,
+            corner_radius_pt: d.corner_radius,
+            drop_shadow: d.drop_shadow,
+            flip_horizontal: d.flip_h,
+            flip_vertical: d.flip_v,
+            rotation_deg: d.rot_deg,
+            opacity: 1.0,
+        }));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn parse_document_xml(
     xml: &str,
     rels: &HashMap<String, String>,
@@ -534,56 +768,22 @@ fn parse_document_xml(
     media_files: &HashMap<String, Vec<u8>>,
     footnotes_map: &HashMap<String, String>,
     referenced_fn_ids: &mut Vec<(u64, String)>,
+    comment_anchors: &mut HashMap<String, u64>,
     doc: &mut Document,
 ) -> Result<(), IoError> {
     let mut reader = Reader::from_str(xml);
     let mut buf = Vec::new();
 
-    let mut in_p = false;
-    let mut in_ppr = false;
-    let mut in_r = false;
-    let mut in_rpr = false;
-    let mut in_t = false;
     let mut in_sectpr = false;
-    let mut active_hyperlink: Option<String> = None;
+    let mut table_stack: Vec<TableFrame> = Vec::new();
+    let mut para_stack: Vec<ParaFrame> = Vec::new();
+    let mut cur_pf: Option<ParaFrame> = None;
+    let mut txbx_depth: usize = 0;
+    let mut deferred_txbx_blocks: Vec<Block> = Vec::new();
+    let mut pending_comment_ids: Vec<String> = Vec::new();
 
-    // Tablo durum makinesi (`w:tbl` -> `w:tr` -> `w:tc`)
-    let mut cur_table: Option<TableBlock> = None;
-    let mut cur_row: Option<Vec<TableCell>> = None;
-    let mut cur_cell: Option<TableCell> = None;
-    let mut cur_cell_vmerge_cont = false;
-    let mut in_tcpr = false;
-
-    // Office Math (`m:oMath` / `m:oMathPara`) durum makinesi
-    let mut in_math = false;
-    let mut cur_math_text = String::new();
-
-    // Görsel durum makinesi (`w:drawing` inline / anchor + MS Word çerçeve/gölge/ayna/döndürme)
-    let mut cur_drawing_rid: Option<String> = None;
-    let mut cur_drawing_ext: Option<(f32, f32)> = None;
-    let mut cur_drawing_anchor = false;
-    let mut in_pos_h = false;
-    let mut in_pos_v = false;
-    let mut in_pos_offset = false;
-    let mut cur_pos_x_pt = 72.0_f32;
-    let mut cur_pos_y_pt = 120.0_f32;
-    let mut cur_flip_h = false;
-    let mut cur_flip_v = false;
-    let mut cur_rot_deg = 0u16;
-    let mut in_pic_ln = false;
-    let mut cur_border_style = ImageBorderStyle::None;
-    let mut cur_border_color = ColorRgb::new(51, 65, 85);
-    let mut cur_drop_shadow = false;
-    let mut cur_corner_radius = 0.0_f32;
-
-    // MS Word `<mc:Fallback>` bloklarını atla (SmartArt / Metin Kutusu çiftlenmesini önler)
+    // `<mc:Fallback>` bloklarını atla (SmartArt / Metin Kutusu çiftlenmesini önler)
     let mut fallback_depth: usize = 0;
-
-    let mut cur_para: Option<Paragraph> = None;
-    let mut cur_run_text = String::new();
-    let mut cur_run_style = TextStyle::default();
-    let mut para_has_only_page_break = false;
-    let mut para_saw_page_break = false;
 
     loop {
         match reader.read_event_into(&mut buf) {
@@ -599,132 +799,230 @@ fn parse_document_xml(
                     continue;
                 }
                 match tag.as_str() {
+                    "txbxContent" => {
+                        txbx_depth += 1;
+                    }
                     "tbl" => {
                         let id = doc.alloc_id();
-                        cur_table = Some(TableBlock {
-                            id,
-                            rows: Vec::new(),
-                            header_row: false,
-                            show_borders: true,
-                            caption: String::new(),
-                            linked_grid_source: None,
+                        table_stack.push(TableFrame {
+                            table: TableBlock {
+                                id,
+                                rows: Vec::new(),
+                                header_row: false,
+                                show_borders: true,
+                                caption: String::new(),
+                                linked_grid_source: None,
+                            },
+                            cur_row: None,
+                            cur_cell: None,
+                            cur_cell_vmerge_cont: false,
+                            in_tcpr: false,
                         });
                     }
-                    "tr" if cur_table.is_some() => {
-                        cur_row = Some(Vec::new());
+                    "tr" => {
+                        if let Some(tf) = table_stack.last_mut() {
+                            tf.cur_row = Some(Vec::new());
+                        }
                     }
-                    "tc" if cur_row.is_some() => {
-                        cur_cell = Some(TableCell::default());
-                        cur_cell_vmerge_cont = false;
-                    }
-                    "tcPr" if cur_cell.is_some() => in_tcpr = true,
-                    "oMath" | "oMathPara" => {
-                        in_math = true;
-                        cur_math_text.clear();
-                    }
-                    "p" => {
-                        in_p = true;
-                        let id = doc.alloc_id();
-                        let mut p = Paragraph::new(id);
-                        p.runs.clear();
-                        cur_para = Some(p);
-                        para_saw_page_break = false;
-                        para_has_only_page_break = false;
-                        cur_drawing_rid = None;
-                        cur_drawing_ext = None;
-                        cur_drawing_anchor = false;
-                        cur_pos_x_pt = 72.0;
-                        cur_pos_y_pt = 120.0;
-                        cur_flip_h = false;
-                        cur_flip_v = false;
-                        cur_rot_deg = 0;
-                        in_pic_ln = false;
-                        cur_border_style = ImageBorderStyle::None;
-                        cur_border_color = ColorRgb::new(51, 65, 85);
-                        cur_drop_shadow = false;
-                        cur_corner_radius = 0.0;
-                        cur_math_text.clear();
-                    }
-                    "pPr" if in_p => in_ppr = true,
-                    "r" if in_p => {
-                        in_r = true;
-                        cur_run_text.clear();
-                        cur_run_style = TextStyle::with_defaults(
-                            doc.default_font.clone(),
-                            doc.default_font_size,
-                        );
-                        if let Some(p) = cur_para.as_ref() {
-                            if p.style != ParagraphStyle::Normal {
-                                cur_run_style.font_size = p.style.default_font_size();
-                                cur_run_style.bold = p.style.default_bold();
-                                cur_run_style.italic = p.style.default_italic();
-                                cur_run_style.color = p.style.default_color();
+                    "tc" => {
+                        if let Some(tf) = table_stack.last_mut() {
+                            if tf.cur_row.is_some() {
+                                tf.cur_cell = Some(TableCell::default());
+                                tf.cur_cell_vmerge_cont = false;
                             }
                         }
-                        cur_run_style.hyperlink = active_hyperlink.clone();
                     }
-                    "rPr" if in_r => in_rpr = true,
-                    "t" if in_r || in_math => in_t = true,
-                    "hyperlink" if in_p => {
-                        if let Some(rid) = get_attr(&e, "id") {
-                            active_hyperlink = rels.get(&rid).cloned();
+                    "tcPr" => {
+                        if let Some(tf) = table_stack.last_mut() {
+                            if tf.cur_cell.is_some() {
+                                tf.in_tcpr = true;
+                            }
                         }
                     }
-                    "anchor" if in_r => {
-                        cur_drawing_anchor = true;
-                    }
-                    "positionH" if in_r => in_pos_h = true,
-                    "positionV" if in_r => in_pos_v = true,
-                    "posOffset" if in_r && (in_pos_h || in_pos_v) => in_pos_offset = true,
-                    "xfrm" if in_r => {
-                        if get_attr(&e, "flipH").as_deref() == Some("1") {
-                            cur_flip_h = true;
-                        }
-                        if get_attr(&e, "flipV").as_deref() == Some("1") {
-                            cur_flip_v = true;
-                        }
-                        if let Some(rot) = get_attr(&e, "rot").and_then(|s| s.parse::<u64>().ok()) {
-                            cur_rot_deg = ((rot / 60_000) % 360) as u16;
+                    "commentRangeStart" | "commentReference" => {
+                        if let Some(cid) = get_attr(&e, "id") {
+                            if let Some(pf) = cur_pf.as_ref() {
+                                comment_anchors.entry(cid).or_insert(pf.para.id);
+                            } else {
+                                pending_comment_ids.push(cid);
+                            }
                         }
                     }
-                    "extent" if in_r => {
-                        if let (Some(cx), Some(cy)) = (
-                            get_attr(&e, "cx").and_then(|s| s.parse::<f64>().ok()),
-                            get_attr(&e, "cy").and_then(|s| s.parse::<f64>().ok()),
-                        ) {
-                            cur_drawing_ext = Some(((cx / 12700.0) as f32, (cy / 12700.0) as f32));
+                    "oMath" | "oMathPara" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            pf.in_math = true;
+                            pf.cur_math_text.clear();
                         }
                     }
-                    "blip" if in_r => {
-                        if let Some(rid) = get_attr(&e, "embed") {
-                            cur_drawing_rid = Some(rid);
+                    "p" => {
+                        if let Some(outer) = cur_pf.take() {
+                            para_stack.push(outer);
+                        }
+                        let id = doc.alloc_id();
+                        for cid in pending_comment_ids.drain(..) {
+                            comment_anchors.entry(cid).or_insert(id);
+                        }
+                        cur_pf = Some(ParaFrame::new(id));
+                    }
+                    "pPr" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            pf.in_ppr = true;
                         }
                     }
-                    "ln" if in_r => {
-                        in_pic_ln = true;
-                        let w_pt = get_attr(&e, "w")
-                            .and_then(|s| s.parse::<f64>().ok())
-                            .map(|emu| (emu / 12700.0) as f32)
-                            .unwrap_or(1.5);
-                        cur_border_style = if w_pt >= 3.8 {
-                            ImageBorderStyle::Thick
-                        } else if w_pt >= 2.0 {
-                            ImageBorderStyle::Medium
-                        } else {
-                            ImageBorderStyle::Thin
-                        };
-                    }
-                    "srgbClr" if in_pic_ln => {
-                        if let Some(val) = get_attr(&e, "val").and_then(|v| ColorRgb::from_hex(&v)) {
-                            cur_border_color = val;
+                    "r" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            pf.in_r = true;
+                            pf.cur_run_text.clear();
+                            let mut st = TextStyle::with_defaults(
+                                doc.default_font.clone(),
+                                doc.default_font_size,
+                            );
+                            if pf.para.style != ParagraphStyle::Normal {
+                                st.font_size = pf.para.style.default_font_size();
+                                st.bold = pf.para.style.default_bold();
+                                st.italic = pf.para.style.default_italic();
+                                st.color = pf.para.style.default_color();
+                            }
+                            st.hyperlink = pf.active_hyperlink.clone();
+                            pf.cur_run_style = st;
                         }
                     }
-                    "outerShdw" if in_r => {
-                        cur_drop_shadow = true;
+                    "rPr" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            if pf.in_r {
+                                pf.in_rpr = true;
+                            }
+                        }
                     }
-                    "prstGeom" if in_r => {
-                        if get_attr(&e, "prst").as_deref() == Some("roundRect") {
-                            cur_corner_radius = 8.0;
+                    "t" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            if pf.in_r || pf.in_math {
+                                pf.in_t = true;
+                            }
+                        }
+                    }
+                    "hyperlink" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            if let Some(rid) = get_attr(&e, "id") {
+                                pf.active_hyperlink = rels.get(&rid).cloned();
+                            }
+                        }
+                    }
+                    "drawing" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            if pf.in_r {
+                                pf.active_drawing = Some(ParsedDrawing::default());
+                            }
+                        }
+                    }
+                    "anchor" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            if pf.in_r {
+                                pf.ensure_drawing_mut().is_anchor = true;
+                            }
+                        }
+                    }
+                    "positionH" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            if pf.in_r {
+                                pf.in_pos_h = true;
+                            }
+                        }
+                    }
+                    "positionV" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            if pf.in_r {
+                                pf.in_pos_v = true;
+                            }
+                        }
+                    }
+                    "posOffset" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            if pf.in_r && (pf.in_pos_h || pf.in_pos_v) {
+                                pf.in_pos_offset = true;
+                            }
+                        }
+                    }
+                    "xfrm" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            if pf.in_r {
+                                let drw = pf.ensure_drawing_mut();
+                                if get_attr(&e, "flipH").as_deref() == Some("1") {
+                                    drw.flip_h = true;
+                                }
+                                if get_attr(&e, "flipV").as_deref() == Some("1") {
+                                    drw.flip_v = true;
+                                }
+                                if let Some(rot) =
+                                    get_attr(&e, "rot").and_then(|s| s.parse::<u64>().ok())
+                                {
+                                    drw.rot_deg = ((rot / 60_000) % 360) as u16;
+                                }
+                            }
+                        }
+                    }
+                    "extent" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            if pf.in_r {
+                                if let (Some(cx), Some(cy)) = (
+                                    parse_finite_f64(&e, "cx"),
+                                    parse_finite_f64(&e, "cy"),
+                                ) {
+                                    pf.ensure_drawing_mut().ext =
+                                        Some(((cx / 12700.0) as f32, (cy / 12700.0) as f32));
+                                }
+                            }
+                        }
+                    }
+                    "blip" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            if pf.in_r {
+                                if let Some(rid) = get_attr(&e, "embed") {
+                                    pf.ensure_drawing_mut().rid = Some(rid);
+                                }
+                            }
+                        }
+                    }
+                    "ln" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            if pf.in_r {
+                                pf.in_pic_ln = true;
+                                let w_pt = parse_finite_f64(&e, "w")
+                                    .map(|emu| (emu / 12700.0) as f32)
+                                    .unwrap_or(1.5);
+                                pf.ensure_drawing_mut().border_style = if w_pt >= 3.8 {
+                                    ImageBorderStyle::Thick
+                                } else if w_pt >= 2.0 {
+                                    ImageBorderStyle::Medium
+                                } else {
+                                    ImageBorderStyle::Thin
+                                };
+                            }
+                        }
+                    }
+                    "srgbClr" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            if pf.in_pic_ln {
+                                if let Some(val) =
+                                    get_attr(&e, "val").and_then(|v| ColorRgb::from_hex(&v))
+                                {
+                                    pf.ensure_drawing_mut().border_color = val;
+                                }
+                            }
+                        }
+                    }
+                    "outerShdw" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            if pf.in_r {
+                                pf.ensure_drawing_mut().drop_shadow = true;
+                            }
+                        }
+                    }
+                    "prstGeom" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            if pf.in_r && get_attr(&e, "prst").as_deref() == Some("roundRect") {
+                                pf.ensure_drawing_mut().corner_radius = 8.0;
+                            }
                         }
                     }
                     "background" => {
@@ -734,31 +1032,12 @@ fn parse_document_xml(
                     }
                     "sectPr" => in_sectpr = true,
                     _ => {
-                        if in_tcpr {
-                            if tag == "shd" {
-                                if let (Some(c), Some(fill)) = (cur_cell.as_mut(), get_attr(&e, "fill")) {
-                                    if !fill.eq_ignore_ascii_case("auto") && !fill.eq_ignore_ascii_case("none") {
-                                        c.shading = ColorRgb::from_hex(&fill);
-                                    }
-                                }
-                            } else if tag == "gridSpan" {
-                                if let (Some(c), Some(n)) = (
-                                    cur_cell.as_mut(),
-                                    get_attr(&e, "val").and_then(|v| v.parse::<usize>().ok()),
-                                ) {
-                                    c.col_span = n.max(1);
-                                }
-                            } else if tag == "vMerge" {
-                                if get_attr(&e, "val").as_deref() != Some("restart") {
-                                    cur_cell_vmerge_cont = true;
-                                }
-                            }
-                        } else if in_ppr {
-                            if let Some(p) = cur_para.as_mut() {
-                                apply_ppr_element(&tag, &e, p, numbering_map);
-                            }
-                        } else if in_rpr {
-                            apply_rpr_element(&tag, &e, &mut cur_run_style);
+                        if let Some(tf) = table_stack.last_mut().filter(|t| t.in_tcpr) {
+                            apply_tcpr_element(&tag, &e, tf);
+                        } else if let Some(pf) = cur_pf.as_mut().filter(|p| p.in_ppr) {
+                            apply_ppr_element(&tag, &e, &mut pf.para, numbering_map);
+                        } else if let Some(pf) = cur_pf.as_mut().filter(|p| p.in_rpr) {
+                            apply_rpr_element(&tag, &e, &mut pf.cur_run_style);
                         } else if in_sectpr {
                             apply_sectpr_element(&tag, &e, &mut doc.page_setup);
                         }
@@ -771,113 +1050,110 @@ fn parse_document_xml(
                     continue;
                 }
                 let tag = local_name_str(e.name().as_ref());
-                if tag == "tblHeader" {
-                    if let Some(t) = cur_table.as_mut() {
-                        t.header_row = true;
-                    }
-                } else if in_tcpr && tag == "shd" {
-                    if let (Some(c), Some(fill)) = (cur_cell.as_mut(), get_attr(&e, "fill")) {
-                        if !fill.eq_ignore_ascii_case("auto") && !fill.eq_ignore_ascii_case("none") {
-                            c.shading = ColorRgb::from_hex(&fill);
+                if tag == "commentRangeStart" || tag == "commentReference" {
+                    if let Some(cid) = get_attr(&e, "id") {
+                        if let Some(pf) = cur_pf.as_ref() {
+                            comment_anchors.entry(cid).or_insert(pf.para.id);
+                        } else {
+                            pending_comment_ids.push(cid);
                         }
                     }
-                } else if in_tcpr && tag == "gridSpan" {
-                    if let (Some(c), Some(n)) = (
-                        cur_cell.as_mut(),
-                        get_attr(&e, "val").and_then(|v| v.parse::<usize>().ok()),
-                    ) {
-                        c.col_span = n.max(1);
+                } else if tag == "tblHeader" {
+                    if let Some(tf) = table_stack.last_mut() {
+                        tf.table.header_row = true;
                     }
-                } else if in_tcpr && tag == "vMerge" {
-                    if get_attr(&e, "val").as_deref() != Some("restart") {
-                        cur_cell_vmerge_cont = true;
-                    }
-                } else if in_ppr {
-                    if let Some(p) = cur_para.as_mut() {
-                        apply_ppr_element(&tag, &e, p, numbering_map);
-                    }
-                } else if in_rpr {
-                    apply_rpr_element(&tag, &e, &mut cur_run_style);
+                } else if let Some(tf) = table_stack.last_mut().filter(|t| t.in_tcpr) {
+                    apply_tcpr_element(&tag, &e, tf);
+                } else if let Some(pf) = cur_pf.as_mut().filter(|p| p.in_ppr) {
+                    apply_ppr_element(&tag, &e, &mut pf.para, numbering_map);
+                } else if let Some(pf) = cur_pf.as_mut().filter(|p| p.in_rpr) {
+                    apply_rpr_element(&tag, &e, &mut pf.cur_run_style);
                 } else if in_sectpr {
                     apply_sectpr_element(&tag, &e, &mut doc.page_setup);
                 } else if tag == "background" {
                     if let Some(col) = get_attr(&e, "color") {
                         doc.page_setup.page_color = ColorRgb::from_hex(&col);
                     }
-                } else if in_r {
+                } else if let Some(pf) = cur_pf.as_mut().filter(|p| p.in_r) {
                     if tag == "br" {
                         match get_attr(&e, "type").as_deref() {
-                            Some("page") => para_saw_page_break = true,
+                            Some("page") => pf.para_saw_page_break = true,
                             Some("column") => {
-                                if let Some(p) = cur_para.as_mut() {
-                                    p.column_break_before = true;
-                                }
+                                pf.para.column_break_before = true;
                             }
-                            _ => cur_run_text.push('\n'),
+                            _ => pf.cur_run_text.push('\n'),
                         }
                     } else if tag == "tab" {
-                        cur_run_text.push('\t');
+                        pf.cur_run_text.push('\t');
                     } else if tag == "footnoteReference" {
                         if let Some(fn_id) = get_attr(&e, "id") {
                             if footnotes_map.contains_key(&fn_id) {
-                                if let Some(p) = cur_para.as_mut() {
-                                    if !cur_run_text.is_empty() {
-                                        p.runs.push(TextRun::new(
-                                            std::mem::take(&mut cur_run_text),
-                                            cur_run_style.clone(),
-                                        ));
-                                    }
-                                    referenced_fn_ids.push((p.id, fn_id));
-                                    let num = referenced_fn_ids.len();
-                                    let mut fn_st = p.primary_style();
-                                    fn_st.superscript = true;
-                                    fn_st.color = Some(ColorRgb::WORD_BLUE);
-                                    p.runs.push(TextRun::new(format!("[{}]", num), fn_st));
+                                if !pf.cur_run_text.is_empty() {
+                                    pf.para.runs.push(TextRun::new(
+                                        std::mem::take(&mut pf.cur_run_text),
+                                        pf.cur_run_style.clone(),
+                                    ));
                                 }
+                                referenced_fn_ids.push((pf.para.id, fn_id));
+                                let num = referenced_fn_ids.len();
+                                let mut fn_st = pf.para.primary_style();
+                                fn_st.superscript = true;
+                                fn_st.color = Some(ColorRgb::WORD_BLUE);
+                                pf.para.runs.push(TextRun::new(format!("[{}]", num), fn_st));
                             }
                         }
                     } else if tag == "extent" {
                         if let (Some(cx), Some(cy)) = (
-                            get_attr(&e, "cx").and_then(|s| s.parse::<f64>().ok()),
-                            get_attr(&e, "cy").and_then(|s| s.parse::<f64>().ok()),
+                            parse_finite_f64(&e, "cx"),
+                            parse_finite_f64(&e, "cy"),
                         ) {
-                            cur_drawing_ext = Some(((cx / 12700.0) as f32, (cy / 12700.0) as f32));
+                            pf.ensure_drawing_mut().ext =
+                                Some(((cx / 12700.0) as f32, (cy / 12700.0) as f32));
                         }
                     } else if tag == "blip" {
                         if let Some(rid) = get_attr(&e, "embed") {
-                            cur_drawing_rid = Some(rid);
+                            pf.ensure_drawing_mut().rid = Some(rid);
                         }
-                    } else if tag == "srgbClr" && in_pic_ln {
-                        if let Some(val) = get_attr(&e, "val").and_then(|v| ColorRgb::from_hex(&v)) {
-                            cur_border_color = val;
+                    } else if tag == "srgbClr" && pf.in_pic_ln {
+                        if let Some(val) =
+                            get_attr(&e, "val").and_then(|v| ColorRgb::from_hex(&v))
+                        {
+                            pf.ensure_drawing_mut().border_color = val;
                         }
                     } else if tag == "outerShdw" {
-                        cur_drop_shadow = true;
+                        pf.ensure_drawing_mut().drop_shadow = true;
                     } else if tag == "prstGeom" {
                         if get_attr(&e, "prst").as_deref() == Some("roundRect") {
-                            cur_corner_radius = 8.0;
+                            pf.ensure_drawing_mut().corner_radius = 8.0;
                         }
                     }
                 }
             }
-            Ok(Event::Text(t)) if in_pos_offset => {
-                if let Ok(s) = t.unescape() {
-                    if let Ok(emu) = s.trim().parse::<f64>() {
-                        let pt = (emu / 12700.0) as f32;
-                        if in_pos_h {
-                            cur_pos_x_pt = pt.clamp(0.0, 540.0);
-                        } else if in_pos_v {
-                            cur_pos_y_pt = pt.clamp(0.0, 760.0);
-                        }
-                    }
+            Ok(Event::Text(t)) => {
+                if fallback_depth > 0 {
+                    buf.clear();
+                    continue;
                 }
-            }
-            Ok(Event::Text(t)) if in_t => {
-                if let Ok(s) = t.unescape() {
-                    if in_math {
-                        cur_math_text.push_str(&s);
-                    } else {
-                        cur_run_text.push_str(&s);
+                if let Some(pf) = cur_pf.as_mut() {
+                    if pf.in_pos_offset {
+                        if let Ok(s) = t.unescape() {
+                            if let Some(emu) = s.trim().parse::<f64>().ok().filter(|v| v.is_finite()) {
+                                let pt = (emu / 12700.0) as f32;
+                                if pf.in_pos_h {
+                                    pf.ensure_drawing_mut().pos_x_pt = pt.clamp(0.0, 540.0);
+                                } else if pf.in_pos_v {
+                                    pf.ensure_drawing_mut().pos_y_pt = pt.clamp(0.0, 760.0);
+                                }
+                            }
+                        }
+                    } else if pf.in_t {
+                        if let Ok(s) = t.unescape() {
+                            if pf.in_math {
+                                pf.cur_math_text.push_str(&s);
+                            } else {
+                                pf.cur_run_text.push_str(&s);
+                            }
+                        }
                     }
                 }
             }
@@ -893,47 +1169,102 @@ fn parse_document_xml(
                     continue;
                 }
                 match tag.as_str() {
-                    "t" => in_t = false,
-                    "ln" => in_pic_ln = false,
-                    "positionH" => in_pos_h = false,
-                    "positionV" => in_pos_v = false,
-                    "posOffset" => in_pos_offset = false,
-                    "rPr" => in_rpr = false,
+                    "txbxContent" => {
+                        txbx_depth = txbx_depth.saturating_sub(1);
+                    }
+                    "t" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            pf.in_t = false;
+                        }
+                    }
+                    "ln" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            pf.in_pic_ln = false;
+                        }
+                    }
+                    "positionH" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            pf.in_pos_h = false;
+                        }
+                    }
+                    "positionV" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            pf.in_pos_v = false;
+                        }
+                    }
+                    "posOffset" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            pf.in_pos_offset = false;
+                        }
+                    }
+                    "drawing" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            if let Some(d) = pf.active_drawing.take() {
+                                if d.rid.is_some() {
+                                    pf.drawings.push(d);
+                                }
+                            }
+                        }
+                    }
+                    "rPr" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            pf.in_rpr = false;
+                        }
+                    }
                     "r" => {
-                        if let Some(p) = cur_para.as_mut() {
-                            if !cur_run_text.is_empty() {
-                                p.runs.push(TextRun::new(
-                                    std::mem::take(&mut cur_run_text),
-                                    cur_run_style.clone(),
+                        if let Some(pf) = cur_pf.as_mut() {
+                            if !pf.cur_run_text.is_empty() {
+                                pf.para.runs.push(TextRun::new(
+                                    std::mem::take(&mut pf.cur_run_text),
+                                    pf.cur_run_style.clone(),
                                 ));
                             }
+                            if let Some(d) = pf.active_drawing.take() {
+                                if d.rid.is_some() {
+                                    pf.drawings.push(d);
+                                }
+                            }
+                            pf.in_r = false;
                         }
-                        in_r = false;
                     }
                     "pPr" => {
-                        if let Some(p) = cur_para.as_mut() {
-                            if p.style.heading_level().is_some() && p.list_kind == ListKind::Numbered {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            if pf.para.style.heading_level().is_some()
+                                && pf.para.list_kind == ListKind::Numbered
+                            {
                                 doc.auto_number_headings = true;
-                                p.list_kind = ListKind::None;
-                                p.list_level = 0;
+                                pf.para.list_kind = ListKind::None;
+                                pf.para.list_level = 0;
                             }
+                            pf.in_ppr = false;
                         }
-                        in_ppr = false;
                     }
-                    "tcPr" => in_tcpr = false,
-                    "oMath" | "oMathPara" => in_math = false,
-                    "hyperlink" => active_hyperlink = None,
+                    "tcPr" => {
+                        if let Some(tf) = table_stack.last_mut() {
+                            tf.in_tcpr = false;
+                        }
+                    }
+                    "oMath" | "oMathPara" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            pf.in_math = false;
+                        }
+                    }
+                    "hyperlink" => {
+                        if let Some(pf) = cur_pf.as_mut() {
+                            pf.active_hyperlink = None;
+                        }
+                    }
                     "sectPr" => in_sectpr = false,
                     "tc" => {
-                        if let (Some(row), Some(mut cell)) = (cur_row.as_mut(), cur_cell.take()) {
-                            let c_span = cell.col_span.max(1);
-                            let col_idx = row.len();
-                            if cur_cell_vmerge_cont {
-                                cell.merged_hidden = true;
-                                cell.col_span = 1;
-                                if let Some(tbl) = cur_table.as_mut() {
-                                    for pr in (0..tbl.rows.len()).rev() {
-                                        if let Some(above) = tbl.rows[pr].get_mut(col_idx) {
+                        if let Some(tf) = table_stack.last_mut() {
+                            if let (Some(row), Some(mut cell)) = (tf.cur_row.as_mut(), tf.cur_cell.take()) {
+                                let c_span = cell.col_span.max(1);
+                                let col_idx = row.len();
+                                if tf.cur_cell_vmerge_cont {
+                                    cell.merged_hidden = true;
+                                    cell.col_span = 1;
+                                    for pr in (0..tf.table.rows.len()).rev() {
+                                        if let Some(above) = tf.table.rows[pr].get_mut(col_idx) {
                                             if !above.merged_hidden {
                                                 above.row_span = above.row_span.max(1) + 1;
                                                 break;
@@ -941,101 +1272,126 @@ fn parse_document_xml(
                                         }
                                     }
                                 }
+                                row.push(cell);
+                                for _ in 1..c_span {
+                                    row.push(TableCell {
+                                        merged_hidden: true,
+                                        ..Default::default()
+                                    });
+                                }
                             }
-                            row.push(cell);
-                            for _ in 1..c_span {
-                                row.push(TableCell {
-                                    merged_hidden: true,
-                                    ..Default::default()
-                                });
-                            }
+                            tf.cur_cell_vmerge_cont = false;
                         }
-                        cur_cell_vmerge_cont = false;
                     }
                     "tr" => {
-                        if let (Some(tbl), Some(row)) = (cur_table.as_mut(), cur_row.take()) {
-                            if !row.is_empty() {
-                                tbl.rows.push(row);
+                        if let Some(tf) = table_stack.last_mut() {
+                            if let Some(row) = tf.cur_row.take() {
+                                if !row.is_empty() {
+                                    tf.table.rows.push(row);
+                                }
                             }
                         }
                     }
                     "tbl" => {
-                        if let Some(tbl) = cur_table.take() {
-                            if !tbl.rows.is_empty() {
-                                doc.blocks.push(Block::Table(tbl));
+                        if let Some(mut tf) = table_stack.pop() {
+                            if !tf.table.rows.is_empty() {
+                                // Düzensiz satırları en geniş sütun sayısına normalize et ve birleştirmeleri doğrula!
+                                let max_cols = tf
+                                    .table
+                                    .rows
+                                    .iter()
+                                    .map(|r| r.len())
+                                    .max()
+                                    .unwrap_or(0);
+                                for row in &mut tf.table.rows {
+                                    if row.len() < max_cols {
+                                        row.resize(max_cols, TableCell::default());
+                                    }
+                                }
+                                tf.table.sanitize_merges();
+
+                                if let Some(parent_tf) = table_stack.last_mut() {
+                                    // İç içe tablo: dış tabloyu asla bozma, içeriğini üst hücreye ekle
+                                    let flat = flatten_table_to_text(&tf.table);
+                                    if !flat.is_empty() {
+                                        if let Some(cell) = parent_tf.cur_cell.as_mut() {
+                                            if !cell.text.is_empty() {
+                                                cell.text.push('\n');
+                                            }
+                                            cell.text.push_str(&flat);
+                                        }
+                                    }
+                                } else if txbx_depth > 0 || cur_pf.is_some() {
+                                    deferred_txbx_blocks.push(Block::Table(tf.table));
+                                } else {
+                                    doc.blocks.push(Block::Table(tf.table));
+                                }
                             }
                         }
                     }
                     "p" => {
-                        if let Some(mut p) = cur_para.take() {
-                            if let Some(cell) = cur_cell.as_mut() {
-                                let txt = p.plain_text();
+                        if let Some(mut pf) = cur_pf.take() {
+                            if let Some(d) = pf.active_drawing.take() {
+                                if d.rid.is_some() {
+                                    pf.drawings.push(d);
+                                }
+                            }
+                            let is_nested_para = !para_stack.is_empty();
+                            if is_nested_para {
+                                // `<w:txbxContent>` içindeki paragraf: dış paragrafı asla ezme, metni gecikmeli blok olarak koru
+                                if !pf.para.plain_text().trim().is_empty() {
+                                    pf.para.merge_adjacent_runs();
+                                    deferred_txbx_blocks.push(Block::Paragraph(pf.para));
+                                } else if !pf.drawings.is_empty() {
+                                    emit_drawings_for_para(
+                                        pf.drawings,
+                                        pf.para.alignment,
+                                        rels,
+                                        media_files,
+                                        doc,
+                                        &mut deferred_txbx_blocks,
+                                    );
+                                }
+                                cur_pf = para_stack.pop();
+                            } else if let Some(cell) =
+                                table_stack.last_mut().and_then(|tf| tf.cur_cell.as_mut())
+                            {
+                                let txt = pf.para.plain_text();
                                 if !cell.text.is_empty() && !txt.is_empty() {
                                     cell.text.push('\n');
                                 }
                                 cell.text.push_str(&txt);
-                                cell.alignment = p.alignment;
-                                if p.runs.iter().any(|r| r.style.bold) {
+                                cell.alignment = pf.para.alignment;
+                                if pf.para.runs.iter().any(|r| r.style.bold) {
                                     cell.bold = true;
                                 }
-                            } else if let Some(rid) = cur_drawing_rid.take() {
-                                // KRİTİK [C4]: MS Word `wp:anchor` görselleri metin paragrafının içine gömer!
-                                // Paragrafta metin de varsa ÖNCE paragrafı koru, asla metni silme!
-                                let has_para_text = !p.plain_text().trim().is_empty();
-                                let p_align = p.alignment;
+                            } else if !pf.drawings.is_empty() {
+                                // Metin + birden çok görsel + isteğe bağlı sayfa sonu: hepsini sırayla koru!
+                                let has_para_text = !pf.para.plain_text().trim().is_empty();
+                                let p_align = pf.para.alignment;
                                 if has_para_text {
-                                    p.merge_adjacent_runs();
-                                    doc.blocks.push(Block::Paragraph(p));
+                                    pf.para.merge_adjacent_runs();
+                                    doc.blocks.push(Block::Paragraph(pf.para));
                                 }
-                                if let Some(target) = rels.get(&rid) {
-                                    if let Some(bytes) = media_files.get(target) {
-                                        let (w_pt, h_pt) =
-                                            cur_drawing_ext.take().unwrap_or((240.0, 160.0));
-                                        let filename = target
-                                            .rsplit('/')
-                                            .next()
-                                            .unwrap_or("image.png")
-                                            .to_string();
-                                        let mime = if filename.ends_with(".jpg")
-                                            || filename.ends_with(".jpeg")
-                                        {
-                                            "image/jpeg".to_string()
-                                        } else {
-                                            "image/png".to_string()
-                                        };
-                                        let id = doc.alloc_id();
-                                        doc.blocks.push(Block::Image(ImageBlock {
-                                            id,
-                                            filename,
-                                            mime,
-                                            bytes: bytes.clone(),
-                                            width_pt: w_pt.clamp(36.0, 520.0),
-                                            height_pt: h_pt.clamp(24.0, 680.0),
-                                            alignment: p_align,
-                                            caption: String::new(),
-                                            position_mode: if cur_drawing_anchor {
-                                                ImagePositionMode::FreeFloating
-                                            } else {
-                                                ImagePositionMode::Inline
-                                            },
-                                            pos_x_pt: cur_pos_x_pt,
-                                            pos_y_pt: cur_pos_y_pt,
-                                            lock_aspect: true,
-                                            border_style: cur_border_style,
-                                            border_color: cur_border_color,
-                                            corner_radius_pt: cur_corner_radius,
-                                            drop_shadow: cur_drop_shadow,
-                                            flip_horizontal: cur_flip_h,
-                                            flip_vertical: cur_flip_v,
-                                            rotation_deg: cur_rot_deg,
-                                            opacity: 1.0,
-                                        }));
-                                    }
+                                let mut img_blocks = Vec::new();
+                                emit_drawings_for_para(
+                                    pf.drawings,
+                                    p_align,
+                                    rels,
+                                    media_files,
+                                    doc,
+                                    &mut img_blocks,
+                                );
+                                doc.blocks.extend(img_blocks);
+                                if pf.para_saw_page_break {
+                                    doc.blocks.push(Block::PageBreak);
                                 }
-                            } else if !cur_math_text.trim().is_empty() && p.runs.is_empty() {
-                                let raw_math = std::mem::take(&mut cur_math_text);
+                                if table_stack.is_empty() && !deferred_txbx_blocks.is_empty() {
+                                    doc.blocks.append(&mut deferred_txbx_blocks);
+                                }
+                            } else if !pf.cur_math_text.trim().is_empty() && pf.para.runs.is_empty() {
+                                let raw_math = std::mem::take(&mut pf.cur_math_text);
                                 let cleaned = raw_math.trim();
-                                // Sondaki otomatik denklem numarası `(1)` varsa ayıkla
                                 let (expr, numbered) = if let Some(idx) = cleaned.rfind("   (") {
                                     if cleaned.ends_with(')') {
                                         (cleaned[..idx].trim().to_string(), true)
@@ -1052,37 +1408,44 @@ fn parse_document_xml(
                                     label: "Denklem".to_string(),
                                     display_centered: numbered,
                                 }));
-                            } else {
-                                if para_saw_page_break && p.runs.is_empty() {
-                                    para_has_only_page_break = true;
+                                if pf.para_saw_page_break {
+                                    doc.blocks.push(Block::PageBreak);
                                 }
+                                if table_stack.is_empty() && !deferred_txbx_blocks.is_empty() {
+                                    doc.blocks.append(&mut deferred_txbx_blocks);
+                                }
+                            } else {
+                                let para_has_only_page_break =
+                                    pf.para_saw_page_break && pf.para.runs.is_empty();
                                 if para_has_only_page_break {
                                     doc.blocks.push(Block::PageBreak);
-                                } else if p.border_bottom && p.is_empty() {
+                                } else if pf.para.border_bottom && pf.para.is_empty() {
                                     doc.blocks.push(Block::HorizontalRule);
                                 } else {
-                                    if p.runs.is_empty() {
+                                    if pf.para.runs.is_empty() {
                                         let mut st = TextStyle::with_defaults(
                                             doc.default_font.clone(),
                                             doc.default_font_size,
                                         );
-                                        if p.style != ParagraphStyle::Normal {
-                                            st.font_size = p.style.default_font_size();
-                                            st.bold = p.style.default_bold();
-                                            st.italic = p.style.default_italic();
-                                            st.color = p.style.default_color();
+                                        if pf.para.style != ParagraphStyle::Normal {
+                                            st.font_size = pf.para.style.default_font_size();
+                                            st.bold = pf.para.style.default_bold();
+                                            st.italic = pf.para.style.default_italic();
+                                            st.color = pf.para.style.default_color();
                                         }
-                                        p.runs.push(TextRun::new("", st));
+                                        pf.para.runs.push(TextRun::new("", st));
                                     }
-                                    p.merge_adjacent_runs();
-                                    doc.blocks.push(Block::Paragraph(p));
-                                    if para_saw_page_break {
+                                    pf.para.merge_adjacent_runs();
+                                    doc.blocks.push(Block::Paragraph(pf.para));
+                                    if pf.para_saw_page_break {
                                         doc.blocks.push(Block::PageBreak);
                                     }
                                 }
+                                if table_stack.is_empty() && !deferred_txbx_blocks.is_empty() {
+                                    doc.blocks.append(&mut deferred_txbx_blocks);
+                                }
                             }
                         }
-                        in_p = false;
                     }
                     _ => {}
                 }
@@ -1099,7 +1462,46 @@ fn parse_document_xml(
         buf.clear();
     }
 
+    if !deferred_txbx_blocks.is_empty() {
+        doc.blocks.append(&mut deferred_txbx_blocks);
+    }
+
     Ok(())
+}
+
+fn apply_tcpr_element(
+    tag: &str,
+    e: &quick_xml::events::BytesStart<'_>,
+    tf: &mut TableFrame,
+) {
+    if tag == "shd" {
+        if let (Some(c), Some(fill)) = (tf.cur_cell.as_mut(), get_attr(e, "fill")) {
+            if !fill.eq_ignore_ascii_case("auto") && !fill.eq_ignore_ascii_case("none") {
+                c.shading = ColorRgb::from_hex(&fill);
+            }
+        }
+    } else if tag == "gridSpan" {
+        if let (Some(c), Some(n)) = (
+            tf.cur_cell.as_mut(),
+            get_attr(e, "val").and_then(|v| v.parse::<usize>().ok()),
+        ) {
+            c.col_span = n.clamp(1, 64);
+        }
+    } else if tag == "vMerge" && get_attr(e, "val").as_deref() != Some("restart") {
+        tf.cur_cell_vmerge_cont = true;
+    }
+}
+
+fn parse_finite_f32(e: &quick_xml::events::BytesStart<'_>, attr: &str) -> Option<f32> {
+    get_attr(e, attr)
+        .and_then(|s| s.trim().parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+}
+
+fn parse_finite_f64(e: &quick_xml::events::BytesStart<'_>, attr: &str) -> Option<f64> {
+    get_attr(e, attr)
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite())
 }
 
 fn apply_ppr_element(
@@ -1142,13 +1544,13 @@ fn apply_ppr_element(
             }
         }
         "spacing" => {
-            if let Some(before) = get_attr(e, "before").and_then(|s| s.parse::<f32>().ok()) {
+            if let Some(before) = parse_finite_f32(e, "before") {
                 p.space_before_pt = (before / 20.0).clamp(0.0, 144.0);
             }
-            if let Some(after) = get_attr(e, "after").and_then(|s| s.parse::<f32>().ok()) {
+            if let Some(after) = parse_finite_f32(e, "after") {
                 p.space_after_pt = (after / 20.0).clamp(0.0, 144.0);
             }
-            if let Some(line) = get_attr(e, "line").and_then(|s| s.parse::<f32>().ok()) {
+            if let Some(line) = parse_finite_f32(e, "line") {
                 let rule = get_attr(e, "lineRule").unwrap_or_else(|| "auto".to_string());
                 if rule.eq_ignore_ascii_case("auto") {
                     p.line_spacing = (line / 240.0).clamp(0.8, 4.0);
@@ -1156,13 +1558,10 @@ fn apply_ppr_element(
             }
         }
         "ind" => {
-            if let Some(left) = get_attr(e, "left")
-                .or_else(|| get_attr(e, "start"))
-                .and_then(|s| s.parse::<f32>().ok())
-            {
+            if let Some(left) = parse_finite_f32(e, "left").or_else(|| parse_finite_f32(e, "start")) {
                 p.indent_left_pt = (left / 20.0).clamp(0.0, 360.0);
             }
-            if let Some(first) = get_attr(e, "firstLine").and_then(|s| s.parse::<f32>().ok()) {
+            if let Some(first) = parse_finite_f32(e, "firstLine") {
                 p.first_line_indent_pt = (first / 20.0).clamp(0.0, 180.0);
             }
         }
@@ -1212,7 +1611,7 @@ fn apply_rpr_element(tag: &str, e: &quick_xml::events::BytesStart<'_>, st: &mut 
             }
         }
         "sz" => {
-            if let Some(half_pt) = get_attr(e, "val").and_then(|s| s.parse::<f32>().ok()) {
+            if let Some(half_pt) = parse_finite_f32(e, "val") {
                 st.font_size = (half_pt / 2.0).clamp(6.0, 144.0);
             }
         }
@@ -1271,16 +1670,16 @@ fn apply_sectpr_element(tag: &str, e: &quick_xml::events::BytesStart<'_>, setup:
         "pgMar" => {
             let k = TWIPS_PER_PT * PT_PER_MM;
             let mut m = PageMargins::normal();
-            if let Some(v) = get_attr(e, "top").and_then(|s| s.parse::<f32>().ok()) {
+            if let Some(v) = parse_finite_f32(e, "top") {
                 m.top_mm = (v / k).clamp(5.0, 100.0);
             }
-            if let Some(v) = get_attr(e, "bottom").and_then(|s| s.parse::<f32>().ok()) {
+            if let Some(v) = parse_finite_f32(e, "bottom") {
                 m.bottom_mm = (v / k).clamp(5.0, 100.0);
             }
-            if let Some(v) = get_attr(e, "left").and_then(|s| s.parse::<f32>().ok()) {
+            if let Some(v) = parse_finite_f32(e, "left") {
                 m.left_mm = (v / k).clamp(5.0, 100.0);
             }
-            if let Some(v) = get_attr(e, "right").and_then(|s| s.parse::<f32>().ok()) {
+            if let Some(v) = parse_finite_f32(e, "right") {
                 m.right_mm = (v / k).clamp(5.0, 100.0);
             }
             setup.margins = m;
@@ -1292,7 +1691,7 @@ fn apply_sectpr_element(tag: &str, e: &quick_xml::events::BytesStart<'_>, setup:
             if let Some(n) = get_attr(e, "num").and_then(|s| s.parse::<u8>().ok()) {
                 setup.columns = n.clamp(1, 3);
             }
-            if let Some(sp) = get_attr(e, "space").and_then(|s| s.parse::<f32>().ok()) {
+            if let Some(sp) = parse_finite_f32(e, "space") {
                 let k = TWIPS_PER_PT * PT_PER_MM;
                 setup.column_gap_mm = (sp / k).clamp(2.0, 30.0);
             }

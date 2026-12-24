@@ -578,7 +578,7 @@ impl TableBlock {
     }
 
     pub fn col_count(&self) -> usize {
-        self.rows.first().map(|r| r.len()).unwrap_or(0)
+        self.rows.iter().map(|r| r.len()).max().unwrap_or(0)
     }
 
     pub fn add_row(&mut self) {
@@ -586,13 +586,25 @@ impl TableBlock {
         self.rows.push(vec![TableCell::default(); cols]);
     }
 
-    /// Tablo birleştirme değişmezlerini onarır (satır/sütun silme sonrası sahipsiz gizli hücre bırakmaz).
+    /// Tablo birleştirme değişmezlerini onarır (satır/sütun silme sonrası sahipsiz gizli hücre bırakmaz
+    /// ve düzensiz satır uzunluklarını en geniş sütun sayısına hizalar).
     pub fn sanitize_merges(&mut self) {
         let rc = self.rows.len();
-        let cc = self.col_count();
+        let cc = self.rows.iter().map(|r| r.len()).max().unwrap_or(0);
+        if rc == 0 || cc == 0 {
+            return;
+        }
+        for row in &mut self.rows {
+            if row.len() < cc {
+                row.resize(cc, TableCell::default());
+            }
+        }
         let mut covered = vec![vec![false; cc]; rc];
         for r in 0..rc {
             for c in 0..self.rows[r].len() {
+                if c >= cc {
+                    break;
+                }
                 if covered[r][c] {
                     self.rows[r][c].merged_hidden = true;
                     self.rows[r][c].col_span = 1;
@@ -732,13 +744,16 @@ impl TableBlock {
 
     /// `(r, c)` hücresini altındaki komşu hücreyle birleştirir (`w:vMerge`).
     pub fn merge_down(&mut self, r: usize, c: usize) -> bool {
-        if r >= self.rows.len() || c >= self.col_count() || self.rows[r][c].merged_hidden {
+        if r >= self.rows.len() || c >= self.rows[r].len() || self.rows[r][c].merged_hidden {
             return false;
         }
         let span = self.rows[r][c].row_span.max(1);
         let cs = self.rows[r][c].col_span.max(1);
         let next_r = r + span;
-        if next_r >= self.rows.len() || c >= self.rows[next_r].len() || self.rows[next_r][c].merged_hidden {
+        if next_r >= self.rows.len()
+            || c >= self.rows[next_r].len()
+            || self.rows[next_r][c].merged_hidden
+        {
             return false;
         }
         // Yatay yayılımı eşleşmiyorsa (ör. üstte col_span=2, altta 1) alt satırdaki tüm kaplanan sütunları gizle!
@@ -767,7 +782,7 @@ impl TableBlock {
 
     /// Birleştirilmiş `(r, c)` hücresini tekrar bağımsız hücrelere böler.
     pub fn split_cell(&mut self, r: usize, c: usize) -> bool {
-        if r >= self.rows.len() || c >= self.col_count() {
+        if r >= self.rows.len() || c >= self.rows[r].len() {
             return false;
         }
         let cs = self.rows[r][c].col_span.max(1);

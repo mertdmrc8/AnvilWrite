@@ -108,6 +108,7 @@ mod imp {
             wparam: Wparam,
             lparam: Lparam,
         ) -> Lresult;
+        fn DefWindowProcW(hwnd: Hwnd, msg: u32, wparam: Wparam, lparam: Lparam) -> Lresult;
     }
 
     #[link(name = "shell32")]
@@ -305,51 +306,47 @@ mod imp {
             .is_ok()
     }
 
-    unsafe extern "system" fn find_our_hwnd_cb(hwnd: Hwnd, lparam: Lparam) -> i32 {
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        if pid == std::process::id() && IsWindowVisible(hwnd) != 0 {
-            *(lparam as *mut Hwnd) = hwnd;
-            return 0;
-        }
-        1
-    }
-
     unsafe extern "system" fn drop_wndproc(
         hwnd: Hwnd,
         msg: u32,
         wparam: Wparam,
         lparam: Lparam,
     ) -> Lresult {
-        if msg == WM_DROPFILES {
-            let hdrop = wparam as Hdrop;
-            let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, std::ptr::null_mut(), 0);
-            let mut paths = Vec::with_capacity(count as usize);
-            for i in 0..count {
-                let len = DragQueryFileW(hdrop, i, std::ptr::null_mut(), 0);
-                if len > 0 {
-                    let mut buf = vec![0u16; (len + 1) as usize];
-                    let got = DragQueryFileW(hdrop, i, buf.as_mut_ptr(), len + 1);
-                    if got > 0 {
-                        let os = OsString::from_wide(&buf[..got as usize]);
-                        paths.push(PathBuf::from(os));
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if msg == WM_DROPFILES {
+                let hdrop = wparam as Hdrop;
+                let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, std::ptr::null_mut(), 0);
+                let mut paths = Vec::with_capacity(count as usize);
+                for i in 0..count {
+                    let len = DragQueryFileW(hdrop, i, std::ptr::null_mut(), 0);
+                    if len > 0 {
+                        let mut buf = vec![0u16; (len + 1) as usize];
+                        let got = DragQueryFileW(hdrop, i, buf.as_mut_ptr(), len + 1);
+                        if got > 0 {
+                            let os = OsString::from_wide(&buf[..got as usize]);
+                            paths.push(PathBuf::from(os));
+                        }
                     }
                 }
-            }
-            DragFinish(hdrop);
-            if !paths.is_empty() {
-                if let Ok(mut q) = queue().lock() {
-                    q.extend(paths);
+                DragFinish(hdrop);
+                if !paths.is_empty() {
+                    if let Ok(mut q) = queue().lock() {
+                        q.extend(paths);
+                    }
                 }
+                return 0;
             }
-            return 0;
-        }
-        let prev = PREV_WNDPROC.load(Ordering::Acquire);
-        if prev != 0 {
-            let prev_fn: WndProc = std::mem::transmute(prev);
-            CallWindowProcW(prev_fn, hwnd, msg, wparam, lparam)
-        } else {
-            0
+            let prev = PREV_WNDPROC.load(Ordering::Acquire);
+            if prev != 0 {
+                let prev_fn: WndProc = std::mem::transmute(prev);
+                CallWindowProcW(prev_fn, hwnd, msg, wparam, lparam)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }));
+        match res {
+            Ok(v) => v,
+            Err(_) => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
     }
 
@@ -362,12 +359,11 @@ mod imp {
         if INSTALLED_HWND.load(Ordering::Acquire) != 0 {
             return;
         }
-        let mut hwnd: Hwnd = 0;
+        let hwnd = find_main_hwnd();
+        if hwnd == 0 {
+            return;
+        }
         unsafe {
-            EnumWindows(find_our_hwnd_cb, (&mut hwnd as *mut Hwnd) as Lparam);
-            if hwnd == 0 {
-                return;
-            }
             let _ = RevokeDragDrop(hwnd);
             let _ = ChangeWindowMessageFilterEx(hwnd, WM_DROPFILES, MSGFLT_ALLOW, std::ptr::null_mut());
             let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, std::ptr::null_mut());

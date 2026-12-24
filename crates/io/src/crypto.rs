@@ -2,62 +2,84 @@
 //! belge şifreleme motoru (`.awdoc` biçimi — harici kripto bağımlılığı olmadan).
 //!
 //! Dosya yapısı:
-//! - `AWENC2` (6 bayt sihirli başlık)
-//! - `salt` (16 bayt rastgele tuz)
-//! - `iv` (16 bayt başlangıç sayacı / nonce)
+//! - `AWENC3` (6 bayt sihirli başlık — PBKDF2 310.000 tur + OS CSPRNG) veya eski `AWENC2` (10.000 tur, geriye uyumlu okuma)
+//! - `salt` (16 bayt kriptografik rastgele tuz)
+//! - `iv` (16 bayt kriptografik rastgele başlangıç sayacı / nonce)
 //! - `ciphertext` (AES-256-CTR ile şifrelenmiş `.docx` baytları)
 //! - `tag` (32 bayt HMAC-SHA256(mac_key, magic || salt || iv || ciphertext))
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{compiler_fence, Ordering};
 
 use crate::IoError;
 
-const MAGIC: &[u8; 6] = b"AWENC2";
+const MAGIC_V2: &[u8; 6] = b"AWENC2";
+const MAGIC_V3: &[u8; 6] = b"AWENC3";
 const SALT_LEN: usize = 16;
 const IV_LEN: usize = 16;
 const TAG_LEN: usize = 32;
-const PBKDF2_ITERS: u32 = 10_000;
+const PBKDF2_ITERS_V2: u32 = 10_000;
+const PBKDF2_ITERS_V3: u32 = 310_000;
 
-static NONCE_COUNTER: AtomicU64 = AtomicU64::new(1);
+/// Hassas anahtar tamponlarını derleyici optimizasyonlarına karşı güvenli şekilde sıfırlar.
+fn zeroize_bytes(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        unsafe {
+            std::ptr::write_volatile(b, 0);
+        }
+    }
+    compiler_fence(Ordering::SeqCst);
+}
 
-/// Ham baytları verilen parola ile AES-256-CTR + HMAC-SHA256 kullanarak şifreler.
+/// Ham baytları verilen parola ile AES-256-CTR + HMAC-SHA256 (`AWENC3`, 310.000 tur) kullanarak şifreler.
 pub fn encrypt_bytes(plaintext: &[u8], password: &str) -> Result<Vec<u8>, IoError> {
     if password.is_empty() {
         return Err(IoError::Crypto("Parola boş olamaz".to_string()));
     }
-    let salt = generate_entropy_16(0xA17B_3301);
-    let iv = generate_entropy_16(0x5F92_C84D);
+    let salt = generate_csprng_16()?;
+    let iv = generate_csprng_16()?;
 
-    let derived = pbkdf2_hmac_sha256(password.as_bytes(), &salt, PBKDF2_ITERS, 64);
+    let mut derived = pbkdf2_hmac_sha256(password.as_bytes(), &salt, PBKDF2_ITERS_V3, 64);
     let mut enc_key = [0u8; 32];
     let mut mac_key = [0u8; 32];
     enc_key.copy_from_slice(&derived[..32]);
     mac_key.copy_from_slice(&derived[32..64]);
+    zeroize_bytes(&mut derived);
 
     let mut ciphertext = plaintext.to_vec();
     aes256_ctr_xor(&enc_key, &iv, &mut ciphertext);
+    zeroize_bytes(&mut enc_key);
 
-    let mut out = Vec::with_capacity(MAGIC.len() + SALT_LEN + IV_LEN + ciphertext.len() + TAG_LEN);
-    out.extend_from_slice(MAGIC);
+    let mut out =
+        Vec::with_capacity(MAGIC_V3.len() + SALT_LEN + IV_LEN + ciphertext.len() + TAG_LEN);
+    out.extend_from_slice(MAGIC_V3);
     out.extend_from_slice(&salt);
     out.extend_from_slice(&iv);
     out.extend_from_slice(&ciphertext);
     let tag = hmac_sha256(&mac_key, &out);
+    zeroize_bytes(&mut mac_key);
     out.extend_from_slice(&tag);
     Ok(out)
 }
 
-/// `.awdoc` şifreli baytlarını doğrular (constant-time HMAC) ve çözer.
+/// `.awdoc` şifreli baytlarını doğrular (constant-time HMAC) ve çözer (`AWENC3` ve geriye uyumlu `AWENC2`).
 pub fn decrypt_bytes(blob: &[u8], password: &str) -> Result<Vec<u8>, IoError> {
-    let min_len = MAGIC.len() + SALT_LEN + IV_LEN + TAG_LEN;
-    if blob.len() < min_len || &blob[..MAGIC.len()] != MAGIC {
+    let min_len = MAGIC_V3.len() + SALT_LEN + IV_LEN + TAG_LEN;
+    if blob.len() < min_len {
         return Err(IoError::InvalidFormat(
             "Geçerli bir AnvilWrite şifreli (.awdoc) dosyası değil".to_string(),
         ));
     }
-    let salt = &blob[MAGIC.len()..MAGIC.len() + SALT_LEN];
-    let iv_start = MAGIC.len() + SALT_LEN;
+    let iterations = if &blob[..6] == MAGIC_V3 {
+        PBKDF2_ITERS_V3
+    } else if &blob[..6] == MAGIC_V2 {
+        PBKDF2_ITERS_V2
+    } else {
+        return Err(IoError::InvalidFormat(
+            "Geçerli bir AnvilWrite şifreli (.awdoc) dosyası değil".to_string(),
+        ));
+    };
+    let salt = &blob[6..6 + SALT_LEN];
+    let iv_start = 6 + SALT_LEN;
     let iv_end = iv_start + IV_LEN;
     let mut iv = [0u8; 16];
     iv.copy_from_slice(&blob[iv_start..iv_end]);
@@ -66,40 +88,95 @@ pub fn decrypt_bytes(blob: &[u8], password: &str) -> Result<Vec<u8>, IoError> {
     let authenticated_part = &blob[..mac_pos];
     let expected_tag = &blob[mac_pos..];
 
-    let derived = pbkdf2_hmac_sha256(password.as_bytes(), salt, PBKDF2_ITERS, 64);
+    let mut derived = pbkdf2_hmac_sha256(password.as_bytes(), salt, iterations, 64);
     let mut enc_key = [0u8; 32];
     let mut mac_key = [0u8; 32];
     enc_key.copy_from_slice(&derived[..32]);
     mac_key.copy_from_slice(&derived[32..64]);
+    zeroize_bytes(&mut derived);
 
     let actual_tag = hmac_sha256(&mac_key, authenticated_part);
+    zeroize_bytes(&mut mac_key);
     if !constant_time_eq(&actual_tag, expected_tag) {
+        zeroize_bytes(&mut enc_key);
         return Err(IoError::WrongPassword);
     }
 
     let mut plain = blob[iv_end..mac_pos].to_vec();
     aes256_ctr_xor(&enc_key, &iv, &mut plain);
+    zeroize_bytes(&mut enc_key);
     Ok(plain)
 }
 
-fn generate_entropy_16(domain: u32) -> [u8; 16] {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let seq = NONCE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let mut seed = Vec::with_capacity(40);
-    seed.extend_from_slice(&domain.to_le_bytes());
-    seed.extend_from_slice(&nanos.to_le_bytes());
-    seed.extend_from_slice(&seq.to_le_bytes());
-    seed.extend_from_slice(&pid.to_le_bytes());
-    let stack_addr = (&seed as *const Vec<u8>) as usize;
-    seed.extend_from_slice(&stack_addr.to_le_bytes());
-    let hash = sha256(&seed);
+/// Eski `AWENC2` (10.000 tur) biçiminde yalnızca geriye dönük uyumluluk testleri için şifreleme yardımcısı.
+#[cfg(test)]
+pub(crate) fn encrypt_bytes_v2_legacy(plaintext: &[u8], password: &str) -> Result<Vec<u8>, IoError> {
+    let salt = generate_csprng_16()?;
+    let iv = generate_csprng_16()?;
+    let mut derived = pbkdf2_hmac_sha256(password.as_bytes(), &salt, PBKDF2_ITERS_V2, 64);
+    let mut enc_key = [0u8; 32];
+    let mut mac_key = [0u8; 32];
+    enc_key.copy_from_slice(&derived[..32]);
+    mac_key.copy_from_slice(&derived[32..64]);
+    zeroize_bytes(&mut derived);
+    let mut ciphertext = plaintext.to_vec();
+    aes256_ctr_xor(&enc_key, &iv, &mut ciphertext);
+    zeroize_bytes(&mut enc_key);
+    let mut out =
+        Vec::with_capacity(MAGIC_V2.len() + SALT_LEN + IV_LEN + ciphertext.len() + TAG_LEN);
+    out.extend_from_slice(MAGIC_V2);
+    out.extend_from_slice(&salt);
+    out.extend_from_slice(&iv);
+    out.extend_from_slice(&ciphertext);
+    let tag = hmac_sha256(&mac_key, &out);
+    zeroize_bytes(&mut mac_key);
+    out.extend_from_slice(&tag);
+    Ok(out)
+}
+
+#[cfg(windows)]
+fn generate_csprng_16() -> Result<[u8; 16], IoError> {
+    use std::ffi::c_void;
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+
+    #[link(name = "bcrypt")]
+    extern "system" {
+        fn BCryptGenRandom(
+            h_algorithm: *mut c_void,
+            pb_buffer: *mut u8,
+            cb_buffer: u32,
+            dw_flags: u32,
+        ) -> i32;
+    }
+
     let mut out = [0u8; 16];
-    out.copy_from_slice(&hash[..16]);
-    out
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            out.as_mut_ptr(),
+            out.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status == 0 {
+        Ok(out)
+    } else {
+        Err(IoError::Crypto(format!(
+            "BCryptGenRandom başarısız (NTSTATUS: 0x{:08X})",
+            status as u32
+        )))
+    }
+}
+
+#[cfg(not(windows))]
+fn generate_csprng_16() -> Result<[u8; 16], IoError> {
+    use std::io::Read;
+    let mut out = [0u8; 16];
+    let mut f = std::fs::File::open("/dev/urandom")
+        .map_err(|e| IoError::Crypto(format!("/dev/urandom açılamadı: {}", e)))?;
+    f.read_exact(&mut out)
+        .map_err(|e| IoError::Crypto(format!("/dev/urandom okunamadı: {}", e)))?;
+    Ok(out)
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -215,7 +292,10 @@ fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     inner.extend_from_slice(msg);
     let inner_hash = sha256(&inner);
     outer[64..].copy_from_slice(&inner_hash);
-    sha256(&outer)
+    let res = sha256(&outer);
+    zeroize_bytes(&mut k_block);
+    zeroize_bytes(&mut outer);
+    res
 }
 
 fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32, dk_len: usize) -> Vec<u8> {
@@ -368,7 +448,7 @@ fn aes256_encrypt_block(rkeys: &[[u8; 16]; 15], input: &[u8; 16]) -> [u8; 16] {
 }
 
 fn aes256_ctr_xor(key: &[u8; 32], iv: &[u8; 16], data: &mut [u8]) {
-    let rkeys = aes256_expand_key(key);
+    let mut rkeys = aes256_expand_key(key);
     let mut counter = *iv;
     for chunk in data.chunks_mut(16) {
         let keystream = aes256_encrypt_block(&rkeys, &counter);
@@ -383,5 +463,36 @@ fn aes256_ctr_xor(key: &[u8; 32], iv: &[u8; 16], data: &mut [u8]) {
                 break;
             }
         }
+    }
+    for rk in &mut rkeys {
+        zeroize_bytes(rk);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_awenc3_encrypt_decrypt_and_awenc2_backward_compat() {
+        let secret = b"AnvilWrite Round-6 gizli belge icerigi \xC3\xA7\xC4\x9F\xC4\xB1\xC3\xB6\xC5\x9F\xC3\xBC";
+        let blob1 = encrypt_bytes(secret, "Parola!2026").unwrap();
+        let blob2 = encrypt_bytes(secret, "Parola!2026").unwrap();
+        assert_eq!(&blob1[..6], b"AWENC3");
+        // CSPRNG tuz ve IV her şifrelemede benzersiz olmalı
+        assert_ne!(&blob1[6..38], &blob2[6..38]);
+
+        let plain = decrypt_bytes(&blob1, "Parola!2026").unwrap();
+        assert_eq!(plain, secret);
+        assert!(matches!(
+            decrypt_bytes(&blob1, "YanlisParola"),
+            Err(IoError::WrongPassword)
+        ));
+
+        // Eski AWENC2 (10.000 tur) dosyaları tam geriye dönük uyumlu çözülmeli
+        let legacy_v2 = encrypt_bytes_v2_legacy(secret, "EskiParola99").unwrap();
+        assert_eq!(&legacy_v2[..6], b"AWENC2");
+        let legacy_plain = decrypt_bytes(&legacy_v2, "EskiParola99").unwrap();
+        assert_eq!(legacy_plain, secret);
     }
 }

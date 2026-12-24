@@ -2140,9 +2140,13 @@ fn draw_document_blocks(
 
                     if resp.changed() && !app.doc.read_only {
                         let before_txt = p_clone.plain_text();
+                        let is_code_para = p_clone.style == ParagraphStyle::Code;
                         // Enter ile gelen yeni satır -> yumuşak `\n` içeren paragraflarda bile tam YENİ eklenen `\n` konumundan böl!
                         if enter_pressed && text_buf.contains('\n') {
-                            if app.settings.auto_format_as_you_type && is_horizontal_rule_trigger(&before_txt) {
+                            if !is_code_para
+                                && app.settings.auto_format_as_you_type
+                                && is_horizontal_rule_trigger(&before_txt)
+                            {
                                 action = BlockAction::ReplaceWithHr(idx);
                             } else {
                                 // Önceki metin ile yeni metin arasındaki ilk farkı (veya imleç konumunu) bul!
@@ -2187,7 +2191,7 @@ fn draw_document_blocks(
                             if let Some((expanded, trig)) = app.try_expand_snippet_in_text(&final_txt) {
                                 final_txt = expanded;
                                 expanded_snippet_trig = Some(trig);
-                            } else if app.settings.auto_format_as_you_type {
+                            } else if !is_code_para && app.settings.auto_format_as_you_type {
                                 match evaluate_autoformat(&text_buf, p_clone.list_kind) {
                                     AutoFormatAction::ConvertToList { kind, remaining_text } => {
                                         auto_list = Some(kind);
@@ -4229,11 +4233,13 @@ fn draw_chart_block(
                 app.editing_footer = false;
             }
             let p = ui.painter();
+            let safe_val = |v: f64| if v.is_finite() { v } else { 0.0 };
             let max_v = ch
                 .values
                 .iter()
-                .map(|v| v.abs())
-                .fold(1.0_f64, f64::max) as f32;
+                .map(|&v| safe_val(v).abs())
+                .fold(0.0_f64, f64::max)
+                .max(1e-9) as f32;
             let n = ch.values.len().max(1);
 
             match ch.kind {
@@ -4247,7 +4253,8 @@ fn draw_chart_block(
                     );
                     let slot = (rect.width() - 32.0).max(40.0) / n as f32;
                     let bw = (slot * 0.56).clamp(16.0, 56.0);
-                    for (i, (lbl, val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+                    for (i, (lbl, &raw_val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+                        let val = safe_val(raw_val);
                         let bh = ((val.max(0.0) as f32 / max_v) * usable_h).max(3.0);
                         let x0 = rect.min.x + 16.0 + i as f32 * slot + (slot - bw) * 0.5;
                         let r = Rect::from_min_max(
@@ -4275,7 +4282,8 @@ fn draw_chart_block(
                     let row_h = ((rect.height() - 12.0) / n as f32).clamp(18.0, 34.0);
                     let bar_start = rect.min.x + 86.0;
                     let max_bw = (rect.max.x - bar_start - 42.0).max(40.0);
-                    for (i, (lbl, val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+                    for (i, (lbl, &raw_val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+                        let val = safe_val(raw_val);
                         let y0 = rect.min.y + 6.0 + i as f32 * row_h;
                         let bw = ((val.max(0.0) as f32 / max_v) * max_bw).max(4.0);
                         let bh = (row_h * 0.62).max(10.0);
@@ -4314,7 +4322,8 @@ fn draw_chart_block(
                         .values
                         .iter()
                         .enumerate()
-                        .map(|(i, val)| {
+                        .map(|(i, &raw_val)| {
+                            let val = safe_val(raw_val);
                             let x = rect.min.x + 28.0 + i as f32 * step;
                             let y = base_y - (val.max(0.0) as f32 / max_v) * usable_h;
                             Pos2::new(x, y)
@@ -4323,11 +4332,12 @@ fn draw_chart_block(
                     for win in pts.windows(2) {
                         p.line_segment([win[0], win[1]], Stroke::new(2.2_f32, palette[0]));
                     }
-                    for (i, (pt, (lbl, val))) in pts
+                    for (i, (pt, (lbl, &raw_val))) in pts
                         .iter()
                         .zip(ch.categories.iter().zip(ch.values.iter()))
                         .enumerate()
                     {
+                        let val = safe_val(raw_val);
                         p.circle_filled(*pt, 4.2, palette[i % palette.len()]);
                         p.text(
                             Pos2::new(pt.x, pt.y - 10.0),
@@ -4346,25 +4356,35 @@ fn draw_chart_block(
                     }
                 }
                 anvilwrite_core::ChartKind::Pie => {
-                    let total: f64 = ch.values.iter().map(|v| v.max(0.0)).sum::<f64>().max(1.0);
+                    let total: f64 = ch
+                        .values
+                        .iter()
+                        .map(|&v| safe_val(v).max(0.0))
+                        .sum::<f64>()
+                        .max(1e-9);
                     let center = Pos2::new(rect.min.x + rect.width() * 0.32, rect.center().y);
                     let radius = (rect.height() * 0.40).min(rect.width() * 0.22).max(28.0);
                     let mut start_ang = -std::f32::consts::FRAC_PI_2;
-                    for (i, (lbl, val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
-                        let frac = (val.max(0.0) / total) as f32;
+                    for (i, (lbl, &raw_val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+                        let val = safe_val(raw_val);
+                        let frac = (val.max(0.0) / total).clamp(0.0, 1.0) as f32;
                         let sweep = frac * std::f32::consts::TAU;
-                        let segs = ((sweep / 0.14).ceil() as usize).max(3);
-                        let mut poly = Vec::with_capacity(segs + 2);
-                        poly.push(center);
-                        for s in 0..=segs {
-                            let a = start_ang + sweep * (s as f32 / segs as f32);
-                            poly.push(Pos2::new(center.x + radius * a.cos(), center.y + radius * a.sin()));
+                        if frac >= 0.9999 {
+                            p.circle_filled(center, radius, palette[i % palette.len()]);
+                        } else if sweep > 1e-4 {
+                            let segs = ((sweep / 0.14).ceil() as usize).max(3);
+                            let mut poly = Vec::with_capacity(segs + 2);
+                            poly.push(center);
+                            for s in 0..=segs {
+                                let a = start_ang + sweep * (s as f32 / segs as f32);
+                                poly.push(Pos2::new(center.x + radius * a.cos(), center.y + radius * a.sin()));
+                            }
+                            p.add(egui::Shape::convex_polygon(
+                                poly,
+                                palette[i % palette.len()],
+                                Stroke::new(0.8_f32, Color32::WHITE),
+                            ));
                         }
-                        p.add(egui::Shape::convex_polygon(
-                            poly,
-                            palette[i % palette.len()],
-                            Stroke::new(0.8_f32, Color32::WHITE),
-                        ));
                         let lx = rect.min.x + rect.width() * 0.58;
                         let ly = rect.min.y + 18.0 + i as f32 * 20.0;
                         p.rect_filled(

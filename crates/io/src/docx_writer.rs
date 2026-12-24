@@ -1,6 +1,5 @@
-//! Yüksek hızlı ve gerçek MS Word 365 ile %100 uyumlu OOXML `.docx` yazıcı.
+//! Yüksek hızlı OOXML `.docx` yazıcı.
 
-use std::fs::File;
 use std::io::{BufWriter, Cursor, Seek, Write};
 use std::path::Path;
 
@@ -14,7 +13,7 @@ use serde::Serialize;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::IoError;
+use crate::{atomic_fs, IoError};
 
 #[derive(Serialize)]
 struct AnvilBibliographyPart<'a> {
@@ -22,12 +21,15 @@ struct AnvilBibliographyPart<'a> {
     sources: &'a [CitationSource],
 }
 
-/// Belgeyi tam uyumlu OOXML `.docx` dosyasına yazar.
+/// Belgeyi tam uyumlu OOXML `.docx` dosyasına atomik olarak yazar.
 pub fn write_docx(doc: &Document, path: &Path) -> Result<(), IoError> {
-    let file = File::create(path)?;
-    let writer = BufWriter::with_capacity(256 * 1024, file);
     let file_name = path.file_name().and_then(|s| s.to_str());
-    write_docx_to_writer(doc, writer, file_name)
+    atomic_fs::write_atomic_with(path, |file| {
+        let mut writer = BufWriter::with_capacity(256 * 1024, file);
+        write_docx_to_writer(doc, &mut writer, file_name)?;
+        writer.flush()?;
+        Ok(())
+    })
 }
 
 /// Belgeyi bellek içi `.docx` bayt dizisi olarak üretir (şifreli `.awdoc` kaydı için).
@@ -1482,11 +1484,13 @@ fn rasterize_chart_png(ch: &ChartBlock) -> Vec<u8> {
         img.put_pixel(w - 1, y, border);
     }
 
+    let safe_val = |v: f64| if v.is_finite() { v } else { 0.0 };
     let max_v = ch
         .values
         .iter()
-        .map(|v| v.abs())
-        .fold(1.0_f64, f64::max);
+        .map(|&v| safe_val(v).abs())
+        .fold(0.0_f64, f64::max)
+        .max(1e-9);
     let n = ch.values.len().max(1);
 
     match ch.kind {
@@ -1499,7 +1503,8 @@ fn rasterize_chart_png(ch: &ChartBlock) -> Vec<u8> {
             fill_rect(&mut img, 48, 36, 2, 234, axis.0);
             let slot = 460.0 / n as f64;
             let bar_w = (slot * 0.62).clamp(14.0, 68.0) as i32;
-            for (i, val) in ch.values.iter().enumerate() {
+            for (i, &raw_val) in ch.values.iter().enumerate() {
+                let val = safe_val(raw_val);
                 let bh = ((val.max(0.0) / max_v) * 222.0).round() as i32;
                 let bx = (58.0 + i as f64 * slot + (slot - bar_w as f64) * 0.5).round() as i32;
                 fill_rect(&mut img, bx, 268 - bh, bar_w, bh, palette[i % palette.len()]);
@@ -1509,7 +1514,8 @@ fn rasterize_chart_png(ch: &ChartBlock) -> Vec<u8> {
             fill_rect(&mut img, 84, 28, 2, 264, axis.0);
             let slot = (252.0 / n as f64).min(54.0);
             let bar_h = (slot * 0.62).clamp(12.0, 34.0) as i32;
-            for (i, val) in ch.values.iter().enumerate() {
+            for (i, &raw_val) in ch.values.iter().enumerate() {
+                let val = safe_val(raw_val);
                 let bw = ((val.max(0.0) / max_v) * 420.0).round() as i32;
                 let by = (36.0 + i as f64 * slot).round() as i32;
                 fill_rect(&mut img, 86, by, bw, bar_h, palette[i % palette.len()]);
@@ -1526,7 +1532,8 @@ fn rasterize_chart_png(ch: &ChartBlock) -> Vec<u8> {
                 .values
                 .iter()
                 .enumerate()
-                .map(|(i, val)| {
+                .map(|(i, &raw_val)| {
+                    let val = safe_val(raw_val);
                     let x = (68.0 + i as f64 * step_x).round() as i32;
                     let y = (268.0 - (val.max(0.0) / max_v) * 220.0).round() as i32;
                     (x, y)
@@ -1548,15 +1555,20 @@ fn rasterize_chart_png(ch: &ChartBlock) -> Vec<u8> {
             }
         }
         ChartKind::Pie => {
-            let total: f64 = ch.values.iter().map(|v| v.max(0.0)).sum::<f64>().max(1.0);
+            let total: f64 = ch
+                .values
+                .iter()
+                .map(|&v| safe_val(v).max(0.0))
+                .sum::<f64>()
+                .max(1e-9);
             let cx = 200.0_f64;
             let cy = 160.0_f64;
             let r = 112.0_f64;
             let mut cuts = Vec::with_capacity(ch.values.len() + 1);
             let mut acc = 0.0_f64;
             cuts.push(0.0_f64);
-            for v in &ch.values {
-                acc += v.max(0.0) / total;
+            for &raw_v in &ch.values {
+                acc += safe_val(raw_v).max(0.0) / total;
                 cuts.push(acc);
             }
             for py in 44..276 {

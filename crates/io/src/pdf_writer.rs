@@ -14,7 +14,7 @@ use anvilwrite_core::{
     Alignment, Block, ChartKind, Document, ListKind, PageBorderStyle, ShapeKind, PT_PER_MM,
 };
 
-use crate::IoError;
+use crate::{atomic_fs, IoError};
 
 struct PdfImageXObj {
     name: String,
@@ -619,7 +619,13 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                     (0.545, 0.361, 0.965),
                     (0.925, 0.282, 0.600),
                 ];
-                let max_v = ch.values.iter().map(|v| v.abs()).fold(1.0_f64, f64::max) as f32;
+                let safe_val = |v: f64| if v.is_finite() { v } else { 0.0 };
+                let max_v = ch
+                    .values
+                    .iter()
+                    .map(|&v| safe_val(v).abs())
+                    .fold(0.0_f64, f64::max)
+                    .max(1e-9) as f32;
                 let n = ch.values.len().max(1);
                 let plot_w = (content_w - 28.0).max(20.0);
                 let plot_x = col_left + ((content_w - plot_w) * 0.5).max(4.0);
@@ -628,13 +634,19 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                 match ch.kind {
                     ChartKind::Pie => {
                         // Gerçek dairesel pasta dilimleri + sağda renkli açıklama listesi
-                        let sum_v: f64 = ch.values.iter().map(|v| v.max(0.0)).sum::<f64>().max(1e-6);
+                        let sum_v: f64 = ch
+                            .values
+                            .iter()
+                            .map(|&v| safe_val(v).max(0.0))
+                            .sum::<f64>()
+                            .max(1e-9);
                         let rad = (content_w * 0.16).clamp(16.0, 50.0).min(content_w * 0.25);
                         let cx = col_left + (content_w * 0.24).clamp(rad + 6.0, 92.0_f32.max(rad + 6.0));
                         let cy = bottom_y + 72.0;
                         let mut ang = std::f32::consts::FRAC_PI_2;
-                        for (i, (lbl, val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
-                            let frac = (val.max(0.0) / sum_v) as f32;
+                        for (i, (lbl, &raw_val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+                            let val = safe_val(raw_val);
+                            let frac = (val.max(0.0) / sum_v).clamp(0.0, 1.0) as f32;
                             let sweep = frac * std::f32::consts::TAU;
                             let (cr, cg, cb) = palette[i % palette.len()];
                             if sweep > 0.01 {
@@ -683,7 +695,8 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                         ));
                         let slot = plot_w / n as f32;
                         let bw = (slot * 0.58).min(48.0);
-                        for (i, (lbl, val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+                        for (i, (lbl, &raw_val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+                            let val = safe_val(raw_val);
                             let bh = ((val.max(0.0) as f32 / max_v) * plot_h).max(2.0);
                             let bx = plot_x + i as f32 * slot + (slot - bw) * 0.5;
                             let (cr, cg, cb) = palette[i % palette.len()];
@@ -711,7 +724,8 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                         let lbl_w = (content_w * 0.36).clamp(30.0, 66.0);
                         let bar_x = col_left + 10.0 + lbl_w;
                         let max_bar_w = (col_left + content_w - 10.0 - bar_x).max(14.0);
-                        for (i, (lbl, val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+                        for (i, (lbl, &raw_val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
+                            let val = safe_val(raw_val);
                             let by = y - 34.0 - i as f32 * row_h - (row_h * 0.65);
                             let bw = ((val.max(0.0) as f32 / max_v) * max_bar_w).max(2.0);
                             let (cr, cg, cb) = palette[i % palette.len()];
@@ -745,7 +759,8 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                         let step = if n > 1 { plot_w / (n - 1) as f32 } else { 0.0 };
                         let mut first = true;
                         cur_stream.push_str("q 1.8 w 0.145 0.388 0.922 RG ");
-                        for (i, val) in ch.values.iter().enumerate() {
+                        for (i, &raw_val) in ch.values.iter().enumerate() {
+                            let val = safe_val(raw_val);
                             let px = plot_x + i as f32 * step;
                             let py = plot_base_y + (val.max(0.0) as f32 / max_v) * plot_h;
                             if first {
@@ -1193,212 +1208,289 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
         }
     }
 
-    // PDF 1.4 nesne tablosu ve `xref` inşası
+    // PDF 1.4 nesne tablosu ve `xref` inşası (atomik geçici dosya -> sync_all -> MoveFileExW)
     // Obj 1: Catalog, Obj 2: Pages, Obj 3: Turkish Encoding, Obj 4/5/6/7: F1/F2/F3/F4 Fonts
     // Obj 8..(8+N): Gerçek gömülü Image XObject'leri
     // Obj (8+N)..: her sayfa için (Page obj, Content stream obj)
-    let file = File::create(path)?;
-    let mut w = BufWriter::with_capacity(128 * 1024, file);
-    let mut offsets: Vec<u64> = vec![0]; // 0. serbest nesne
-    let mut pos: u64 = 0;
+    atomic_fs::write_atomic_with(path, |file| {
+        let mut w = BufWriter::with_capacity(128 * 1024, file);
+        let mut offsets: Vec<u64> = vec![0]; // 0. serbest nesne
+        let mut pos: u64 = 0;
 
-    let write_raw = |w: &mut BufWriter<File>, pos: &mut u64, data: &[u8]| -> Result<(), IoError> {
-        w.write_all(data)?;
-        *pos += data.len() as u64;
-        Ok(())
-    };
+        let write_raw =
+            |w: &mut BufWriter<&mut File>, pos: &mut u64, data: &[u8]| -> Result<(), IoError> {
+                w.write_all(data)?;
+                *pos += data.len() as u64;
+                Ok(())
+            };
 
-    write_raw(&mut w, &mut pos, b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n")?;
+        write_raw(&mut w, &mut pos, b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n")?;
 
-    let first_page_obj_id = 8 + pdf_images.len();
-    let mut page_obj_ids = Vec::with_capacity(total_pages);
-    for i in 0..total_pages {
-        page_obj_ids.push(first_page_obj_id + i * 2);
-    }
+        let first_page_obj_id = 8 + pdf_images.len();
+        let mut page_obj_ids = Vec::with_capacity(total_pages);
+        for i in 0..total_pages {
+            page_obj_ids.push(first_page_obj_id + i * 2);
+        }
 
-    let kids_str: String = page_obj_ids
-        .iter()
-        .map(|id| format!("{} 0 R", id))
-        .collect::<Vec<_>>()
-        .join(" ");
+        let kids_str: String = page_obj_ids
+            .iter()
+            .map(|id| format!("{} 0 R", id))
+            .collect::<Vec<_>>()
+            .join(" ");
 
-    let emit_obj = |w: &mut BufWriter<File>,
-                    id: usize,
-                    body: &str,
-                    offsets: &mut Vec<u64>,
-                    pos: &mut u64|
-     -> Result<(), IoError> {
-        offsets.push(*pos);
-        let head = format!("{} 0 obj\n{}\nendobj\n", id, body);
-        write_raw(w, pos, head.as_bytes())
-    };
+        let emit_obj = |w: &mut BufWriter<&mut File>,
+                        id: usize,
+                        body: &str,
+                        offsets: &mut Vec<u64>,
+                        pos: &mut u64|
+         -> Result<(), IoError> {
+            offsets.push(*pos);
+            let head = format!("{} 0 obj\n{}\nendobj\n", id, body);
+            write_raw(w, pos, head.as_bytes())
+        };
 
-    emit_obj(&mut w, 1, "<< /Type /Catalog /Pages 2 0 R >>", &mut offsets, &mut pos)?;
-    emit_obj(
-        &mut w,
-        2,
-        &format!(
-            "<< /Type /Pages /Kids [{}] /Count {} >>",
-            kids_str, total_pages
-        ),
-        &mut offsets,
-        &mut pos,
-    )?;
-    // Türkçe özel harf eşlemesi (WinAnsi boş yuvaları kullanılır; 0x80 Euro korunur!):
-    // 129=Ğ, 141=ğ, 143=Ş, 144=ş, 157=İ, 173=ı
-    emit_obj(
-        &mut w,
-        3,
-        "<< /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [129 /Gbreve 141 /gbreve 143 /Scedilla /scedilla 157 /Idotaccent 173 /dotlessi] >>",
-        &mut offsets,
-        &mut pos,
-    )?;
-    emit_obj(
-        &mut w,
-        4,
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding 3 0 R >>",
-        &mut offsets,
-        &mut pos,
-    )?;
-    emit_obj(
-        &mut w,
-        5,
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding 3 0 R >>",
-        &mut offsets,
-        &mut pos,
-    )?;
-    emit_obj(
-        &mut w,
-        6,
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding 3 0 R >>",
-        &mut offsets,
-        &mut pos,
-    )?;
-    emit_obj(
-        &mut w,
-        7,
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-BoldOblique /Encoding 3 0 R >>",
-        &mut offsets,
-        &mut pos,
-    )?;
-
-    // Gömülü Image XObject akışları (ikili RGB8 bayt verisi)
-    let mut xobj_entries = String::new();
-    for (idx, img) in pdf_images.iter().enumerate() {
-        let obj_id = 8 + idx;
-        offsets.push(pos);
-        let header = format!(
-            "{} 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
-            obj_id,
-            img.width,
-            img.height,
-            img.rgb_bytes.len()
-        );
-        write_raw(&mut w, &mut pos, header.as_bytes())?;
-        write_raw(&mut w, &mut pos, &img.rgb_bytes)?;
-        write_raw(&mut w, &mut pos, b"\nendstream\nendobj\n")?;
-        xobj_entries.push_str(&format!("/{} {} 0 R ", img.name, obj_id));
-    }
-    let xobj_dict = if xobj_entries.is_empty() {
-        String::new()
-    } else {
-        format!(" /XObject << {}>>", xobj_entries)
-    };
-
-    for (i, stream) in pages.iter().enumerate() {
-        let page_id = first_page_obj_id + i * 2;
-        let content_id = page_id + 1;
         emit_obj(
             &mut w,
-            page_id,
+            1,
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            &mut offsets,
+            &mut pos,
+        )?;
+        emit_obj(
+            &mut w,
+            2,
             &format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /Font << /F1 4 0 R /F2 5 0 R /F3 6 0 R /F4 7 0 R >>{} >> /Contents {} 0 R >>",
-                page_w, page_h, xobj_dict, content_id
+                "<< /Type /Pages /Kids [{}] /Count {} >>",
+                kids_str, total_pages
             ),
             &mut offsets,
             &mut pos,
         )?;
-        let stream_body = format!(
-            "<< /Length {} >>\nstream\n{}endstream",
-            stream.len(),
-            stream
-        );
-        emit_obj(&mut w, content_id, &stream_body, &mut offsets, &mut pos)?;
-    }
+        // Türkçe özel harf eşlemesi (WinAnsi boş yuvaları kullanılır; 0x80 Euro korunur!):
+        // 129=Ğ, 141=ğ, 143=Ş, 144=ş, 157=İ, 173=ı
+        emit_obj(
+            &mut w,
+            3,
+            "<< /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [129 /Gbreve 141 /gbreve 143 /Scedilla /scedilla 157 /Idotaccent 173 /dotlessi] >>",
+            &mut offsets,
+            &mut pos,
+        )?;
+        emit_obj(
+            &mut w,
+            4,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding 3 0 R >>",
+            &mut offsets,
+            &mut pos,
+        )?;
+        emit_obj(
+            &mut w,
+            5,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding 3 0 R >>",
+            &mut offsets,
+            &mut pos,
+        )?;
+        emit_obj(
+            &mut w,
+            6,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding 3 0 R >>",
+            &mut offsets,
+            &mut pos,
+        )?;
+        emit_obj(
+            &mut w,
+            7,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-BoldOblique /Encoding 3 0 R >>",
+            &mut offsets,
+            &mut pos,
+        )?;
 
-    let xref_pos = pos;
-    let total_objs = offsets.len();
-    write_raw(
-        &mut w,
-        &mut pos,
-        format!("xref\n0 {}\n0000000000 65535 f \n", total_objs).as_bytes(),
-    )?;
-    for off in offsets.iter().skip(1) {
+        // Gömülü Image XObject akışları (ikili RGB8 bayt verisi)
+        let mut xobj_entries = String::new();
+        for (idx, img) in pdf_images.iter().enumerate() {
+            let obj_id = 8 + idx;
+            offsets.push(pos);
+            let header = format!(
+                "{} 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
+                obj_id,
+                img.width,
+                img.height,
+                img.rgb_bytes.len()
+            );
+            write_raw(&mut w, &mut pos, header.as_bytes())?;
+            write_raw(&mut w, &mut pos, &img.rgb_bytes)?;
+            write_raw(&mut w, &mut pos, b"\nendstream\nendobj\n")?;
+            xobj_entries.push_str(&format!("/{} {} 0 R ", img.name, obj_id));
+        }
+        let xobj_dict = if xobj_entries.is_empty() {
+            String::new()
+        } else {
+            format!(" /XObject << {}>>", xobj_entries)
+        };
+
+        for (i, stream) in pages.iter().enumerate() {
+            let page_id = first_page_obj_id + i * 2;
+            let content_id = page_id + 1;
+            emit_obj(
+                &mut w,
+                page_id,
+                &format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /Font << /F1 4 0 R /F2 5 0 R /F3 6 0 R /F4 7 0 R >>{} >> /Contents {} 0 R >>",
+                    page_w, page_h, xobj_dict, content_id
+                ),
+                &mut offsets,
+                &mut pos,
+            )?;
+            let stream_body = format!(
+                "<< /Length {} >>\nstream\n{}endstream",
+                stream.len(),
+                stream
+            );
+            emit_obj(&mut w, content_id, &stream_body, &mut offsets, &mut pos)?;
+        }
+
+        let xref_pos = pos;
+        let total_objs = offsets.len();
         write_raw(
             &mut w,
             &mut pos,
-            format!("{:010} 00000 n \n", off).as_bytes(),
+            format!("xref\n0 {}\n0000000000 65535 f \n", total_objs).as_bytes(),
         )?;
-    }
-    write_raw(
-        &mut w,
-        &mut pos,
-        format!(
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
-            total_objs, xref_pos
-        )
-        .as_bytes(),
-    )?;
-    w.flush()?;
-    Ok(())
+        for off in offsets.iter().skip(1) {
+            write_raw(
+                &mut w,
+                &mut pos,
+                format!("{:010} 00000 n \n", off).as_bytes(),
+            )?;
+        }
+        write_raw(
+            &mut w,
+            &mut pos,
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+                total_objs, xref_pos
+            )
+            .as_bytes(),
+        )?;
+        w.flush()?;
+        Ok(())
+    })
+}
+
+/// Tek bir Unicode matematik sembolünü okunaklı WinAnsi/ASCII karşılığına çevirir.
+fn map_math_unicode_ascii(c: char) -> Option<&'static str> {
+    Some(match c {
+        '√' => "sqrt",
+        '∑' => "SUM",
+        '∫' => "INT",
+        '∏' => "PROD",
+        '∞' => "inf",
+        'α' => "alpha",
+        'β' => "beta",
+        'γ' => "gamma",
+        'Γ' => "Gamma",
+        'δ' => "delta",
+        'Δ' => "Delta",
+        'ε' => "eps",
+        'θ' => "theta",
+        'Θ' => "Theta",
+        'λ' => "lambda",
+        'Λ' => "Lambda",
+        'μ' => "mu",
+        'π' => "pi",
+        'Π' => "Pi",
+        'ρ' => "rho",
+        'σ' => "sigma",
+        'Σ' => "Sigma",
+        'τ' => "tau",
+        'φ' => "phi",
+        'Φ' => "Phi",
+        'ψ' => "psi",
+        'ω' => "omega",
+        'Ω' => "Omega",
+        '≤' => "<=",
+        '≥' => ">=",
+        '≠' => "!=",
+        '≈' => "~=",
+        '≡' => "===",
+        '→' => "->",
+        '←' => "<-",
+        '↔' => "<->",
+        '⇒' => "=>",
+        '⇐' => "<=",
+        '⇔' => "<=>",
+        '∂' => "d",
+        '∇' => "nabla",
+        '∀' => "forall",
+        '∃' => "exists",
+        '∈' => " in ",
+        '∉' => " notin ",
+        '⊂' => " subset ",
+        '∪' => " U ",
+        '∩' => " cap ",
+        '\u{0302}' => "^",
+        '⁰' => "^0",
+        '¹' => "^1",
+        '²' => "^2",
+        '³' => "^3",
+        '⁴' => "^4",
+        '⁵' => "^5",
+        '⁶' => "^6",
+        '⁷' => "^7",
+        '⁸' => "^8",
+        '⁹' => "^9",
+        '⁺' => "^+",
+        '⁻' => "^-",
+        '⁼' => "^=",
+        '⁽' => "^(",
+        '⁾' => "^)",
+        'ⁿ' => "^n",
+        'ⁱ' => "^i",
+        '₀' => "_0",
+        '₁' => "_1",
+        '₂' => "_2",
+        '₃' => "_3",
+        '₄' => "_4",
+        '₅' => "_5",
+        '₆' => "_6",
+        '₇' => "_7",
+        '₈' => "_8",
+        '₉' => "_9",
+        '₊' => "_+",
+        '₋' => "_-",
+        '₌' => "_=",
+        '₍' => "_(",
+        '₎' => "_)",
+        'ₐ' => "_a",
+        'ₑ' => "_e",
+        'ₕ' => "_h",
+        'ᵢ' => "_i",
+        'ₖ' => "_k",
+        'ₗ' => "_l",
+        'ₘ' => "_m",
+        'ₙ' => "_n",
+        'ₒ' => "_o",
+        'ₚ' => "_p",
+        'ᵣ' => "_r",
+        'ₛ' => "_s",
+        'ₜ' => "_t",
+        'ₓ' => "_x",
+        '−' => "-",
+        '·' | '×' => "*",
+        '÷' => "/",
+        '±' => "+/-",
+        '∓' => "-/+",
+        _ => return None,
+    })
 }
 
 /// WinAnsi Type1 Helvetica fontunun doğrudan desteklemediği Unicode matematik sembollerini okunaklı karşılıklarına çevirir.
-fn pdf_math_ascii_fallback(s: &str) -> String {
+pub fn pdf_math_ascii_fallback(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 16);
     for c in s.chars() {
-        match c {
-            '√' => out.push_str("sqrt"),
-            '∑' => out.push_str("SUM"),
-            '∫' => out.push_str("INT"),
-            '∏' => out.push_str("PROD"),
-            '∞' => out.push_str("inf"),
-            'α' => out.push_str("alpha"),
-            'β' => out.push_str("beta"),
-            'γ' => out.push_str("gamma"),
-            'δ' => out.push_str("delta"),
-            'Δ' => out.push_str("Delta"),
-            'ε' => out.push_str("eps"),
-            'θ' => out.push_str("theta"),
-            'λ' => out.push_str("lambda"),
-            'μ' => out.push_str("mu"),
-            'π' => out.push_str("pi"),
-            'σ' => out.push_str("sigma"),
-            'Σ' => out.push_str("Sigma"),
-            'Ω' => out.push_str("Omega"),
-            '≤' => out.push_str("<="),
-            '≥' => out.push_str(">="),
-            '≠' => out.push_str("!="),
-            '≈' => out.push_str("~="),
-            '→' => out.push_str("->"),
-            '⇒' => out.push_str("=>"),
-            '∂' => out.push('d'),
-            '∈' => out.push_str(" in "),
-            '²' => out.push_str("^2"),
-            '³' => out.push_str("^3"),
-            '⁰' => out.push_str("^0"),
-            '¹' => out.push_str("^1"),
-            '⁴' => out.push_str("^4"),
-            '⁵' => out.push_str("^5"),
-            'ⁿ' => out.push_str("^n"),
-            'ᵢ' => out.push_str("_i"),
-            '₀' => out.push_str("_0"),
-            '₁' => out.push_str("_1"),
-            '₂' => out.push_str("_2"),
-            '−' => out.push('-'),
-            '·' | '×' => out.push('*'),
-            '±' => out.push_str("+/-"),
-            _ => out.push(c),
+        if let Some(rep) = map_math_unicode_ascii(c) {
+            out.push_str(rep);
+        } else {
+            out.push(c);
         }
     }
     out
@@ -1575,7 +1667,20 @@ fn encode_pdf_tr_bytes(s: &str) -> String {
                 continue;
             }
             ch if (ch as u32) >= 161 && (ch as u32) <= 255 => Some(ch as u8),
-            _ => Some(b' '),
+            other => {
+                if let Some(rep) = map_math_unicode_ascii(other) {
+                    for rc in rep.chars() {
+                        match rc {
+                            '(' => out.push_str("\\("),
+                            ')' => out.push_str("\\)"),
+                            '\\' => out.push_str("\\\\"),
+                            _ => out.push(rc),
+                        }
+                    }
+                    continue;
+                }
+                Some(b' ')
+            }
         };
         if let Some(b) = byte {
             out.push_str(&format!("\\{:03o}", b));
