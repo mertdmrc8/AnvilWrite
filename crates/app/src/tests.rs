@@ -2036,3 +2036,70 @@ fn test_v331_titlebar_theme_colors_and_zero_brand_strings() {
         }
     }
 }
+
+#[test]
+fn test_v340_office_shortcuts_and_ribbon_keytips() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+    if let Some(p) = app.doc.blocks[0].as_paragraph_mut() {
+        p.runs[0].text = "merhaba istanbul".to_string();
+    }
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+
+    let send_key = |app: &mut AnvilWriteApp, key: egui::Key, modifiers: egui::Modifiers| {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+            modifiers,
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(raw, |c| app.render_frame(c));
+    };
+
+    let ctrl = egui::Modifiers { ctrl: true, ..Default::default() };
+    let ctrl_shift = egui::Modifiers { ctrl: true, shift: true, ..Default::default() };
+    let ctrl_alt = egui::Modifiers { ctrl: true, alt: true, ..Default::default() };
+
+    // 1. Ctrl+M / Ctrl+Shift+M (Girinti artır / azalt)
+    send_key(&mut app, egui::Key::M, ctrl);
+    assert!(app.doc.blocks[0].as_paragraph().unwrap().indent_left_pt >= 18.0);
+    send_key(&mut app, egui::Key::M, ctrl_shift);
+    assert!(app.doc.blocks[0].as_paragraph().unwrap().indent_left_pt < 1.0);
+
+    // 2. Ctrl+Shift+A (TÜMÜ BÜYÜK HARF — Türkçe İ!)
+    send_key(&mut app, egui::Key::A, ctrl_shift);
+    assert_eq!(app.doc.blocks[0].as_paragraph().unwrap().plain_text(), "MERHABA İSTANBUL");
+
+    // 3. Ctrl+Shift+C / V (Biçim Boyacısı kısayolu)
+    app.mutate_active_paragraph_style(|st| st.bold = true);
+    send_key(&mut app, egui::Key::C, ctrl_shift);
+    assert!(app.format_painter.is_some());
+
+    // 4. Ctrl+Shift+G (Sözcük Sayımı) & Esc kapatma
+    send_key(&mut app, egui::Key::G, ctrl_shift);
+    assert!(app.show_word_count);
+    send_key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!app.show_word_count);
+
+    // 5. Ctrl+Alt+F (Dipnot Ekle) & Esc
+    send_key(&mut app, egui::Key::F, ctrl_alt);
+    assert!(app.show_footnote_modal);
+    send_key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+
+    // 6. Ctrl+D (Stil / Yazı Tipi Düzenleyici) & Esc
+    send_key(&mut app, egui::Key::D, ctrl);
+    assert!(app.show_style_editor);
+    send_key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+
+    // 7. KeyTips aktifken 'E' basınca Ekle sekmesine geçmeli
+    app.keytips_active = true;
+    send_key(&mut app, egui::Key::E, egui::Modifiers::NONE);
+    assert_eq!(app.active_tab, crate::app::RibbonTab::Insert);
+    assert!(!app.keytips_active);
+}

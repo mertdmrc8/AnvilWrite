@@ -106,21 +106,27 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
 
                 ui.add_space(10.0);
 
-                // 8 MS Word 365 Sekmesi (AnvilGrid `draw_tab_button` ile birebir)
-                for &tab in RibbonTab::ALL {
+                // 8 Şerit Sekmesi + Alt KeyTips klavye rozetleri
+                let keytips = ["D", "G", "E", "T", "Z", "B", "O", "R"];
+                for (idx, &tab) in RibbonTab::ALL.iter().enumerate() {
                     let selected = app.active_tab == tab;
-                    if draw_tab_button(
+                    let r = draw_tab_button(
                         ui,
                         &pal,
                         light_top,
                         tab == RibbonTab::File,
                         selected,
                         tab.label_tr(),
-                    )
-                    .clicked()
-                    {
+                    );
+                    if app.keytips_active {
+                        if let Some(&kt) = keytips.get(idx) {
+                            paint_write_keytip_badge(ui.ctx(), r.rect.center_bottom(), kt, &pal);
+                        }
+                    }
+                    if r.clicked() {
                         app.active_tab = tab;
                         app.active_popup = ActivePopup::None;
+                        app.keytips_active = false;
                     }
                 }
 
@@ -160,31 +166,57 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         app.show_settings = !app.show_settings;
                     }
 
-                    let r_tellme = top_icon_btn(
-                        ui,
-                        IconKind::Search,
-                        top_icon_col,
-                        top_acc,
-                        "Ne yapmak istiyorsunuz? — Akıllı Komut Paleti (Alt+Q)",
-                    );
-                    right_min_x = right_min_x.min(r_tellme.rect.min.x);
-                    if r_tellme.clicked() {
-                        app.show_tell_me_palette = !app.show_tell_me_palette;
-                        app.tell_me_query.clear();
-                        app.tell_me_selected = 0;
+                    if right_min_x - left_end_x >= 36.0 {
+                        let r_tellme = top_icon_btn(
+                            ui,
+                            IconKind::Search,
+                            top_icon_col,
+                            top_acc,
+                            "Ne yapmak istiyorsunuz? — Akıllı Komut Paleti (Alt+Q)",
+                        );
+                        right_min_x = right_min_x.min(r_tellme.rect.min.x);
+                        if r_tellme.clicked() {
+                            app.show_tell_me_palette = !app.show_tell_me_palette;
+                            app.tell_me_query.clear();
+                            app.tell_me_selected = 0;
+                        }
                     }
 
-                    let r_theme = top_icon_btn(
-                        ui,
-                        IconKind::Theme,
-                        top_icon_col,
-                        top_acc,
-                        &format!("Tema Değiştir (Şu an: {})", app.settings.theme.label_tr()),
-                    );
-                    right_min_x = right_min_x.min(r_theme.rect.min.x);
-                    if r_theme.clicked() {
-                        app.settings.theme = app.settings.theme.next();
-                        app.settings.save();
+                    if right_min_x - left_end_x >= 36.0 {
+                        let r_theme = top_icon_btn(
+                            ui,
+                            IconKind::Theme,
+                            top_icon_col,
+                            top_acc,
+                            &format!("Tema Değiştir (Şu an: {})", app.settings.theme.label_tr()),
+                        );
+                        right_min_x = right_min_x.min(r_theme.rect.min.x);
+                        if r_theme.clicked() {
+                            app.settings.theme = app.settings.theme.next();
+                            app.settings.save();
+                        }
+                    }
+
+                    if right_min_x - left_end_x >= 36.0 {
+                        let r_help = ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("?")
+                                        .font(bold_font(12.0))
+                                        .color(top_icon_col),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE)
+                                .min_size(Vec2::splat(26.0)),
+                            )
+                            .on_hover_text("Klavye Kısayolları Rehberi (F1)");
+                        right_min_x = right_min_x.min(r_help.rect.min.x);
+                        if r_help.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if r_help.clicked() {
+                            app.show_shortcuts_modal = !app.show_shortcuts_modal;
+                        }
                     }
 
                     let rem_after_icons = (right_min_x - left_end_x - 10.0).max(0.0);
@@ -3296,4 +3328,23 @@ pub fn handle_borderless_window_resize(ctx: &egui::Context) {
             ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(d));
         }
     }
+}
+
+/// Alt tuşuyla açılan Şerit KeyTips klavye rozetlerini çizer (WordCraft / Ofis standardı).
+fn paint_write_keytip_badge(ctx: &egui::Context, anchor: Pos2, letters: &str, pal: &WordPalette) {
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::new("anvilwrite_ribbon_keytips"),
+    ));
+    let galley = painter.layout_no_wrap(letters.to_string(), bold_font(10.0), Color32::WHITE);
+    let sz = galley.size() + Vec2::new(8.0, 3.0);
+    let rect = Rect::from_center_size(Pos2::new(anchor.x, anchor.y + 4.0), sz);
+    painter.rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(24, 28, 36));
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(3),
+        Stroke::new(1.0_f32, pal.word_blue_bright),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(rect.min + Vec2::new(4.0, 1.5), galley, Color32::WHITE);
 }

@@ -246,6 +246,8 @@ pub struct AnvilWriteApp {
     pub tell_me_query: String,
     pub tell_me_selected: usize,
     pub show_shortcuts_modal: bool,
+    pub keytips_active: bool,
+    pub alt_held_alone: bool,
     pub show_hyperlink: bool,
     pub show_templates: bool,
     pub selected_template: DocumentTemplate,
@@ -401,6 +403,8 @@ impl AnvilWriteApp {
             tell_me_query: String::new(),
             tell_me_selected: 0,
             show_shortcuts_modal: false,
+            keytips_active: false,
+            alt_held_alone: false,
             show_hyperlink: false,
             show_templates: false,
             selected_template: DocumentTemplate::AcademicArticle,
@@ -2228,13 +2232,69 @@ impl AnvilWriteApp {
                 self.context_menu_pos = None;
                 self.comment_draft.clear();
                 self.show_comment_modal = true;
+            } else if ctx.input(|i| i.key_pressed(Key::F)) {
+                self.active_popup = ActivePopup::None;
+                self.context_menu_pos = None;
+                self.footnote_draft.clear();
+                self.show_footnote_modal = true;
             }
             return;
         }
 
-        // Alt+Q: "Ne yapmak istiyorsunuz?" Akıllı Komut Paleti!
+        // Alt bas-bırak → Şerit KeyTips (WordCraft / Ofis klavye şerit gezinmesi)
         let alt_only = ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl);
+        let any_key_pressed = ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
+        });
+        if alt_only && !shift && !any_key_pressed && !modal_open {
+            self.alt_held_alone = true;
+        } else if any_key_pressed && alt_only {
+            self.alt_held_alone = false;
+        } else if !alt_only && self.alt_held_alone {
+            self.alt_held_alone = false;
+            self.keytips_active = !self.keytips_active;
+        }
+        if self.keytips_active {
+            if ctx.input(|i| i.pointer.any_pressed() || i.key_pressed(Key::Escape)) {
+                self.keytips_active = false;
+                return;
+            }
+            if !modal_open {
+                let picked = ctx.input(|i| {
+                    if i.key_pressed(Key::D) {
+                        Some(RibbonTab::File)
+                    } else if i.key_pressed(Key::G) {
+                        Some(RibbonTab::Home)
+                    } else if i.key_pressed(Key::E) {
+                        Some(RibbonTab::Insert)
+                    } else if i.key_pressed(Key::T) {
+                        Some(RibbonTab::Design)
+                    } else if i.key_pressed(Key::Z) {
+                        Some(RibbonTab::Layout)
+                    } else if i.key_pressed(Key::B) {
+                        Some(RibbonTab::References)
+                    } else if i.key_pressed(Key::O) {
+                        Some(RibbonTab::Review)
+                    } else if i.key_pressed(Key::R) {
+                        Some(RibbonTab::View)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(tab) = picked {
+                    self.active_tab = tab;
+                    self.active_popup = ActivePopup::None;
+                    self.keytips_active = false;
+                    return;
+                }
+            }
+        }
+
+        // Alt+Q: "Ne yapmak istiyorsunuz?" Akıllı Komut Paleti!
         if alt_only && ctx.input(|i| i.key_pressed(Key::Q)) {
+            self.keytips_active = false;
             self.active_popup = ActivePopup::None;
             self.context_menu_pos = None;
             self.show_tell_me_palette = !self.show_tell_me_palette;
@@ -2246,6 +2306,9 @@ impl AnvilWriteApp {
         if !ctrl {
             if ctx.input(|i| i.key_pressed(Key::F1)) {
                 self.show_shortcuts_modal = !self.show_shortcuts_modal;
+            } else if ctx.input(|i| i.key_pressed(Key::F5)) {
+                self.show_find_replace = true;
+                self.refresh_search();
             } else if ctx.input(|i| i.key_pressed(Key::F7)) {
                 self.run_spellcheck_and_open();
             } else if ctx.input(|i| i.key_pressed(Key::F11)) {
@@ -2379,6 +2442,46 @@ impl AnvilWriteApp {
         } else if ctx.input(|i| i.key_pressed(Key::F) || i.key_pressed(Key::H)) {
             self.show_find_replace = true;
             self.refresh_search();
+        } else if ctx.input(|i| i.key_pressed(Key::G)) {
+            if shift {
+                self.show_word_count = true;
+            } else {
+                self.show_find_replace = true;
+                self.refresh_search();
+            }
+        } else if ctx.input(|i| i.key_pressed(Key::D)) {
+            let st_kind = self
+                .doc
+                .blocks
+                .get(self.active_block)
+                .and_then(|b| b.as_paragraph())
+                .map(|p| p.style)
+                .unwrap_or(ParagraphStyle::Normal);
+            self.open_style_editor(st_kind);
+        } else if ctx.input(|i| i.key_pressed(Key::M)) {
+            let delta = if shift { -18.0_f32 } else { 18.0_f32 };
+            if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
+                self.snapshot_before_edit();
+                if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {
+                    p.indent_left_pt = (p.indent_left_pt + delta).clamp(0.0, 216.0);
+                }
+            }
+        } else if shift && ctx.input(|i| i.key_pressed(Key::A)) {
+            self.transform_active_case(CaseTransform::Uppercase);
+        } else if shift && ctx.input(|i| i.key_pressed(Key::C)) {
+            self.format_painter = Some(self.active_paragraph_style());
+            self.status_message = "Biçim kopyalandı (Ctrl+Shift+C) — yapıştırmak için Ctrl+Shift+V".to_string();
+        } else if shift && ctx.input(|i| i.key_pressed(Key::V)) {
+            if let Some(fp) = self.format_painter.clone() {
+                self.mutate_active_paragraph_style(|st| *st = fp.clone());
+                self.status_message = "Biçim yapıştırıldı (Ctrl+Shift+V).".to_string();
+            }
+        } else if shift && ctx.input(|i| i.key_pressed(Key::Period)) {
+            let next = (self.active_paragraph_style().font_size + 1.0).min(72.0);
+            self.mutate_active_paragraph_style(|st| st.font_size = next);
+        } else if shift && ctx.input(|i| i.key_pressed(Key::Comma)) {
+            let next = (self.active_paragraph_style().font_size - 1.0).max(8.0);
+            self.mutate_active_paragraph_style(|st| st.font_size = next);
         } else if ctx.input(|i| i.key_pressed(Key::K)) {
             self.show_hyperlink = true;
         } else if ctx.input(|i| i.key_pressed(Key::Comma)) {
