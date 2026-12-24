@@ -2549,7 +2549,7 @@ fn draw_cross_ref_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             Pos2::new(r.min.x + 114.0, r.min.y),
                             Pos2::new(r.max.x - 62.0, r.max.y),
                         );
-                        ui.painter().with_clip_rect(clip_mid).text(
+                        ui.painter().with_clip_rect(clip_mid.intersect(ui.clip_rect())).text(
                             Pos2::new(r.min.x + 114.0, r.center().y),
                             Align2::LEFT_CENTER,
                             summary,
@@ -3196,7 +3196,7 @@ fn draw_versions_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                             egui::StrokeKind::Inside,
                                         );
                                         ui.painter()
-                                            .with_clip_rect(rect.shrink2(Vec2::new(6.0, 2.0)))
+                                            .with_clip_rect(rect.shrink2(Vec2::new(6.0, 2.0)).intersect(ui.clip_rect()))
                                             .text(
                                                 Pos2::new(rect.min.x + 8.0, rect.min.y + 15.0),
                                                 Align2::LEFT_CENTER,
@@ -3209,7 +3209,7 @@ fn draw_versions_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                                 },
                                             );
                                         ui.painter()
-                                            .with_clip_rect(rect.shrink2(Vec2::new(6.0, 2.0)))
+                                            .with_clip_rect(rect.shrink2(Vec2::new(6.0, 2.0)).intersect(ui.clip_rect()))
                                             .text(
                                                 Pos2::new(rect.min.x + 8.0, rect.min.y + 33.0),
                                                 Align2::LEFT_CENTER,
@@ -3793,7 +3793,7 @@ fn draw_settings_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                             Pos2::new(sw.max.x + 12.0, rect.min.y),
                                             Pos2::new((rect.max.x - 56.0).max(sw.max.x + 24.0), rect.max.y),
                                         );
-                                        ui.painter().with_clip_rect(desc_clip).text(
+                                        ui.painter().with_clip_rect(desc_clip.intersect(ui.clip_rect())).text(
                                             Pos2::new(sw.max.x + 12.0, rect.min.y + 32.0),
                                             Align2::LEFT_CENTER,
                                             mode.desc_tr(),
@@ -4489,7 +4489,8 @@ fn draw_close_confirm_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.set_width(390.0);
-            let dirty_count = (if app.is_dirty { 1usize } else { 0 })
+            let active_dirty = app.active_tab_is_dirty();
+            let dirty_count = (if active_dirty { 1usize } else { 0 })
                 + app
                     .tabs
                     .iter()
@@ -4501,7 +4502,7 @@ fn draw_close_confirm_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     "{} açık belgede kaydedilmemiş değişiklikler var. Kapatmadan önce tümünü kaydetmek istiyor musunuz?",
                     dirty_count
                 )
-            } else if !app.is_dirty {
+            } else if !active_dirty {
                 let bg_title = app
                     .tabs
                     .iter()
@@ -4539,7 +4540,7 @@ fn draw_close_confirm_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 let save_lbl = if dirty_count > 1 { "Tümünü Kaydet" } else { "Kaydet" };
                 if fluent_primary_btn(ui, &pal, save_lbl).clicked() {
                     let mut all_saved = true;
-                    if app.is_dirty && !app.save_current() {
+                    if app.active_tab_is_dirty() && !app.save_current() {
                         all_saved = false;
                     }
                     if all_saved {
@@ -4552,13 +4553,15 @@ fn draw_close_confirm_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             .collect();
                         for ti in dirty_bg {
                             app.switch_doc_tab(ti);
-                            if app.is_dirty && !app.save_current() {
+                            if app.active_tab_is_dirty() && !app.save_current() {
                                 all_saved = false;
                                 break;
                             }
                         }
                     }
-                    if all_saved {
+                    if app.show_password_save_modal {
+                        app.show_close_confirm = false;
+                    } else if all_saved {
                         app.allow_close = true;
                         app.show_close_confirm = false;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -5597,7 +5600,7 @@ fn draw_real_print_page_preview(
     }
 
     // Sayfadaki gerçek belge bloklarını kağıt içine kırparak ölçekli çiz (boşsa tertemiz beyaz sayfa!)
-    let inner_painter = painter.with_clip_rect(inner);
+    let inner_painter = painter.with_clip_rect(inner.intersect(painter.clip_rect()));
     let mut y = inner.min.y;
     for &b_idx in slice {
         if y >= inner.max.y - 4.0 {
@@ -5701,7 +5704,7 @@ fn draw_real_print_page_preview(
                         if t.show_borders {
                             inner_painter.rect_stroke(cr, CornerRadius::ZERO, Stroke::new(0.5_f32, Color32::from_gray(185)), egui::StrokeKind::Inside);
                         }
-                        let cell_p = inner_painter.with_clip_rect(cr.shrink(1.0));
+                        let cell_p = inner_painter.with_clip_rect(cr.shrink(1.0).intersect(inner_painter.clip_rect()));
                         let f = if cell.bold || (r == 0 && t.header_row) {
                             bold_font(5.6)
                         } else {
@@ -5749,7 +5752,7 @@ fn draw_real_print_page_preview(
                 };
                 let key = (im.id, im.flip_horizontal, im.flip_vertical, im.rotation_deg % 360);
                 let img_p = if im.position_mode == anvilwrite_core::ImagePositionMode::FreeFloating {
-                    painter.with_clip_rect(paper_rect)
+                    painter.with_clip_rect(paper_rect.intersect(painter.clip_rect()))
                 } else {
                     inner_painter.clone()
                 };
@@ -5779,7 +5782,7 @@ fn draw_real_print_page_preview(
                 );
                 inner_painter.text(Pos2::new(cr.min.x + 6.0, cr.min.y + 4.0), Align2::LEFT_TOP, &cb.title, bold_font(6.2), Color32::from_rgb(acc.r, acc.g, acc.b));
                 inner_painter
-                    .with_clip_rect(cr.shrink(2.0))
+                    .with_clip_rect(cr.shrink(2.0).intersect(inner_painter.clip_rect()))
                     .galley(Pos2::new(cr.min.x + 6.0, cr.min.y + 14.0), body_galley, Color32::from_rgb(30, 41, 59));
                 y += h + 5.0;
             }

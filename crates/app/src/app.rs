@@ -750,11 +750,12 @@ impl AnvilWriteApp {
     }
 
     fn park_active_into(&mut self, slot: usize) {
+        let active_dirty = self.active_tab_is_dirty();
         if let Some(tab) = self.tabs.get_mut(slot) {
             std::mem::swap(&mut tab.doc, &mut self.doc);
             std::mem::swap(&mut tab.file_path, &mut self.file_path);
             std::mem::swap(&mut tab.history, &mut self.history);
-            tab.is_dirty = self.is_dirty;
+            tab.is_dirty = active_dirty;
             tab.stats = self.stats;
             tab.active_block = self.active_block;
             tab.active_cursor_char = self.active_cursor_char;
@@ -2379,6 +2380,8 @@ impl AnvilWriteApp {
                 next.push_str(&t[byte_idx..]);
                 p.set_plain_text_preserving_style(next);
                 self.active_cursor_char = pos_c + body_chars;
+                self.active_selection = None;
+                self.focus_block = Some(self.active_block);
             }
             self.status_message = format!("Hızlı parça eklendi: {}", title);
         }
@@ -3118,7 +3121,12 @@ impl AnvilWriteApp {
         }
 
         // 2. Gövde paragrafı odaklıyken (veya hiçbir metin kutusu odaklı değilken) çok satırlı Paste & Ctrl+Z/Y yakala!
-        if !self.any_modal_open() && !self.editing_header && !self.editing_footer {
+        if !self.any_modal_open()
+            && !self.editing_header
+            && !self.editing_footer
+            && !self.ribbon_font_size_editing
+            && self.active_popup == ActivePopup::None
+        {
             let focused = ctx.memory(|m| m.focused());
             let active_edit_id = self.active_paragraph_edit_id();
             let in_body_editor = focused.is_none() || (active_edit_id.is_some() && focused == active_edit_id);
@@ -3176,6 +3184,13 @@ impl AnvilWriteApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        let focused = ctx.memory(|m| m.focused());
+        let in_other_input = self.editing_header
+            || self.editing_footer
+            || self.ribbon_font_size_editing
+            || self.active_popup != ActivePopup::None
+            || (focused.is_some() && focused != self.active_paragraph_edit_id());
+
         // KRİTİK (`egui-winit` davranışı): `egui-winit` Ctrl+V tuş basımını yakalayıp
         // panoda metin varsa `Event::Paste(text)` üretir, panoda GÖRSEL varsa olayı yutar!
         // Bu yüzden:
@@ -3257,7 +3272,7 @@ impl AnvilWriteApp {
         let ctrl_v_edge = ctrl_v_hw_down && !self.prev_ctrl_v_down;
         self.prev_ctrl_v_down = ctrl_v_hw_down;
 
-        if ctrl_v_edge && !saw_paste_event && !modal_open {
+        if ctrl_v_edge && !saw_paste_event && !modal_open && !in_other_input {
             // [H1] Paragraf içindeyken bile panoda ekran görüntüsü/görsel varsa doğrudan göm!
             // Metin yapıştırmayı ise yalnızca odak TextEdit dışındayken yap (çift yapıştırmayı önle).
             if self.try_paste_clipboard_image() {
@@ -3267,7 +3282,7 @@ impl AnvilWriteApp {
                 self.paste_from_clipboard();
             }
         } else if ctrl_v_released {
-            if !saw_paste_event && !self.ctrl_v_handled && !modal_open {
+            if !saw_paste_event && !self.ctrl_v_handled && !modal_open && !in_other_input {
                 if !self.try_paste_clipboard_image() && !ctx.wants_keyboard_input() {
                     self.paste_from_clipboard();
                 }
@@ -3325,7 +3340,7 @@ impl AnvilWriteApp {
         }
 
         // Özelleştirilebilir klavye kısayolları (`settings.custom_shortcuts`) kontrolü
-        if !modal_open {
+        if !modal_open && !in_other_input {
             let mut matched_action: Option<String> = None;
             let raw_ctrl = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
             let raw_shift = ctx.input(|i| i.modifiers.shift);
@@ -3359,7 +3374,7 @@ impl AnvilWriteApp {
         };
 
         // Ctrl+Alt+... kısayolları — Türkçe-Q AltGr (£, #, $, ½, >) metin girişiyle çakışmaz!
-        if ctrl_alt && !produced_text {
+        if ctrl_alt && !produced_text && !in_other_input {
             if ctx.input(|i| i.key_pressed(Key::Num1)) {
                 self.apply_paragraph_named_style(ParagraphStyle::Heading1);
             } else if ctx.input(|i| i.key_pressed(Key::Num2)) {
@@ -3393,7 +3408,7 @@ impl AnvilWriteApp {
                 .iter()
                 .any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
         });
-        if alt_only && !shift && !any_key_pressed && !modal_open {
+        if alt_only && !shift && !any_key_pressed && !modal_open && !in_other_input {
             self.alt_held_alone = true;
         } else if any_key_pressed && alt_only {
             self.alt_held_alone = false;
@@ -3460,8 +3475,8 @@ impl AnvilWriteApp {
                 self.focus_mode = !self.focus_mode;
             } else if ctx.input(|i| i.key_pressed(Key::F12)) {
                 self.save_as_dialog();
-            } else if shift && ctx.input(|i| i.key_pressed(Key::F3)) {
-                // MS Word Shift+F3: Türkçe küçük → Başlık → BÜYÜK harf döngüsü
+            } else if !in_other_input && shift && ctx.input(|i| i.key_pressed(Key::F3)) {
+                // Shift+F3: Türkçe küçük → Başlık → BÜYÜK harf döngüsü
                 if let Some(p) = self.doc.blocks.get(self.active_block).and_then(|b| b.as_paragraph()) {
                     let cur = p.plain_text();
                     let upper = anvilwrite_core::transform_text_tr(&cur, CaseTransform::Uppercase);
@@ -3541,7 +3556,9 @@ impl AnvilWriteApp {
             self.open_dialog();
         } else if ctx.input(|i| i.key_pressed(Key::N)) {
             if shift {
-                self.apply_paragraph_named_style(ParagraphStyle::Normal);
+                if !in_other_input {
+                    self.apply_paragraph_named_style(ParagraphStyle::Normal);
+                }
             } else {
                 self.new_document();
             }
@@ -3551,7 +3568,7 @@ impl AnvilWriteApp {
             } else {
                 self.open_print_modal();
             }
-        } else if ctx.input(|i| i.key_pressed(Key::Enter)) {
+        } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::Enter)) {
             self.snapshot_before_edit();
             let next = self.doc.insert_page_break_after(self.active_block);
             self.active_block = next;
@@ -3562,29 +3579,34 @@ impl AnvilWriteApp {
         } else if ctx.input(|i| i.key_pressed(Key::W)) {
             let idx = self.active_doc_tab;
             self.close_doc_tab(idx);
-        } else if ctx.input(|i| i.key_pressed(Key::Z)) {
+        } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::Z)) {
             if shift {
                 self.redo();
             } else {
                 self.undo();
             }
-        } else if ctx.input(|i| i.key_pressed(Key::Y)) {
+        } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::Y)) {
             self.redo();
-        } else if ctx.input(|i| i.key_pressed(Key::V)) {
-            // Çift yapıştırma önlendi (`!self.ctrl_v_handled`); odak modalda değilse panodaki görseli göm!
+        } else if !in_other_input && shift && ctx.input(|i| i.key_pressed(Key::V)) {
+            if let Some(fp) = self.format_painter.clone() {
+                self.mutate_active_paragraph_style(|st| *st = fp.clone());
+                self.status_message = "Biçim yapıştırıldı (Ctrl+Shift+V).".to_string();
+            }
+        } else if !in_other_input && !shift && ctx.input(|i| i.key_pressed(Key::V)) {
+            // Çift yapıştırma önlendi (`!self.ctrl_v_handled`); odak modalda/başka girişte değilse panodaki görseli göm!
             if !self.ctrl_v_handled {
                 self.ctrl_v_handled = true;
                 if !self.try_paste_clipboard_image() && !ctx.wants_keyboard_input() {
                     self.paste_from_clipboard();
                 }
             }
-        } else if ctx.input(|i| i.key_pressed(Key::B)) && !is_overridden("bold") {
+        } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::B)) && !is_overridden("bold") {
             let cur = self.active_paragraph_style().bold;
             self.mutate_active_paragraph_style(|st| st.bold = !cur);
-        } else if ctx.input(|i| i.key_pressed(Key::I)) && !is_overridden("italic") {
+        } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::I)) && !is_overridden("italic") {
             let cur = self.active_paragraph_style().italic;
             self.mutate_active_paragraph_style(|st| st.italic = !cur);
-        } else if ctx.input(|i| i.key_pressed(Key::U)) && !is_overridden("underline") {
+        } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::U)) && !is_overridden("underline") {
             let cur = self.active_paragraph_style().underline;
             self.mutate_active_paragraph_style(|st| st.underline = !cur);
         } else if ctx.input(|i| (i.key_pressed(Key::F) && !is_overridden("find")) || i.key_pressed(Key::H)) {
@@ -3600,7 +3622,7 @@ impl AnvilWriteApp {
                 self.show_find_replace = true;
                 self.refresh_search();
             }
-        } else if ctx.input(|i| i.key_pressed(Key::D)) {
+        } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::D)) {
             let st_kind = self
                 .doc
                 .blocks
@@ -3609,7 +3631,7 @@ impl AnvilWriteApp {
                 .map(|p| p.style)
                 .unwrap_or(ParagraphStyle::Normal);
             self.open_style_editor(st_kind);
-        } else if ctx.input(|i| i.key_pressed(Key::M)) {
+        } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::M)) {
             let delta = if shift { -18.0_f32 } else { 18.0_f32 };
             if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
                 self.snapshot_before_edit();
@@ -3617,33 +3639,28 @@ impl AnvilWriteApp {
                     p.indent_left_pt = (p.indent_left_pt + delta).clamp(0.0, 216.0);
                 }
             }
-        } else if shift && ctx.input(|i| i.key_pressed(Key::A)) {
+        } else if !in_other_input && shift && ctx.input(|i| i.key_pressed(Key::A)) {
             self.transform_active_case(CaseTransform::Uppercase);
-        } else if shift && ctx.input(|i| i.key_pressed(Key::C)) {
+        } else if !in_other_input && shift && ctx.input(|i| i.key_pressed(Key::C)) {
             self.format_painter = Some(self.active_paragraph_style());
             self.status_message = "Biçim kopyalandı (Ctrl+Shift+C) — yapıştırmak için Ctrl+Shift+V".to_string();
-        } else if shift && ctx.input(|i| i.key_pressed(Key::V)) {
-            if let Some(fp) = self.format_painter.clone() {
-                self.mutate_active_paragraph_style(|st| *st = fp.clone());
-                self.status_message = "Biçim yapıştırıldı (Ctrl+Shift+V).".to_string();
-            }
-        } else if shift && ctx.input(|i| i.key_pressed(Key::Period)) {
+        } else if !in_other_input && shift && ctx.input(|i| i.key_pressed(Key::Period)) {
             let next = (self.active_paragraph_style().font_size + 1.0).min(72.0);
             self.mutate_active_paragraph_style(|st| st.font_size = next);
-        } else if shift && ctx.input(|i| i.key_pressed(Key::Comma)) {
+        } else if !in_other_input && shift && ctx.input(|i| i.key_pressed(Key::Comma)) {
             let next = (self.active_paragraph_style().font_size - 1.0).max(8.0);
             self.mutate_active_paragraph_style(|st| st.font_size = next);
-        } else if ctx.input(|i| i.key_pressed(Key::K)) {
+        } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::K)) {
             self.show_hyperlink = true;
         } else if ctx.input(|i| i.key_pressed(Key::Comma)) {
             self.show_settings = true;
-        } else if ctx.input(|i| i.key_pressed(Key::L)) {
+        } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::L)) {
             if shift {
                 self.toggle_active_list(ListKind::Bullet);
             } else {
                 self.set_active_alignment(Alignment::Left);
             }
-        } else if ctx.input(|i| i.key_pressed(Key::E)) {
+        } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::E)) {
             if shift {
                 self.doc.track_changes_enabled = !self.doc.track_changes_enabled;
                 if self.doc.track_changes_enabled {
@@ -3652,11 +3669,11 @@ impl AnvilWriteApp {
             } else {
                 self.set_active_alignment(Alignment::Center);
             }
-        } else if ctx.input(|i| i.key_pressed(Key::R)) {
+        } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::R)) {
             self.set_active_alignment(Alignment::Right);
-        } else if ctx.input(|i| i.key_pressed(Key::J)) {
+        } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::J)) {
             self.set_active_alignment(Alignment::Justify);
-        } else if ctx.input(|i| i.key_pressed(Key::Space)) {
+        } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::Space)) {
             if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
                 self.snapshot_before_edit();
                 let df = self.doc.default_font.clone();
@@ -3665,19 +3682,19 @@ impl AnvilWriteApp {
                     p.clear_formatting(&df, ds);
                 }
             }
-        } else if ctx.input(|i| i.key_pressed(Key::Num1)) {
+        } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::Num1)) {
             self.set_active_line_spacing(1.0);
-        } else if ctx.input(|i| i.key_pressed(Key::Num2)) {
+        } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::Num2)) {
             self.set_active_line_spacing(2.0);
-        } else if ctx.input(|i| i.key_pressed(Key::Num5)) {
+        } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::Num5)) {
             self.set_active_line_spacing(1.5);
-        } else if shift && ctx.input(|i| i.key_pressed(Key::Num8)) {
+        } else if !in_other_input && shift && ctx.input(|i| i.key_pressed(Key::Num8)) {
             self.settings.show_formatting_marks = !self.settings.show_formatting_marks;
             self.settings.save();
-        } else if ctx.input(|i| i.key_pressed(Key::CloseBracket)) {
+        } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::CloseBracket)) {
             let next = (self.active_paragraph_style().font_size + 1.0).min(72.0);
             self.mutate_active_paragraph_style(|st| st.font_size = next);
-        } else if ctx.input(|i| i.key_pressed(Key::OpenBracket)) {
+        } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::OpenBracket)) {
             let next = (self.active_paragraph_style().font_size - 1.0).max(8.0);
             self.mutate_active_paragraph_style(|st| st.font_size = next);
         } else if ctx.input(|i| i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) {
@@ -3855,6 +3872,7 @@ impl AnvilWriteApp {
             && self.has_unsaved_changes()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.pending_tab_close = None;
             self.show_close_confirm = true;
         }
 

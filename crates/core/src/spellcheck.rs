@@ -92,6 +92,16 @@ impl SpellChecker {
     /// Tek bir sözcüğün doğru yazılıp yazılmadığını kontrol eder.
     pub fn is_word_valid(&self, word: &str) -> bool {
         let trimmed = word.trim();
+        if trimmed.contains('\'') || trimmed.contains('’') {
+            let base = trimmed.split(['\'', '’']).next().unwrap_or(trimmed);
+            let is_proper = base.chars().next().map(|c| c.is_uppercase()).unwrap_or(false);
+            return self.is_word_valid_impl(base, is_proper);
+        }
+        self.is_word_valid_impl(trimmed, false)
+    }
+
+    fn is_word_valid_impl(&self, word: &str, skip_fuzzy: bool) -> bool {
+        let trimmed = word.trim();
         if trimmed.chars().count() < 2 {
             return true;
         }
@@ -124,6 +134,10 @@ impl SpellChecker {
         // Bilinmeyen ama belirgin yazım hatası (3+ aynı harf tekrarı: "merhabaaa", "çookk" vb.)
         if has_triple_repeat(&low) {
             return false;
+        }
+
+        if skip_fuzzy {
+            return true;
         }
 
         // Sözlük dışı kelimelerde Damerau-Levenshtein (harf yer değiştirme dahil!) mesafe == 1 kontrolü:
@@ -204,7 +218,9 @@ impl SpellChecker {
                 let raw: String = chars[start..i].iter().collect();
                 let word = raw.split(['\'', '’']).next().unwrap_or(&raw);
                 let word_len = word.chars().count();
-                if word_len >= 2 && !self.is_word_valid(word) {
+                let is_apostrophe_proper = (raw.contains('\'') || raw.contains('’'))
+                    && word.chars().next().map(|c| c.is_uppercase()).unwrap_or(false);
+                if word_len >= 2 && !self.is_word_valid_impl(word, is_apostrophe_proper) {
                     issues.push((
                         word.to_string(),
                         start,

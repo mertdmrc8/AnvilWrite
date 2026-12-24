@@ -2238,7 +2238,7 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                             Pos2::new(rect.min.x + left_pad, rect.min.y),
                                             Pos2::new(rect.max.x - 42.0, rect.max.y),
                                         );
-                                        ui.painter().with_clip_rect(text_clip).text(
+                                        ui.painter().with_clip_rect(text_clip.intersect(ui.clip_rect())).text(
                                             Pos2::new(rect.min.x + left_pad, rect.center().y),
                                             Align2::LEFT_CENTER,
                                             name,
@@ -2278,7 +2278,7 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         );
                         let sample_fid =
                             app.font_mgr.resolve_preview_font(preview_name, 15.0, &mut load_budget);
-                        ui.painter().with_clip_rect(pr.shrink2(Vec2::new(6.0, 2.0))).text(
+                        ui.painter().with_clip_rect(pr.shrink2(Vec2::new(6.0, 2.0)).intersect(ui.clip_rect())).text(
                             Pos2::new(pr.min.x + 8.0, pr.min.y + 30.0),
                             Align2::LEFT_CENTER,
                             "AaBbÇçĞğİıÖöŞşÜü 0123",
@@ -3061,6 +3061,15 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         });
                         if let Some((content, title)) = insert_sn {
                             app.insert_snippet_content(&content, &title);
+                            if let Some(edit_id) = app.active_paragraph_edit_id() {
+                                if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), edit_id) {
+                                    let ccursor = egui::text::CCursor::new(app.active_cursor_char);
+                                    state
+                                        .cursor
+                                        .set_char_range(Some(egui::text::CCursorRange::one(ccursor)));
+                                    state.store(ui.ctx(), edit_id);
+                                }
+                            }
                             close_now = true;
                         }
                         ui.add_space(4.0);
@@ -3394,7 +3403,7 @@ fn big_btn(
         Rect::from_center_size(Pos2::new(rect.center().x, icon_center_y), Vec2::splat(24.0));
     paint_icon(painter, icon_rect, kind, pal.icon_stroke, pal.word_blue_bright);
 
-    let clip_p = painter.with_clip_rect(rect.shrink2(Vec2::new(3.0, 0.0)));
+    let clip_p = painter.with_clip_rect(rect.shrink2(Vec2::new(3.0, 0.0)).intersect(painter.clip_rect()));
     if line2.is_empty() {
         clip_p.text(
             Pos2::new(rect.center().x.round(), (rect.max.y - 16.0).round()),
@@ -3541,10 +3550,13 @@ fn dropdown_chip(
         ),
         egui::StrokeKind::Inside,
     );
-    let clip = ui.painter().with_clip_rect(Rect::from_min_max(
-        Pos2::new(rect.min.x + 5.0, rect.min.y),
-        Pos2::new(rect.max.x - 16.0, rect.max.y),
-    ));
+    let clip = ui.painter().with_clip_rect(
+        Rect::from_min_max(
+            Pos2::new(rect.min.x + 5.0, rect.min.y),
+            Pos2::new(rect.max.x - 16.0, rect.max.y),
+        )
+        .intersect(ui.clip_rect()),
+    );
     let galley = clip.layout_no_wrap(label.to_string(), regular_font(11.0), pal.text_primary);
     clip.galley(
         Pos2::new(

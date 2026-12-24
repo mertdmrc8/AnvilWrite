@@ -1092,7 +1092,7 @@ fn draw_top_ruler(
 ) {
     let (bar_rect, _) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
-    let p = ui.painter().with_clip_rect(bar_rect);
+    let p = ui.painter().with_clip_rect(bar_rect.intersect(ui.clip_rect()));
     p.rect_filled(bar_rect, CornerRadius::ZERO, pal.ruler_bg);
     p.line_segment(
         [bar_rect.left_bottom(), bar_rect.right_bottom()],
@@ -2207,6 +2207,15 @@ fn draw_document_blocks(
                                 p.sync_plain_text_smart(final_txt.clone());
                             }
                             if let Some(trig) = expanded_snippet_trig {
+                                let new_len = final_txt.chars().count();
+                                app.active_cursor_char = new_len;
+                                app.active_selection = None;
+                                app.focus_block = Some(idx);
+                                if let Some(mut state) = egui::TextEdit::load_state(ctx, edit_id) {
+                                    let ccursor = egui::text::CCursor::new(new_len);
+                                    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(ccursor)));
+                                    state.store(ctx, edit_id);
+                                }
                                 app.status_message = format!("Hızlı parça genişletildi: {}", trig);
                             }
                             app.record_para_edit_if_tracked(idx, before_txt, final_txt);
@@ -2225,7 +2234,15 @@ fn draw_document_blocks(
                                 if let Some(p) = app.doc.blocks[idx].as_paragraph_mut() {
                                     p.sync_plain_text_smart(expanded.clone());
                                 }
-                                app.active_cursor_char = expanded.chars().count();
+                                let new_len = expanded.chars().count();
+                                app.active_cursor_char = new_len;
+                                app.active_selection = None;
+                                app.focus_block = Some(idx);
+                                if let Some(mut state) = egui::TextEdit::load_state(ctx, edit_id) {
+                                    let ccursor = egui::text::CCursor::new(new_len);
+                                    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(ccursor)));
+                                    state.store(ctx, edit_id);
+                                }
                                 app.status_message = format!("Hızlı parça genişletildi: {}", trig);
                                 app.record_para_edit_if_tracked(idx, prev_txt, expanded);
                             } else {
@@ -2800,7 +2817,7 @@ fn draw_table_block(
                                 };
                                 let resp = ui.add(
                                     egui::TextEdit::multiline(&mut cell.text)
-                                        .id(egui::Id::new(("anvilwrite_tbl", tbl.id, r, c)))
+                                        .id(egui::Id::new(("anvilwrite_tbl", app.doc_session_id, tbl.id, r, c)))
                                         .frame(false)
                                         .interactive(!app.doc.read_only)
                                         .desired_width((eff_w - 8.0).max(40.0))
@@ -4066,7 +4083,7 @@ fn draw_shape_block(
                     Stroke::new(stroke_w * 0.85, acc),
                     egui::StrokeKind::Inside,
                 );
-                painter.with_clip_rect(cr.shrink(4.0)).text(
+                painter.with_clip_rect(cr.shrink(4.0).intersect(painter.clip_rect())).text(
                     Pos2::new(cr.center().x, cr.center().y + 2.0),
                     egui::Align2::CENTER_CENTER,
                     step_txt,

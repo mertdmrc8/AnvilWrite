@@ -1768,6 +1768,15 @@ impl Document {
         id
     }
 
+    /// `next_id` sayacını verilen `id` değerinin üzerine O(1) sürede yükseltir (`u64::MAX` taşmasına karşı güvenli).
+    pub fn bump_next_id_past(&mut self, id: u64) {
+        const MAX_SAFE_ID: u64 = u64::MAX - 1024;
+        let target = id.min(MAX_SAFE_ID).saturating_add(1);
+        if self.next_id < target {
+            self.next_id = target;
+        }
+    }
+
     /// Belgede en az bir paragraf bulunmasını garanti eder.
     pub fn ensure_non_empty(&mut self) {
         if self.blocks.is_empty() {

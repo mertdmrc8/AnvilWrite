@@ -2515,7 +2515,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
         save_version_snapshot_to_dir, MAX_VERSION_SNAPSHOTS,
     };
 
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.0");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.1");
 
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -2716,7 +2716,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
 
 #[test]
 fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_and_spellcheck() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.0");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.1");
     let dir = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -3031,7 +3031,7 @@ fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_an
 
 #[test]
 fn test_v310_spellcheck_sentence_context_and_plain_export_warning() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.0");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.1");
     let dir = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -3166,4 +3166,103 @@ fn test_v310_spellcheck_sentence_context_and_plain_export_warning() {
             assert!(app.telemetry.status_left_end_x <= app.telemetry.status_right_start_x + 1.0);
         }
     }
+}
+
+#[test]
+fn test_r5_spellcheck_turkish_proper_nouns_and_shortcut_isolation() {
+    use anvilwrite_core::{Block, SpellChecker};
+
+    // 1. Türkçe kesme işaretli özel isimler yanlış pozitif vermemeli, gerçek hatalar yakalanmalı!
+    let sc = SpellChecker::new();
+    let proper_issues = sc.check_text("Hatay'da ve Çorum'da ayrıca Boran’ın defteri incelendi.");
+    assert!(
+        proper_issues.is_empty(),
+        "Türkçe kesme işaretli özel isimler hatalı sayılmamalı: {:?}",
+        proper_issues
+    );
+    let typo_issues = sc.check_text("Kruuş farkı sıfr oldu ve Hatayyy'da kaldı.");
+    let flagged: Vec<&str> = typo_issues.iter().map(|(w, _, _, _)| w.as_str()).collect();
+    assert!(flagged.contains(&"Kruuş"), "Kruuş yakalanmalı: {:?}", flagged);
+    assert!(flagged.contains(&"sıfr"), "sıfr yakalanmalı: {:?}", flagged);
+    assert!(flagged.contains(&"Hatayyy"), "Üçlü harf tekrarı yakalanmalı: {:?}", flagged);
+
+    // 2. Gövde dışındaki metin kutusu (ör. tablo hücresi veya gezinti arama) odaklıyken Ctrl+Z/B/Enter belgeyi bozmamalı!
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+    app.doc.blocks.clear();
+    app.doc.push_paragraph("Gövde paragrafı", ParagraphStyle::Normal);
+    let tbl_idx = app.doc.insert_table_after(0, 2, 2);
+    let tbl_id = app.doc.blocks[tbl_idx].as_table().unwrap().id;
+    app.active_block = 0;
+    app.snapshot_before_edit();
+    app.doc.blocks[0]
+        .as_paragraph_mut()
+        .unwrap()
+        .set_plain_text_preserving_style("Güncel metin".to_string());
+    let blocks_before = app.doc.blocks.len();
+    let bold_before = app.active_paragraph_style().bold;
+
+    // İlk kareyi çiz ve odağı tablo hücresine ver
+    run_frame_at(&mut app, &ctx, Vec2::new(1280.0, 800.0));
+    let cell_id = egui::Id::new(("anvilwrite_tbl", app.doc_session_id, tbl_id, 0usize, 0usize));
+    ctx.memory_mut(|m| m.request_focus(cell_id));
+    run_frame_at(&mut app, &ctx, Vec2::new(1280.0, 800.0));
+    assert_eq!(ctx.memory(|m| m.focused()), Some(cell_id));
+
+    // Ctrl+Z, Ctrl+B, Ctrl+Enter gönder -> hiçbiri gövde paragrafını geri almamalı/kalınlaştırmamalı/sayfa sonu eklememeli!
+    for key in [egui::Key::Z, egui::Key::B, egui::Key::Enter] {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+            modifiers: egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..egui::Modifiers::NONE
+            },
+            ..Default::default()
+        };
+        raw.events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: raw.modifiers,
+        });
+        ctx.begin_pass(raw);
+        app.render_frame(&ctx);
+        let _ = ctx.end_pass();
+    }
+    assert_eq!(
+        app.doc.blocks[0].as_paragraph().unwrap().plain_text(),
+        "Güncel metin",
+        "Tablo hücresi odaklıyken Ctrl+Z gövde paragrafını geri almamalı!"
+    );
+    assert_eq!(
+        app.active_paragraph_style().bold,
+        bold_before,
+        "Tablo hücresi odaklıyken Ctrl+B gövde paragrafını kalınlaştırmamalı!"
+    );
+    assert_eq!(
+        app.doc.blocks.len(),
+        blocks_before,
+        "Tablo hücresi odaklıyken Ctrl+Enter sayfa sonu eklememeli!"
+    );
+
+    // 3. Hızlı parça ekleme sonrası imleç ve odak aktif paragrafa senkronlanmalı
+    app.active_block = 0;
+    app.active_cursor_char = app.doc.blocks[0].as_paragraph().unwrap().plain_text().chars().count();
+    app.insert_snippet_content(" [EKLENDI]", "Test");
+    let expected_len = app.doc.blocks[0].as_paragraph().unwrap().plain_text().chars().count();
+    assert_eq!(app.active_cursor_char, expected_len);
+    assert_eq!(app.focus_block, Some(0));
+
+    // 4. Çoklu sekme kirli durum + pencere kapanış onayı `pending_tab_close` temizliği
+    let mut clean_app = AnvilWriteApp::new(&ctx, None);
+    clean_app.is_dirty = true; // Boş adsız belge gerçekte kirli değil!
+    assert!(!clean_app.active_tab_is_dirty());
+    clean_app.open_new_tab();
+    assert!(
+        !clean_app.tabs[0].is_dirty,
+        "park_active_into boş adsız sekmeyi kirli olarak saklamamalı!"
+    );
+    let _ = Block::PageBreak;
 }

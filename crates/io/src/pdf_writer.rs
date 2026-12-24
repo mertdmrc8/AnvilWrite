@@ -48,8 +48,9 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
     let full_content_w = (page_w - ml - mr).max(120.0);
     let num_cols = doc.page_setup.columns.clamp(1, 3) as usize;
     let col_gap_pt = doc.page_setup.column_gap_mm.clamp(2.0, 30.0) * PT_PER_MM;
+    let eff_gap = col_gap_pt.min((full_content_w / num_cols as f32) * 0.25);
     let content_w = if num_cols > 1 {
-        ((full_content_w - col_gap_pt * (num_cols - 1) as f32) / num_cols as f32).max(90.0)
+        ((full_content_w - eff_gap * (num_cols - 1) as f32) / num_cols as f32).max(40.0)
     } else {
         full_content_w
     };
@@ -58,6 +59,7 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
     let mut pdf_images: Vec<PdfImageXObj> = Vec::new();
     let mut cur_stream = String::with_capacity(8192);
     let mut y = page_h - mt;
+    let mut min_y_on_page = page_h - mt;
     let mut cur_col: usize = 0;
 
     let start_page = |stream: &mut String, doc: &Document, page_index: usize| {
@@ -148,7 +150,7 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
         // 5. Çok sütunlu düzende ince dikey sütun ayırıcı çizgileri
         if num_cols > 1 {
             for c_div in 1..num_cols {
-                let div_x = ml + c_div as f32 * content_w + (c_div as f32 - 0.5) * col_gap_pt;
+                let div_x = ml + c_div as f32 * content_w + (c_div as f32 - 0.5) * eff_gap;
                 stream.push_str(&format!(
                     "q 0.5 w 0.84 0.87 0.91 RG {:.2} {:.2} m {:.2} {:.2} l S Q\n",
                     div_x,
@@ -162,36 +164,45 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
 
     start_page(&mut cur_stream, doc, 0);
 
-    let finish_and_new_page = |pages: &mut Vec<String>, stream: &mut String, y: &mut f32, cur_col: &mut usize| {
+    let finish_and_new_page = |pages: &mut Vec<String>,
+                               stream: &mut String,
+                               y: &mut f32,
+                               cur_col: &mut usize,
+                               min_y: &mut f32| {
         pages.push(std::mem::take(stream));
         let next_idx = pages.len();
         start_page(stream, doc, next_idx);
         *y = page_h - mt;
+        *min_y = page_h - mt;
         *cur_col = 0;
     };
 
-    let advance_column_or_page =
-        |pages: &mut Vec<String>, stream: &mut String, y: &mut f32, cur_col: &mut usize| {
-            if num_cols > 1 && *cur_col + 1 < num_cols {
-                *cur_col += 1;
-                *y = page_h - mt;
-            } else {
-                finish_and_new_page(pages, stream, y, cur_col);
-            }
-        };
+    let advance_column_or_page = |pages: &mut Vec<String>,
+                                  stream: &mut String,
+                                  y: &mut f32,
+                                  cur_col: &mut usize,
+                                  min_y: &mut f32| {
+        *min_y = (*min_y).min(*y);
+        if num_cols > 1 && *cur_col + 1 < num_cols {
+            *cur_col += 1;
+            *y = page_h - mt;
+        } else {
+            finish_and_new_page(pages, stream, y, cur_col, min_y);
+        }
+    };
 
     for (b_idx, block) in doc.blocks.iter().enumerate() {
-        let col_left = ml + cur_col as f32 * (content_w + col_gap_pt);
+        let col_left = ml + cur_col as f32 * (content_w + eff_gap);
         let col_right = col_left + content_w;
         match block {
             Block::PageBreak => {
-                finish_and_new_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col);
+                finish_and_new_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
             }
             Block::HorizontalRule => {
                 if y - 16.0 < mb {
-                    advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col);
+                    advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                 }
-                let col_left = ml + cur_col as f32 * (content_w + col_gap_pt);
+                let col_left = ml + cur_col as f32 * (content_w + eff_gap);
                 let col_right = col_left + content_w;
                 y -= 8.0;
                 cur_stream.push_str(&format!(
@@ -205,9 +216,9 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
             }
             Block::Paragraph(p) => {
                 if p.page_break_before && (y < page_h - mt - 10.0 || cur_col > 0) {
-                    finish_and_new_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col);
+                    finish_and_new_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                 } else if num_cols > 1 && p.column_break_before && y < page_h - mt - 10.0 {
-                    advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col);
+                    advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                 }
                 let st = p.primary_style();
                 let font_sz = st.font_size.clamp(7.0, 48.0);
@@ -243,9 +254,9 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                 if let Some((toc_title, toc_page)) = p.parse_toc_entry() {
                     y -= p.space_before_pt;
                     if y - line_h < mb {
-                        advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col);
+                        advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                     }
-                    let col_left = ml + cur_col as f32 * (content_w + col_gap_pt);
+                    let col_left = ml + cur_col as f32 * (content_w + eff_gap);
                     let col_right = col_left + content_w;
                     y -= line_h;
                     let left_x = col_left + indent;
@@ -291,9 +302,9 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                 y -= p.space_before_pt;
                 for (li, line) in wrapped.iter().enumerate() {
                     if y - line_h < mb {
-                        advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col);
+                        advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                     }
-                    let col_left = ml + cur_col as f32 * (content_w + col_gap_pt);
+                    let col_left = ml + cur_col as f32 * (content_w + eff_gap);
                     let col_right = col_left + content_w;
                     let line_top = y;
                     y -= line_h;
@@ -355,9 +366,9 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                 y -= 6.0;
                 if !tbl.caption.trim().is_empty() {
                     if y - 16.0 < mb {
-                        advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col);
+                        advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                     }
-                    let col_left = ml + cur_col as f32 * (content_w + col_gap_pt);
+                    let col_left = ml + cur_col as f32 * (content_w + eff_gap);
                     y -= 12.0;
                     let enc = encode_pdf_tr_bytes(tbl.caption.trim());
                     cur_stream.push_str(&format!(
@@ -369,9 +380,9 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                 let total_rows = tbl.rows.len();
                 for (r_idx, row) in tbl.rows.iter().enumerate() {
                     if y - row_h < mb {
-                        advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col);
+                        advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                     }
-                    let col_left = ml + cur_col as f32 * (content_w + col_gap_pt);
+                    let col_left = ml + cur_col as f32 * (content_w + eff_gap);
                     let row_bottom = y - row_h;
                     let rows_fit_here = ((y - mb) / row_h).floor().max(1.0) as usize;
                     for (c_idx, cell) in row.iter().enumerate() {
@@ -530,9 +541,9 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                         let draw_h = (base_h * k).max(24.0);
                         let cap_h = if im.caption.trim().is_empty() { 0.0 } else { 16.0 };
                         if y - (draw_h + cap_h + 10.0) < mb {
-                            advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col);
+                            advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                         }
-                        let col_left = ml + cur_col as f32 * (content_w + col_gap_pt);
+                        let col_left = ml + cur_col as f32 * (content_w + eff_gap);
                         let col_right = col_left + content_w;
                         let img_bottom = y - draw_h - 4.0;
                         let x = match im.alignment {
@@ -562,9 +573,9 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                 } else {
                     let h = 24.0;
                     if y - h < mb {
-                        advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col);
+                        advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                     }
-                    let col_left = ml + cur_col as f32 * (content_w + col_gap_pt);
+                    let col_left = ml + cur_col as f32 * (content_w + eff_gap);
                     y -= h;
                     let label = format!("[Görsel: {}]", im.filename);
                     let enc = encode_pdf_tr_bytes(&label);
@@ -579,9 +590,9 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                 let card_h = 166.0;
                 let cap_h = if ch.caption.trim().is_empty() { 0.0 } else { 14.0 };
                 if y - (card_h + cap_h + 10.0) < mb {
-                    advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col);
+                    advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                 }
-                let col_left = ml + cur_col as f32 * (content_w + col_gap_pt);
+                let col_left = ml + cur_col as f32 * (content_w + eff_gap);
                 let bottom_y = y - card_h;
                 // Kart çerçevesi
                 cur_stream.push_str(&format!(
@@ -610,17 +621,17 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                 ];
                 let max_v = ch.values.iter().map(|v| v.abs()).fold(1.0_f64, f64::max) as f32;
                 let n = ch.values.len().max(1);
-                let plot_x = col_left + 26.0;
-                let plot_w = (content_w - 48.0).max(80.0);
+                let plot_w = (content_w - 28.0).max(20.0);
+                let plot_x = col_left + ((content_w - plot_w) * 0.5).max(4.0);
                 let plot_base_y = bottom_y + 24.0;
                 let plot_h = 104.0;
                 match ch.kind {
                     ChartKind::Pie => {
                         // Gerçek dairesel pasta dilimleri + sağda renkli açıklama listesi
                         let sum_v: f64 = ch.values.iter().map(|v| v.max(0.0)).sum::<f64>().max(1e-6);
-                        let cx = col_left + (content_w * 0.24).clamp(48.0, 92.0);
+                        let rad = (content_w * 0.16).clamp(16.0, 50.0).min(content_w * 0.25);
+                        let cx = col_left + (content_w * 0.24).clamp(rad + 6.0, 92.0_f32.max(rad + 6.0));
                         let cy = bottom_y + 72.0;
-                        let rad = (content_w * 0.16).clamp(28.0, 50.0);
                         let mut ang = std::f32::consts::FRAC_PI_2;
                         for (i, (lbl, val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
                             let frac = (val.max(0.0) / sum_v) as f32;
@@ -697,9 +708,12 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                     }
                     ChartKind::HorizontalBar => {
                         let row_h = (118.0 / n as f32).min(24.0);
+                        let lbl_w = (content_w * 0.36).clamp(30.0, 66.0);
+                        let bar_x = col_left + 10.0 + lbl_w;
+                        let max_bar_w = (col_left + content_w - 10.0 - bar_x).max(14.0);
                         for (i, (lbl, val)) in ch.categories.iter().zip(ch.values.iter()).enumerate() {
                             let by = y - 34.0 - i as f32 * row_h - (row_h * 0.65);
-                            let bw = ((val.max(0.0) as f32 / max_v) * (plot_w - 72.0)).max(2.0);
+                            let bw = ((val.max(0.0) as f32 / max_v) * max_bar_w).max(2.0);
                             let (cr, cg, cb) = palette[i % palette.len()];
                             let short_lbl: String = lbl.chars().take(11).collect();
                             cur_stream.push_str(&format!(
@@ -713,7 +727,7 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                                 cr,
                                 cg,
                                 cb,
-                                col_left + 76.0,
+                                bar_x,
                                 by,
                                 bw,
                                 (row_h * 0.62).max(8.0)
@@ -769,9 +783,9 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
             Block::Equation(eq) => {
                 let box_h = 30.0;
                 if y - box_h < mb {
-                    advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col);
+                    advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                 }
-                let col_left = ml + cur_col as f32 * (content_w + col_gap_pt);
+                let col_left = ml + cur_col as f32 * (content_w + eff_gap);
                 let col_right = col_left + content_w;
                 let bottom_y = y - box_h;
                 cur_stream.push_str(&format!(
@@ -807,9 +821,9 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                 let body_lines = wrap_text_words(&cb.body, ((content_w - 24.0) / 5.2).max(12.0) as usize);
                 let box_h = 24.0 + body_lines.len() as f32 * 13.5 + 10.0;
                 if y - box_h < mb {
-                    advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col);
+                    advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                 }
-                let col_left = ml + cur_col as f32 * (content_w + col_gap_pt);
+                let col_left = ml + cur_col as f32 * (content_w + eff_gap);
                 let bg = cb.kind.bg_color();
                 let acc = cb.kind.accent_color();
                 let bottom_y = y - box_h;
@@ -841,11 +855,12 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
             }
             Block::Shape(sh) => {
                 let box_h = sh.height_pt.clamp(56.0, 220.0);
-                let box_w = sh.width_pt.clamp(160.0, content_w).min(content_w);
+                let min_w = content_w.min(160.0);
+                let box_w = sh.width_pt.clamp(min_w, content_w);
                 if y - box_h < mb {
-                    advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col);
+                    advance_column_or_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                 }
-                let col_left = ml + cur_col as f32 * (content_w + col_gap_pt);
+                let col_left = ml + cur_col as f32 * (content_w + eff_gap);
                 let sx = col_left + (content_w - box_w) * 0.5;
                 let bottom_y = y - box_h;
                 let ar = sh.accent.r as f32 / 255.0;
@@ -893,7 +908,7 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                     ShapeKind::DecisionDiamond => {
                         let cx = sx + box_w * 0.5;
                         let cy = bottom_y + box_h * 0.5;
-                        let rx = (box_w * 0.46).max(50.0);
+                        let rx = (box_w * 0.46).clamp(16.0_f32.min(box_w * 0.48), box_w * 0.48);
                         let ry = (box_h * 0.46).max(24.0);
                         cur_stream.push_str(&format!(
                             "q {:.3} {:.3} {:.3} rg 1.4 w {:.3} {:.3} {:.3} RG {:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l h B Q\n",
@@ -918,7 +933,9 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                         }
                     }
                     ShapeKind::FlowArrow => {
-                        let head_w = (box_w * 0.18).clamp(28.0, 56.0);
+                        let max_head = (box_w * 0.42).min(56.0).max(12.0);
+                        let min_head = max_head.min(28.0);
+                        let head_w = (box_w * 0.18).clamp(min_head, max_head);
                         let shaft_end = sx + box_w - head_w;
                         let inset_y = box_h * 0.16;
                         cur_stream.push_str(&format!(
@@ -979,12 +996,12 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                             "q {:.3} {:.3} {:.3} rg BT /F2 10.5 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
                             ar, ag, ab, sx, y - 12.0, encode_pdf_tr_bytes(title_txt)
                         ));
-                        let gap = 18.0_f32;
-                        let card_w = ((box_w - gap * 2.0) / 3.0).max(40.0);
+                        let step_gap = (box_w * 0.08).clamp(4.0, 18.0);
+                        let card_w = ((box_w - 2.0 * step_gap) / 3.0).max(12.0);
                         let card_h = (box_h - header_h - 4.0).max(34.0);
                         let card_y = bottom_y;
                         for (si, st_lbl) in steps.iter().enumerate() {
-                            let cx = sx + si as f32 * (card_w + gap);
+                            let cx = sx + si as f32 * (card_w + step_gap);
                             cur_stream.push_str(&format!(
                                 "q {:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} {:.2} re f Q\n",
                                 tr, tg, tb, cx, card_y, card_w, card_h
@@ -997,22 +1014,24 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                                 "q {:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} 4.0 re f Q\n",
                                 ar, ag, ab, cx, card_y + card_h - 4.0, card_w
                             ));
-                            let short_st: String = st_lbl.chars().take(20).collect();
+                            let max_st_chars = ((card_w - 10.0) / 4.6).floor().max(3.0) as usize;
+                            let short_st: String = st_lbl.chars().take(max_st_chars.min(20)).collect();
                             cur_stream.push_str(&format!(
                                 "q 0.14 0.18 0.25 rg BT /F2 8.8 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
-                                cx + 7.0, card_y + card_h * 0.42, encode_pdf_tr_bytes(&short_st)
+                                cx + 4.0, card_y + card_h * 0.42, encode_pdf_tr_bytes(&short_st)
                             ));
-                            if si < 2 {
-                                let ax0 = cx + card_w + 3.0;
-                                let ax1 = cx + card_w + gap - 3.0;
+                            if si < 2 && step_gap >= 6.0 {
+                                let ax0 = cx + card_w + 1.5;
+                                let ax1 = cx + card_w + step_gap - 1.5;
                                 let ay = card_y + card_h * 0.5;
+                                let head = (step_gap * 0.35).min(4.5);
                                 cur_stream.push_str(&format!(
                                     "q 1.3 w {:.3} {:.3} {:.3} RG {:.2} {:.2} m {:.2} {:.2} l S Q\n",
                                     ar, ag, ab, ax0, ay, ax1, ay
                                 ));
                                 cur_stream.push_str(&format!(
                                     "q {:.3} {:.3} {:.3} rg {:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l h f Q\n",
-                                    ar, ag, ab, ax1, ay, ax1 - 4.5, ay + 3.5, ax1 - 4.5, ay - 3.5
+                                    ar, ag, ab, ax1, ay, ax1 - head, ay + head * 0.78, ax1 - head, ay - head * 0.78
                                 ));
                             }
                         }
@@ -1021,13 +1040,15 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                 y = bottom_y - 10.0;
             }
         }
+        min_y_on_page = min_y_on_page.min(y);
         let _ = (col_left, col_right);
     }
 
     // Dipnotları sözcük kaydırmalı ve çok sayfalı olarak ekle
     if !doc.footnotes.is_empty() {
-        if y - 36.0 < mb {
-            finish_and_new_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col);
+        y = y.min(min_y_on_page);
+        if y - 36.0 < mb || (cur_col > 0 && min_y_on_page - 36.0 < mb) {
+            finish_and_new_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
         }
         y -= 10.0;
         cur_stream.push_str(&format!(
@@ -1043,7 +1064,7 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
             let full_line = format!("[{}] {}", i + 1, f.text);
             for wln in wrap_text_words(&full_line, fn_max_chars) {
                 if y - 12.0 < mb {
-                    finish_and_new_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col);
+                    finish_and_new_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                     y -= 12.0;
                 }
                 let enc = encode_pdf_tr_bytes(&wln);
@@ -1054,12 +1075,14 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                 y -= 12.0;
             }
         }
+        min_y_on_page = min_y_on_page.min(y);
     }
 
     // Sonnotları (SONNOTLAR) belge sonuna Roma rakamlarıyla ekle
     if !doc.endnotes.is_empty() {
-        if y - 44.0 < mb {
-            finish_and_new_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col);
+        y = y.min(min_y_on_page);
+        if y - 44.0 < mb || (cur_col > 0 && min_y_on_page - 44.0 < mb) {
+            finish_and_new_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
         }
         y -= 14.0;
         cur_stream.push_str(&format!(
@@ -1082,7 +1105,7 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
             let full_line = format!("[{}] {}", anvilwrite_core::format_roman_lower(i + 1), en.text);
             for wln in wrap_text_words(&full_line, en_max_chars) {
                 if y - 12.0 < mb {
-                    finish_and_new_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col);
+                    finish_and_new_page(&mut pages, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                     y -= 12.0;
                 }
                 let enc = encode_pdf_tr_bytes(&wln);

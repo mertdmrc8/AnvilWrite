@@ -1846,3 +1846,197 @@ fn test_v310_docx_ooxml_toc_field_citation_field_and_heading_numpr() {
         stdout
     );
 }
+
+#[test]
+fn test_r5_pdf_multicolumn_shapes_charts_footnotes_no_panic() {
+    use anvilwrite_core::{ChartKind, PageSize, ShapeKind};
+    use anvilwrite_io::pdf_writer::write_pdf;
+
+    let dir = tempfile::tempdir().unwrap();
+    for (label, page_size, cols) in [("a4_3col", PageSize::A4, 3u8), ("a5_2col", PageSize::A5, 2u8)]
+    {
+        let mut doc = Document::new_blank(format!("R5 PDF {}", label), "Calibri", 11.0);
+        doc.page_setup.size = page_size;
+        doc.page_setup.columns = cols;
+        doc.page_setup.column_gap_mm = 18.0;
+        doc.blocks.clear();
+
+        // Sütun 0'ı doldurup sütun 1/2'ye taşıracak uzun paragraflar
+        for i in 0..14 {
+            doc.push_paragraph(
+                format!(
+                    "Paragraf {}: Çok sütunlu PDF akışında metin, şekil, grafik ve dipnot yerleşimi taşmadan çalışmalıdır.",
+                    i + 1
+                ),
+                ParagraphStyle::Normal,
+            );
+        }
+        let pid0 = doc.blocks[0].as_paragraph().unwrap().id;
+        doc.add_footnote(pid0, "Çok sütunlu sayfada tam genişlikli dipnot açıklaması.".to_string());
+        doc.add_endnote(0, "Belge sonu tam genişlikli sonnot kaydı.".to_string());
+
+        let mut last = doc.blocks.len() - 1;
+        last = doc.insert_shape_after(last, ShapeKind::ProcessBox);
+        last = doc.insert_shape_after(last, ShapeKind::ProcessSteps3);
+        last = doc.insert_shape_after(last, ShapeKind::DecisionDiamond);
+        last = doc.insert_shape_after(last, ShapeKind::FlowArrow);
+        last = doc.insert_chart_after(last, ChartKind::Bar);
+        last = doc.insert_chart_after(last, ChartKind::HorizontalBar);
+        last = doc.insert_chart_after(last, ChartKind::Pie);
+        let _ = doc.insert_chart_after(last, ChartKind::Line);
+
+        let pdf_path = dir.path().join(format!("{}.pdf", label));
+        write_pdf(&doc, &pdf_path).expect("Çok sütunlu PDF export paniksiz ve hatasız tamamlanmalı");
+        let bytes = std::fs::read(&pdf_path).unwrap();
+        assert!(bytes.starts_with(b"%PDF-1.4"), "Geçerli PDF 1.4 başlığı olmalı");
+        assert!(bytes.len() > 2000, "PDF içeriği dolu olmalı");
+    }
+}
+
+#[test]
+fn test_r5_docx_dual_footnote_no_duplication_and_multiline_and_u64max_bib() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut doc = Document::new_blank("R5 DOCX Dipnot Testi", "Calibri", 11.0);
+    doc.blocks.clear();
+    let p_idx = doc.push_paragraph("Aynı paragrafta iki dipnot", ParagraphStyle::Normal);
+    let pid = doc.blocks[p_idx].as_paragraph().unwrap().id;
+    doc.add_footnote(pid, "Birinci dipnot satır 1\nBirinci dipnot satır 2\tSekmeli".to_string());
+    doc.add_footnote(pid, "İkinci dipnot tek satır.".to_string());
+
+    // 2 tam kaydet/aç döngüsü boyunca `[1][2]` asla çoğalmamalı!
+    let p1 = dir.path().join("r5_fn_cycle1.docx");
+    let p2 = dir.path().join("r5_fn_cycle2.docx");
+    save_document(&doc, &p1).unwrap();
+    let opened1 = open_document(&p1).unwrap();
+    save_document(&opened1, &p2).unwrap();
+    let opened2 = open_document(&p2).unwrap();
+
+    assert_eq!(opened2.footnotes.len(), 2, "Tam 2 dipnot korunmalı");
+    let txt = opened2.blocks[0].as_paragraph().unwrap().plain_text();
+    assert_eq!(
+        txt.matches("[1]").count(),
+        1,
+        "[1] işareti 2 döngüde çoğalmamalı: {}",
+        txt
+    );
+    assert_eq!(
+        txt.matches("[2]").count(),
+        1,
+        "[2] işareti 2 döngüde çoğalmamalı: {}",
+        txt
+    );
+    assert!(
+        opened2.footnotes[0].text.contains('\n') && opened2.footnotes[0].text.contains('\t'),
+        "Çok paragraflı/sekmeli dipnot kayıpsız korunmalı: {:?}",
+        opened2.footnotes[0].text
+    );
+
+    // u64::MAX kaynak kimliği ile `docProps/anvil_bibliography.json` sonsuz döngüye girmemeli!
+    let dos_path = dir.path().join("r5_u64max_bib.docx");
+    let mut bib_doc = Document::new_blank("DoS Guard", "Calibri", 11.0);
+    bib_doc.sources.push(anvilwrite_core::CitationSource {
+        id: u64::MAX,
+        author: "Güvenlik, T.".to_string(),
+        year: "2026".to_string(),
+        title: "Sınır Testi".to_string(),
+        publisher: "Anvil".to_string(),
+        url: String::new(),
+    });
+    save_document(&bib_doc, &dos_path).unwrap();
+    let mut reopened = open_document(&dos_path).unwrap();
+    assert_eq!(reopened.sources.len(), 1);
+    assert_eq!(reopened.sources[0].id, u64::MAX);
+    let fresh_id = reopened.alloc_id();
+    assert!(fresh_id > 0);
+}
+
+#[test]
+fn test_r5_odt_roundtrip_footnotes_outer_text_and_unique_ids() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut doc = Document::new_blank("R5 ODT Testi", "Calibri", 11.0);
+    doc.blocks.clear();
+    let p_idx = doc.push_paragraph("Başlangıç [1] ve devam eden dış metin.", ParagraphStyle::Normal);
+    let pid = doc.blocks[p_idx].as_paragraph().unwrap().id;
+    let fn_id = doc.alloc_id();
+    doc.footnotes.push(anvilwrite_core::Footnote {
+        id: fn_id,
+        paragraph_id: pid,
+        text: "ODT dipnot gövdesi.".to_string(),
+    });
+    let t_idx = doc.insert_table_after(p_idx, 1, 2);
+    if let Some(tbl) = doc.blocks[t_idx].as_table_mut() {
+        tbl.rows[0][0].text = "Satır 1\nSatır 2".to_string();
+        tbl.rows[0][1].text = "Sağ Hücre".to_string();
+    }
+
+    let odt_path = dir.path().join("r5_roundtrip.odt");
+    save_document(&doc, &odt_path).unwrap();
+    let mut reloaded = open_document(&odt_path).unwrap();
+
+    assert_eq!(reloaded.footnotes.len(), 1, "ODT dipnotu roundtrip'te korunmalı");
+    assert_eq!(reloaded.footnotes[0].text, "ODT dipnot gövdesi.");
+    let para_txt = reloaded.blocks[0].as_paragraph().unwrap().plain_text();
+    assert!(
+        para_txt.contains("Başlangıç") && para_txt.contains("ve devam eden dış metin."),
+        "İç içe <text:note> sonrası dış paragraf metni korunmalı: {:?}",
+        para_txt
+    );
+    let tbl = reloaded
+        .blocks
+        .iter()
+        .find_map(|b| b.as_table())
+        .expect("ODT tablosu korunmalı");
+    assert_eq!(tbl.rows[0][0].text, "Satır 1\nSatır 2");
+
+    // Yeni eklenen blokların kimlikleri mevcut tüm blok/dipnot kimliklerinden büyük ve benzersiz olmalı!
+    let existing_ids: std::collections::HashSet<u64> = reloaded
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Paragraph(p) => Some(p.id),
+            Block::Table(t) => Some(t.id),
+            _ => None,
+        })
+        .chain(reloaded.footnotes.iter().map(|f| f.id))
+        .collect();
+    let new_idx = reloaded.push_paragraph("Yeni blok", ParagraphStyle::Normal);
+    let new_id = reloaded.blocks[new_idx].as_paragraph().unwrap().id;
+    assert!(
+        !existing_ids.contains(&new_id),
+        "ODT sonrası yeni blok ID çakışmamalı! new_id={}, existing={:?}",
+        new_id,
+        existing_ids
+    );
+
+    // Ham ODT: XML yorumu, öznitelikte `>`, `<text:tab/>`, `<text:s text:c="3"/>` ve iç içe `<text:note>`
+    let raw_odt = dir.path().join("r5_raw_edge.odt");
+    {
+        let f = std::fs::File::create(&raw_odt).unwrap();
+        let mut z = ZipWriter::new(f);
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        z.start_file("mimetype", stored).unwrap();
+        z.write_all(b"application/vnd.oasis.opendocument.text").unwrap();
+        let defl = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        z.start_file("content.xml", defl).unwrap();
+        z.write_all(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.2">
+<office:body><office:text>
+<!-- yorum icinde > isareti -->
+<text:p text:style-name="a>b">Sol<text:tab/>Orta<text:s text:c="3"/>Ön<text:note text:note-class="footnote"><text:note-citation>1</text:note-citation><text:note-body><text:p>Not metni</text:p></text:note-body></text:note>Son</text:p>
+</office:text></office:body></office:document-content>"#.as_bytes(),
+        )
+        .unwrap();
+        z.finish().unwrap();
+    }
+    let parsed_raw = open_document(&raw_odt).unwrap();
+    let raw_p = parsed_raw.blocks[0].as_paragraph().unwrap().plain_text();
+    assert!(raw_p.contains("Sol\tOrta   Ön"), "Tab ve text:s korunmalı: {:?}", raw_p);
+    assert!(raw_p.contains("Son"), "Not sonrası dış metin korunmalı: {:?}", raw_p);
+    assert_eq!(parsed_raw.footnotes.len(), 1);
+    assert_eq!(parsed_raw.footnotes[0].text, "Not metni");
+}

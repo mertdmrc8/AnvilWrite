@@ -8,6 +8,7 @@ use anvilwrite_core::{
     Alignment, Block, ChartBlock, ChartKind, CitationSource, CitationStyle, ColorRgb, Document,
     EquationBlock, ImageBlock, ImageBorderStyle, ImagePositionMode, ListKind, Orientation,
     PageBorderStyle, Paragraph, ParagraphStyle, ShapeBlock, ShapeKind, TableBlock, TextRun,
+    TextStyle,
 };
 use serde::Serialize;
 use zip::write::SimpleFileOptions;
@@ -649,12 +650,34 @@ fn build_footnotes_xml(doc: &Document) -> String {
     s.push_str(r#"<w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>"#);
     for (idx, f) in doc.footnotes.iter().enumerate() {
         let fn_id = idx + 1;
-        s.push_str(&format!(
-            r#"<w:footnote w:id="{}"><w:p><w:pPr><w:spacing w:before="0" w:after="40"/></w:pPr><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteRef/></w:r><w:r><w:rPr><w:sz w:val="18"/><w:szCs w:val="18"/><w:color w:val="595959"/></w:rPr><w:t xml:space="preserve"> "#,
-            fn_id
-        ));
-        push_xml_escaped(&mut s, &f.text);
-        s.push_str("</w:t></w:r></w:p></w:footnote>");
+        s.push_str(&format!(r#"<w:footnote w:id="{}">"#, fn_id));
+        let lines: Vec<&str> = f.text.split('\n').collect();
+        for (li, line) in lines.iter().enumerate() {
+            s.push_str(r#"<w:p><w:pPr><w:spacing w:before="0" w:after="40"/></w:pPr>"#);
+            if li == 0 {
+                s.push_str(r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteRef/></w:r>"#);
+            }
+            s.push_str(r#"<w:r><w:rPr><w:sz w:val="18"/><w:szCs w:val="18"/><w:color w:val="595959"/></w:rPr>"#);
+            let mut tab_parts = line.split('\t').peekable();
+            let mut first_seg = true;
+            while let Some(seg) = tab_parts.next() {
+                if first_seg && li == 0 {
+                    s.push_str(r#"<w:t xml:space="preserve"> "#);
+                    push_xml_escaped(&mut s, seg);
+                    s.push_str("</w:t>");
+                } else if !seg.is_empty() {
+                    s.push_str(r#"<w:t xml:space="preserve">"#);
+                    push_xml_escaped(&mut s, seg);
+                    s.push_str("</w:t>");
+                }
+                first_seg = false;
+                if tab_parts.peek().is_some() {
+                    s.push_str("<w:tab/>");
+                }
+            }
+            s.push_str("</w:r></w:p>");
+        }
+        s.push_str("</w:footnote>");
     }
     s.push_str("</w:footnotes>");
     s
@@ -965,23 +988,41 @@ fn write_paragraph_xml(
             r#"<w:r><w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \o "1-3" \h \z \u </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
         );
     }
+    let sup_fn_ids: Vec<usize> = footnote_ids
+        .iter()
+        .copied()
+        .filter(|&fid| {
+            let marker = format!("[{}]", fid);
+            p.runs
+                .iter()
+                .any(|r| r.style.superscript && r.text.contains(&marker))
+        })
+        .collect();
+    let emit_sub_run = |out: &mut String,
+                        seg: &str,
+                        style: &TextStyle,
+                        link_rid: Option<&str>,
+                        citation_patterns: &[(String, u64)]| {
+        if seg.is_empty() {
+            return;
+        }
+        let sub_run = TextRun::new(seg.to_string(), style.clone());
+        if let Some(rid) = link_rid {
+            out.push_str(r#"<w:hyperlink r:id=""#);
+            out.push_str(rid);
+            out.push_str(r#"">"#);
+            write_run_xml(out, &sub_run, true);
+            out.push_str("</w:hyperlink>");
+        } else if !citation_patterns.is_empty() {
+            write_run_with_citations_xml(out, &sub_run, citation_patterns);
+        } else {
+            write_run_xml(out, &sub_run, false);
+        }
+    };
     let mut emitted_fn_ids: Vec<usize> = Vec::new();
     for run in &p.runs {
         if run.text.is_empty() {
             continue;
-        }
-        // Paragraftaki üst simge `[N]` dipnot işaretini gerçek OOXML `<w:footnoteReference w:id="N"/>` olarak yaz!
-        if run.style.superscript && !footnote_ids.is_empty() {
-            if let Some(&matched_fn) = footnote_ids.iter().find(|&&fid| {
-                !emitted_fn_ids.contains(&fid) && run.text == format!("[{}]", fid)
-            }) {
-                emitted_fn_ids.push(matched_fn);
-                out.push_str(&format!(
-                    r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="{}"/></w:r>"#,
-                    matched_fn
-                ));
-                continue;
-            }
         }
         let link_rid = run.style.hyperlink.as_deref().and_then(|u| {
             hyperlinks
@@ -989,6 +1030,49 @@ fn write_paragraph_xml(
                 .find(|(_, target)| target == u)
                 .map(|(rid, _)| rid.as_str())
         });
+        // Paragraftaki üst simge (veya yedek düz) run içindeki her `[N]` dipnot işaretini bölerek
+        // gerçek OOXML `<w:footnoteReference w:id="N"/>` olarak yaz (aynı paragrafta `[1][2]` çoğalmaz!).
+        if !footnote_ids.is_empty() && emitted_fn_ids.len() < footnote_ids.len() {
+            let mut rem = run.text.as_str();
+            let mut matched_any = false;
+            while !rem.is_empty() {
+                let mut best: Option<(usize, usize, usize)> = None;
+                for &fid in footnote_ids {
+                    if emitted_fn_ids.contains(&fid) {
+                        continue;
+                    }
+                    if !run.style.superscript && sup_fn_ids.contains(&fid) {
+                        continue;
+                    }
+                    let marker = format!("[{}]", fid);
+                    if let Some(pos) = rem.find(&marker) {
+                        if best.map(|(bp, _, _)| pos < bp).unwrap_or(true) {
+                            best = Some((pos, fid, marker.len()));
+                        }
+                    }
+                }
+                if let Some((pos, fid, mlen)) = best {
+                    matched_any = true;
+                    if pos > 0 {
+                        emit_sub_run(out, &rem[..pos], &run.style, link_rid, citation_patterns);
+                    }
+                    emitted_fn_ids.push(fid);
+                    out.push_str(&format!(
+                        r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="{}"/></w:r>"#,
+                        fid
+                    ));
+                    rem = &rem[pos + mlen..];
+                } else {
+                    break;
+                }
+            }
+            if matched_any {
+                if !rem.is_empty() {
+                    emit_sub_run(out, rem, &run.style, link_rid, citation_patterns);
+                }
+                continue;
+            }
+        }
         if let Some(rid) = link_rid {
             out.push_str(r#"<w:hyperlink r:id=""#);
             out.push_str(rid);

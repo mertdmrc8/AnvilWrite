@@ -184,7 +184,7 @@ fn read_docx_from_reader<R: Read + Seek>(
             doc.citation_style = part.citation_style;
             let max_src_id = part.sources.iter().map(|s| s.id).max().unwrap_or(0);
             doc.sources = part.sources;
-            while doc.alloc_id() <= max_src_id {}
+            doc.bump_next_id_past(max_src_id);
         }
     }
 
@@ -216,8 +216,26 @@ fn parse_footnotes_xml(xml: &str) -> HashMap<String, String> {
                     } else {
                         cur_id = None;
                     }
-                } else if tag == "t" && cur_id.is_some() {
-                    in_t = true;
+                } else if cur_id.is_some() {
+                    if tag == "p" {
+                        if !cur_text.is_empty() && !cur_text.ends_with('\n') {
+                            cur_text.push('\n');
+                        }
+                    } else if tag == "t" {
+                        in_t = true;
+                    } else if tag == "br" {
+                        cur_text.push('\n');
+                    } else if tag == "tab" {
+                        cur_text.push('\t');
+                    }
+                }
+            }
+            Ok(Event::Empty(e)) if cur_id.is_some() => {
+                let tag = local_name_str(e.name().as_ref());
+                if tag == "br" {
+                    cur_text.push('\n');
+                } else if tag == "tab" {
+                    cur_text.push('\t');
                 }
             }
             Ok(Event::Text(t)) if in_t => {
