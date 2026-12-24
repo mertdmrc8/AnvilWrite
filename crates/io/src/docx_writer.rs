@@ -5,14 +5,21 @@ use std::io::{BufWriter, Cursor, Seek, Write};
 use std::path::Path;
 
 use anvilwrite_core::{
-    Alignment, Block, ChartBlock, ChartKind, ColorRgb, Document, EquationBlock, ImageBlock,
-    ImageBorderStyle, ImagePositionMode, ListKind, Orientation, PageBorderStyle, Paragraph,
-    ParagraphStyle, ShapeBlock, ShapeKind, TableBlock, TextRun,
+    Alignment, Block, ChartBlock, ChartKind, CitationSource, CitationStyle, ColorRgb, Document,
+    EquationBlock, ImageBlock, ImageBorderStyle, ImagePositionMode, ListKind, Orientation,
+    PageBorderStyle, Paragraph, ParagraphStyle, ShapeBlock, ShapeKind, TableBlock, TextRun,
 };
+use serde::Serialize;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::IoError;
+
+#[derive(Serialize)]
+struct AnvilBibliographyPart<'a> {
+    citation_style: CitationStyle,
+    sources: &'a [CitationSource],
+}
 
 /// Belgeyi tam uyumlu OOXML `.docx` dosyasına yazar.
 pub fn write_docx(doc: &Document, path: &Path) -> Result<(), IoError> {
@@ -44,6 +51,9 @@ fn write_docx_to_writer<W: Write + Seek>(
     let has_footer =
         !doc.page_setup.footer_text.trim().is_empty() || doc.page_setup.show_page_numbers;
     let has_comments = !doc.comments.is_empty();
+    let has_footnotes = !doc.footnotes.is_empty();
+    let has_bibliography_part =
+        !doc.sources.is_empty() || doc.citation_style != CitationStyle::Apa7;
 
     // Köprü (hyperlink), gömülü görsel ve rasterize grafik ilişkilerini önceden topla
     let mut hyperlinks: Vec<(String, String)> = Vec::new();
@@ -85,23 +95,49 @@ fn write_docx_to_writer<W: Write + Seek>(
     // 1. `[Content_Types].xml`
     zip.start_file("[Content_Types].xml", opts)?;
     zip.write_all(
-        build_content_types(has_header, has_footer, !images.is_empty(), has_comments).as_bytes(),
+        build_content_types(
+            has_header,
+            has_footer,
+            !images.is_empty(),
+            has_comments,
+            has_footnotes,
+            has_bibliography_part,
+        )
+        .as_bytes(),
     )?;
 
     // 2. `_rels/.rels`
     zip.start_file("_rels/.rels", opts)?;
     zip.write_all(ROOT_RELS_XML.as_bytes())?;
 
-    // 3. `docProps/core.xml` ve `docProps/app.xml`
+    // 3. `docProps/core.xml`, `docProps/app.xml` ve isteğe bağlı `docProps/anvil_bibliography.json`
     zip.start_file("docProps/core.xml", opts)?;
     zip.write_all(build_core_props(doc).as_bytes())?;
     zip.start_file("docProps/app.xml", opts)?;
     zip.write_all(APP_PROPS_XML.as_bytes())?;
+    if has_bibliography_part {
+        let bib_part = AnvilBibliographyPart {
+            citation_style: doc.citation_style,
+            sources: &doc.sources,
+        };
+        if let Ok(json_bytes) = serde_json::to_vec(&bib_part) {
+            zip.start_file("docProps/anvil_bibliography.json", opts)?;
+            zip.write_all(&json_bytes)?;
+        }
+    }
 
     // 4. `word/_rels/document.xml.rels`
     zip.start_file("word/_rels/document.xml.rels", opts)?;
     zip.write_all(
-        build_document_rels(has_header, has_footer, has_comments, &hyperlinks, &images).as_bytes(),
+        build_document_rels(
+            has_header,
+            has_footer,
+            has_comments,
+            has_footnotes,
+            &hyperlinks,
+            &images,
+        )
+        .as_bytes(),
     )?;
 
     // 4b. Gömülü görseller ve rasterize edilmiş grafik PNG'leri (`word/media/*`)
@@ -156,6 +192,10 @@ fn write_docx_to_writer<W: Write + Seek>(
         zip.start_file("word/comments.xml", opts)?;
         zip.write_all(build_comments_xml(doc).as_bytes())?;
     }
+    if has_footnotes {
+        zip.start_file("word/footnotes.xml", opts)?;
+        zip.write_all(build_footnotes_xml(doc).as_bytes())?;
+    }
 
     // 8. `word/document.xml` (doğrudan akış halinde yaz — büyük belgelerde RAM sıfıra yakın!)
     zip.start_file("word/document.xml", opts)?;
@@ -170,12 +210,17 @@ fn build_content_types(
     has_footer: bool,
     has_images: bool,
     has_comments: bool,
+    has_footnotes: bool,
+    has_bibliography_part: bool,
 ) -> String {
-    let mut s = String::with_capacity(1400);
+    let mut s = String::with_capacity(1600);
     s.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
     s.push_str(r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">"#);
     s.push_str(r#"<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>"#);
     s.push_str(r#"<Default Extension="xml" ContentType="application/xml"/>"#);
+    if has_bibliography_part {
+        s.push_str(r#"<Default Extension="json" ContentType="application/json"/>"#);
+    }
     if has_images {
         s.push_str(r#"<Default Extension="png" ContentType="image/png"/>"#);
         s.push_str(r#"<Default Extension="jpg" ContentType="image/jpeg"/>"#);
@@ -192,6 +237,9 @@ fn build_content_types(
     }
     if has_comments {
         s.push_str(r#"<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>"#);
+    }
+    if has_footnotes {
+        s.push_str(r#"<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>"#);
     }
     s.push_str(r#"<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>"#);
     s.push_str(r#"<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>"#);
@@ -235,10 +283,11 @@ fn build_document_rels(
     has_header: bool,
     has_footer: bool,
     has_comments: bool,
+    has_footnotes: bool,
     hyperlinks: &[(String, String)],
     images: &[(String, String, usize, Option<Vec<u8>>)],
 ) -> String {
-    let mut s = String::with_capacity(1400);
+    let mut s = String::with_capacity(1600);
     s.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
     s.push_str(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#);
     s.push_str(r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#);
@@ -251,6 +300,9 @@ fn build_document_rels(
     }
     if has_comments {
         s.push_str(r#"<Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>"#);
+    }
+    if has_footnotes {
+        s.push_str(r#"<Relationship Id="rId6" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>"#);
     }
     for (rid, url) in hyperlinks {
         s.push_str(r#"<Relationship Id=""#);
@@ -484,6 +536,26 @@ fn build_comments_xml(doc: &Document) -> String {
     s
 }
 
+/// Gerçek OOXML `word/footnotes.xml` parçası (ISO/IEC 29500 uyumlu ayırıcılar + dipnot kayıtları).
+fn build_footnotes_xml(doc: &Document) -> String {
+    let mut s = String::with_capacity(1024);
+    s.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
+    s.push_str(r#"<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#);
+    s.push_str(r#"<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>"#);
+    s.push_str(r#"<w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>"#);
+    for (idx, f) in doc.footnotes.iter().enumerate() {
+        let fn_id = idx + 1;
+        s.push_str(&format!(
+            r#"<w:footnote w:id="{}"><w:p><w:pPr><w:spacing w:before="0" w:after="40"/></w:pPr><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteRef/></w:r><w:r><w:rPr><w:sz w:val="18"/><w:szCs w:val="18"/><w:color w:val="595959"/></w:rPr><w:t xml:space="preserve"> "#,
+            fn_id
+        ));
+        push_xml_escaped(&mut s, &f.text);
+        s.push_str("</w:t></w:r></w:p></w:footnote>");
+    }
+    s.push_str("</w:footnotes>");
+    s
+}
+
 fn write_document_xml<W: Write>(
     w: &mut W,
     doc: &Document,
@@ -510,8 +582,15 @@ fn write_document_xml<W: Write>(
                     .filter(|(_, c)| c.paragraph_id == p.id)
                     .map(|(i, _)| i + 1)
                     .collect();
+                let fn_ids: Vec<usize> = doc
+                    .footnotes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| f.paragraph_id == p.id)
+                    .map(|(i, _)| i + 1)
+                    .collect();
                 let heading_prefix = doc.heading_number_prefix(b_idx);
-                write_paragraph_xml(&mut chunk, p, hyperlinks, &c_ids, &heading_prefix);
+                write_paragraph_xml(&mut chunk, p, hyperlinks, &c_ids, &fn_ids, &heading_prefix);
             }
             Block::PageBreak => {
                 chunk.push_str(r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#);
@@ -544,18 +623,6 @@ fn write_document_xml<W: Write>(
         if chunk.len() >= 48 * 1024 {
             w.write_all(chunk.as_bytes())?;
             chunk.clear();
-        }
-    }
-
-    if !doc.footnotes.is_empty() {
-        chunk.push_str(r#"<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="4" w:space="1" w:color="BFBFBF"/></w:pBdr></w:pPr></w:p>"#);
-        for (idx, f) in doc.footnotes.iter().enumerate() {
-            chunk.push_str(&format!(
-                r#"<w:p><w:pPr><w:spacing w:before="20" w:after="40"/></w:pPr><w:r><w:rPr><w:sz w:val="18"/><w:color w:val="595959"/></w:rPr><w:t xml:space="preserve">[{}] "#,
-                idx + 1
-            ));
-            push_xml_escaped(&mut chunk, &f.text);
-            chunk.push_str("</w:t></w:r></w:p>");
         }
     }
 
@@ -631,6 +698,7 @@ fn write_paragraph_xml(
     p: &Paragraph,
     hyperlinks: &[(String, String)],
     comment_ids: &[usize],
+    footnote_ids: &[usize],
     heading_prefix: &str,
 ) {
     let mut ibuf = itoa::Buffer::new();
@@ -713,9 +781,23 @@ fn write_paragraph_xml(
         let prefix_run = TextRun::new(heading_prefix.to_string(), p.primary_style());
         write_run_xml(out, &prefix_run, false);
     }
+    let mut emitted_fn_ids: Vec<usize> = Vec::new();
     for run in &p.runs {
         if run.text.is_empty() {
             continue;
+        }
+        // Paragraftaki üst simge `[N]` dipnot işaretini gerçek OOXML `<w:footnoteReference w:id="N"/>` olarak yaz!
+        if run.style.superscript && !footnote_ids.is_empty() {
+            if let Some(&matched_fn) = footnote_ids.iter().find(|&&fid| {
+                !emitted_fn_ids.contains(&fid) && run.text == format!("[{}]", fid)
+            }) {
+                emitted_fn_ids.push(matched_fn);
+                out.push_str(&format!(
+                    r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="{}"/></w:r>"#,
+                    matched_fn
+                ));
+                continue;
+            }
         }
         let link_rid = run.style.hyperlink.as_deref().and_then(|u| {
             hyperlinks
@@ -731,6 +813,15 @@ fn write_paragraph_xml(
         write_run_xml(out, run, link_rid.is_some());
         if link_rid.is_some() {
             out.push_str("</w:hyperlink>");
+        }
+    }
+    // Paragraf run'larında açık `[N]` işareti bulunmayan dipnot referanslarını paragraf sonuna ekle
+    for &fid in footnote_ids {
+        if !emitted_fn_ids.contains(&fid) {
+            out.push_str(&format!(
+                r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="{}"/></w:r>"#,
+                fid
+            ));
         }
     }
     for &cid in comment_ids {

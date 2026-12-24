@@ -2515,7 +2515,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
         save_version_snapshot_to_dir, MAX_VERSION_SNAPSHOTS,
     };
 
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.8.0");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.9.0");
 
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -2712,4 +2712,319 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
         assert!(app.telemetry.top_bar_left_end_x <= app.telemetry.top_bar_right_start_x + 1.0);
         assert!(app.telemetry.status_left_end_x <= app.telemetry.status_right_start_x + 1.0);
     }
+}
+
+#[test]
+fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_and_spellcheck() {
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.9.0");
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    // ── W01 & W08: 34 satırlı (~780 sözcük) çok satırlı yapıştırma -> 34 ayrı paragraf + 1 Undo + Sayfa 1 / 2+ ──
+    assert!(app.settings.paste_split_lines_as_paragraphs, "Varsayılan olarak satırlar paragrafa bölünmeli");
+    let mut article_lines: Vec<String> = Vec::with_capacity(34);
+    article_lines.push("Türkçe Kurumsal Belge Motoru Denetim Makalesi".to_string());
+    for i in 1..34 {
+        article_lines.push(format!(
+            "Paragraf {}: Yerel Rust belge motoru yüksek hız, düşük bellek tüketimi, güvenilir OOXML dışa aktarım ve eksiksiz Türkçe yazım denetimi hedefler. Bu bölümdeki değerlendirmeler ölçüm verileriyle doğrulanmıştır.",
+            i
+        ));
+    }
+    let multi_line_article = article_lines.join("\r\n");
+
+    // Aktif paragraf TextEdit odaklıyken bile `Event::Paste` yakalanıp 34 ayrı paragrafa bölünmeli!
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    let paste_raw = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+        events: vec![egui::Event::Paste(multi_line_article.clone())],
+        ..Default::default()
+    };
+    let _ = ctx.run(paste_raw, |c| app.render_frame(c));
+    assert_eq!(app.doc.blocks.len(), 34, "W01: 34 satırlı metin 34 ayrı paragraf olmalı!");
+    assert_eq!(app.active_block, 33, "W01: İmleç son yapıştırılan paragrafta olmalı!");
+    assert_eq!(
+        app.active_cursor_char,
+        article_lines[33].chars().count(),
+        "W01: İmleç son paragrafın sonunda olmalı!"
+    );
+
+    // Satır 1'e Başlık 1 uygulamak YALNIZCA satır 1'i stillendirmeli (tüm makaleyi değil!)
+    app.active_block = 0;
+    app.apply_paragraph_named_style(anvilwrite_core::ParagraphStyle::Heading1);
+    assert_eq!(
+        app.doc.blocks[0].as_paragraph().unwrap().style,
+        anvilwrite_core::ParagraphStyle::Heading1
+    );
+    assert_eq!(
+        app.doc.blocks[1].as_paragraph().unwrap().style,
+        anvilwrite_core::ParagraphStyle::Normal,
+        "W01: Başlık 1 yalnızca 1. paragrafa uygulanmalı!"
+    );
+
+    // W08: 778+ sözcüklü 34 paragraflı makale en az 2 A4 sayfası olarak raporlanmalı!
+    let (page_map, total_pages) = app.doc.compute_block_page_map();
+    assert!(
+        total_pages >= 2,
+        "W08: 34 paragraflı (~780 sözcük) makale en az 2 sayfa göstermeli, gelen: {}",
+        total_pages
+    );
+    assert_eq!(page_map[0], 1);
+    assert!(*page_map.last().unwrap() >= 2);
+
+    // Tek Undo (Başlık 1 geri), 2. Undo (tüm 34 paragraflık yapıştırma tek adımda geri!)
+    app.undo();
+    assert_eq!(
+        app.doc.blocks[0].as_paragraph().unwrap().style,
+        anvilwrite_core::ParagraphStyle::Normal
+    );
+    app.undo();
+    assert_eq!(app.doc.blocks.len(), 1, "W01: Çok satırlı yapıştırma tek Undo adımında geri alınmalı!");
+
+    // Tercih kapatılınca (`Satır sonlarını koru`) tek paragraf içinde \n korunmalı
+    app.settings.paste_split_lines_as_paragraphs = false;
+    app.paste_text_into_active("Satır A\nSatır B");
+    assert_eq!(app.doc.blocks.len(), 1);
+    assert_eq!(app.doc.blocks[0].as_paragraph().unwrap().plain_text(), "Satır A\nSatır B");
+    app.settings.paste_split_lines_as_paragraphs = true;
+
+    // ── W02: PDF dışa aktarımında Unicode eksi (U+2212) asla düşmemeli ──
+    let pdf_path = dir.path().join("w02_app_minus.pdf");
+    app.new_document();
+    app.paste_text_into_active("Sonuç: −263.020,34 TL\nFormül: N = R(q × p × (1 − d))");
+    app.export_pdf_to_path(pdf_path.clone(), false).unwrap();
+    let pdf_lossy = String::from_utf8_lossy(&std::fs::read(&pdf_path).unwrap()).into_owned();
+    assert!(pdf_lossy.contains("-263.020,34 TL"), "W02: PDF eksi işareti kayboldu!");
+    assert!(pdf_lossy.contains("1 - d"), "W02: Formüldeki eksi işareti kayboldu!");
+
+    // ── W03: Ctrl+H metin silmemeli, Dosya sekmesinde Ctrl+F çalışmalı, Bul vurguları senkron olmalı ──
+    app.new_document();
+    app.doc.blocks[0]
+        .as_paragraph_mut()
+        .unwrap()
+        .set_plain_text_preserving_style("Bakiye 1200".to_string());
+    app.active_block = 0;
+    app.active_cursor_char = 11;
+    app.focus_block = Some(0);
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+
+    let ctrl_h_raw = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+        modifiers: egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        },
+        events: vec![
+            egui::Event::Key {
+                key: egui::Key::H,
+                physical_key: Some(egui::Key::H),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers {
+                    ctrl: true,
+                    command: true,
+                    ..Default::default()
+                },
+            },
+            egui::Event::Text("\x08".to_string()),
+        ],
+        ..Default::default()
+    };
+    let _ = ctx.run(ctrl_h_raw, |c| app.render_frame(c));
+    assert!(app.show_find_replace && app.find_replace_mode, "W03: Ctrl+H Bul ve Değiştir'i açmalı!");
+    assert_eq!(
+        app.doc.blocks[0].as_paragraph().unwrap().plain_text(),
+        "Bakiye 1200",
+        "W03: Ctrl+H asla '0' karakterini silmemeli!"
+    );
+
+    // Dosya (File) sekmesi aktifken Ctrl+F güvenilir şekilde Bul'u açmalı
+    app.show_find_replace = false;
+    app.active_tab = RibbonTab::File;
+    let ctrl_f_raw = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+        modifiers: egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        },
+        events: vec![egui::Event::Key {
+            key: egui::Key::F,
+            physical_key: Some(egui::Key::F),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            },
+        }],
+        ..Default::default()
+    };
+    let _ = ctx.run(ctrl_f_raw, |c| app.render_frame(c));
+    assert!(app.show_find_replace, "W03: Dosya sekmesinde Ctrl+F Bul panelini açmalı!");
+
+    // Tam sözcük / Büyük-küçük harf değişiminde search_matches hemen 0'a düşmeli
+    app.find_query = "Baki".to_string();
+    app.find_opts.whole_word = false;
+    app.refresh_search();
+    assert_eq!(app.search_matches.len(), 1);
+    app.find_opts.whole_word = true;
+    app.refresh_search();
+    assert!(
+        app.search_matches.is_empty(),
+        "W03: Tam sözcük etkinken kısmi eşleşme 0 olmalı (bayat sarı vurgu kalmamalı)!"
+    );
+    app.show_find_replace = false;
+
+    // ── W04 & W05: Çok yazarlı APA 7 / IEEE atıfları + otomatik metin içi güncelleme + .docx roundtrip ──
+    app.new_document();
+    app.doc.blocks[0]
+        .as_paragraph_mut()
+        .unwrap()
+        .set_plain_text_preserving_style("Akademik değerlendirme sonuçları".to_string());
+    let s1 = app.doc.add_source(
+        "Örnek, İ. ve Çelik, Ş.",
+        "2026",
+        "Ofis Denetimi",
+        "Bilim Yayınları",
+        "",
+    );
+    let _s2 = app.doc.add_source(
+        "Örnek, İ., Çelik, Ş. ve Kaya, M.",
+        "2026",
+        "Üç Yazarlı Çalışma",
+        "Bilim Yayınları",
+        "",
+    );
+    assert_eq!(
+        app.doc.sources[0].format_in_text(anvilwrite_core::CitationStyle::Apa7, 1),
+        "(Örnek & Çelik, 2026)"
+    );
+    assert_eq!(
+        app.doc.sources[1].format_in_text(anvilwrite_core::CitationStyle::Apa7, 2),
+        "(Örnek vd., 2026)"
+    );
+    let c1 = app.doc.insert_citation(0, s1).unwrap();
+    assert_eq!(c1, "(Örnek & Çelik, 2026)");
+    app.doc.insert_or_update_bibliography();
+    let (in_n, bib_n) = app.doc.set_citation_style_and_update(anvilwrite_core::CitationStyle::Ieee);
+    assert_eq!(in_n, 1, "W04: APA7 -> IEEE geçişi metin içi atıfı [1] yapmalı!");
+    assert_eq!(bib_n, 2);
+    assert!(
+        app.doc.blocks[0].as_paragraph().unwrap().plain_text().contains("[1]"),
+        "W04: Paragraftaki atıf [1] olarak güncellenmeliydi!"
+    );
+    let pid0 = app.doc.blocks[0].as_paragraph().unwrap().id;
+    app.doc.add_footnote(pid0, "Dipnot metni ayrı XML parçasında saklanır.".to_string());
+
+    let cite_docx = dir.path().join("w05_cite_fn.docx");
+    assert!(app.save_to_path(cite_docx.clone()));
+    let reloaded_doc = anvilwrite_io::open_document(&cite_docx).unwrap();
+    assert_eq!(reloaded_doc.sources.len(), 2);
+    assert_eq!(reloaded_doc.citation_style, anvilwrite_core::CitationStyle::Ieee);
+    assert_eq!(reloaded_doc.footnotes.len(), 1);
+
+    // ── W06 & W09: Kirli taslak koruma, belge-izole Undo (Ctrl+Z no-op) ve kirli sekme kapatma onayı ──
+    app.new_document();
+    app.doc.title = "Belge2".to_string();
+    app.paste_text_into_active("Kirli taslak metni kesinlikle korunmalı!");
+    assert!(app.active_tab_is_dirty());
+    let tabs_before_open = app.tabs.len();
+
+    // Kirli taslak aktifken diskten dosya açınca taslağı EZMEMELİ, YENİ SEKMERE açmalı!
+    app.open_path(cite_docx.clone());
+    assert_eq!(
+        app.tabs.len(),
+        tabs_before_open + 1,
+        "W06: Kirli sekme varken dosya açmak yeni sekme açmalı, taslağı ezmemeli!"
+    );
+    assert!(!app.active_tab_is_dirty(), "Yeni açılan dosya temiz başlamalı!");
+    assert!(!app.history.can_undo(), "W06: Yeni açılan dosyanın Undo geçmişi boş olmalı!");
+
+    // Yeni açılan dosyada Ctrl+Z TAMAMEN NO-OP olmalı (içeriği silmemeli!)
+    let words_opened = app.doc.compute_stats().words;
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    let ctrl_z_raw = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+        modifiers: egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        },
+        events: vec![egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: Some(egui::Key::Z),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            },
+        }],
+        ..Default::default()
+    };
+    let _ = ctx.run(ctrl_z_raw, |c| app.render_frame(c));
+    assert_eq!(
+        app.doc.compute_stats().words,
+        words_opened,
+        "W06: Yeni açılan belgede Ctrl+Z içeriği asla silmemeli!"
+    );
+
+    // W09: Kirli taslak sekmesini (`idx = 0`) kapatmaya çalışmak sessizce kapatmamalı, onay modalı açmalı!
+    let tab_count_before_close = app.tabs.len();
+    app.close_doc_tab(0);
+    assert_eq!(
+        app.pending_tab_close,
+        Some(0),
+        "W09: Kirli sekmede × tıklamak onay modalını açmalı!"
+    );
+    assert_eq!(
+        app.tabs.len(),
+        tab_count_before_close,
+        "W09: Onay verilmeden kirli sekme kapatılmamalı!"
+    );
+    // Modal başlığı ve çizimi sıfır hata vermeli
+    run_frame_at(&mut app, &ctx, Vec2::new(1360.0, 820.0));
+    assert!(app.telemetry.last_modal_rect.is_some());
+
+    // İptal (Esc) sekmeyi ve içeriğini korur
+    app.pending_tab_close = None;
+    app.switch_doc_tab(0);
+    assert!(
+        app.doc.to_plain_text().contains("Kirli taslak metni"),
+        "W06/W09: Kirli taslak metni bozulmadan korunmalı!"
+    );
+
+    // Kaydetmeden Kapat (`force_close_doc_tab`) sekmeyi kapatır ve eski durum mesajını temizler
+    app.status_message = "Eski sekmeye ait mesaj".to_string();
+    app.force_close_doc_tab(0);
+    assert!(
+        app.status_message.is_empty(),
+        "W09: Kapatılan sekmeye ait eski durum mesajı temizlenmeli!"
+    );
+
+    // ── W07: Türkçe Yazım Denetleyicisi Doğruluğu (Sayfa 47 tam 3 satırlık test) ──
+    let checker = anvilwrite_core::SpellChecker::new();
+    let audit_text = "Kuruş farkı sıfır oldu.\nKruuş farkı sıfr oldu.\nBu hesaplama liste üzerinden yapıldı.";
+    let issues = checker.check_text(audit_text);
+    let flagged_words: Vec<&str> = issues.iter().map(|(w, _, _, _)| w.as_str()).collect();
+    assert_eq!(
+        flagged_words,
+        vec!["Kruuş", "sıfr"],
+        "W07: Yalnızca 'Kruuş' ve 'sıfr' işaretlenmeliydi! İşaretlenenler: {:?}",
+        issues
+    );
+    assert!(
+        issues[0].3.iter().any(|s| s == "Kuruş"),
+        "W07: 'Kruuş' önerileri 'Kuruş' içermeli! öneriler={:?}",
+        issues[0].3
+    );
+    assert!(
+        issues[1].3.iter().any(|s| s == "sıfır"),
+        "W07: 'sıfr' önerileri 'sıfır' içermeli! öneriler={:?}",
+        issues[1].3
+    );
 }

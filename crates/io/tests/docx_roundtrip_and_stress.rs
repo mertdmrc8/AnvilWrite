@@ -1465,3 +1465,117 @@ fn test_v322_ms_word_created_docx_with_native_toc_opens_faithfully() {
         outline
     );
 }
+
+#[test]
+fn test_v390_w02_pdf_preserves_unicode_minus_and_math_signs() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf_path = dir.path().join("w02_unicode_minus_audit.pdf");
+
+    let mut doc = Document::new_blank("W02 Finansal Eksi İşareti", "Calibri", 11.0);
+    doc.blocks.clear();
+    doc.push_paragraph("Net Kâr: −263.020,34 TL", ParagraphStyle::Normal);
+    doc.push_paragraph("Fark: -120 ve 0", ParagraphStyle::Normal);
+    doc.push_paragraph("Formül: N = R(q × p × (1 − d))", ParagraphStyle::Normal);
+    doc.push_paragraph(
+        "Tipografi: a – b — ‘tek’ “çift” … ±5% • NBSP:\u{00A0}OK",
+        ParagraphStyle::Normal,
+    );
+
+    save_document(&doc, &pdf_path).expect("PDF yazımı başarısız");
+    let pdf_raw = std::fs::read(&pdf_path).unwrap();
+    let pdf_str = String::from_utf8_lossy(&pdf_raw);
+
+    assert!(
+        pdf_str.contains("-263.020,34 TL"),
+        "PDF akışı Unicode eksi işaretini (U+2212) düşürdü! stream={}",
+        pdf_str
+    );
+    assert!(
+        pdf_str.contains("-120") && pdf_str.contains("ve 0"),
+        "PDF akışı ASCII eksi/sıfır değerlerini korumalıydı!"
+    );
+    assert!(
+        pdf_str.contains("1 - d"),
+        "PDF akışı formüldeki `1 − d` eksi işaretini korumalıydı! stream={}",
+        pdf_str
+    );
+    assert!(
+        pdf_str.contains("\\327"),
+        "PDF akışı `×` (U+00D7 -> WinAnsi 0xD7 = \\327) işaretini korumalıydı!"
+    );
+    assert!(
+        pdf_str.contains("\\261"),
+        "PDF akışı `±` (U+00B1 -> WinAnsi 0xB1 = \\261) işaretini korumalıydı!"
+    );
+    assert!(
+        pdf_str.contains("\\226") && pdf_str.contains("\\227") && pdf_str.contains("\\225"),
+        "PDF akışı en-dash, em-dash ve bullet karakterlerini korumalıydı!"
+    );
+    assert!(
+        pdf_str.contains("NBSP: OK"),
+        "PDF akışı NBSP karakterini düşürmeden boşluk olarak yazmalıydı!"
+    );
+}
+
+#[test]
+fn test_v390_w05_docx_real_footnotes_xml_and_citations_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let docx_path = dir.path().join("w05_footnotes_citations.docx");
+
+    let mut doc = Document::new_blank("W05 Akademik Roundtrip", "Calibri", 11.0);
+    doc.blocks.clear();
+    let p0 = doc.push_paragraph("Giriş metni burada yer alır.", ParagraphStyle::Normal);
+    let sid = doc.add_source(
+        "Örnek, İ. ve Çelik, Ş.",
+        "2026",
+        "Türkçe Ofis Yazılımlarında Kalite",
+        "Bilişim Yayınları",
+        "https://example.org/qa",
+    );
+    let cite = doc.insert_citation(p0, sid).unwrap();
+    assert_eq!(cite, "(Örnek & Çelik, 2026)");
+    doc.insert_or_update_bibliography();
+    let (in_n, bib_n) = doc.set_citation_style_and_update(anvilwrite_core::CitationStyle::Ieee);
+    assert_eq!(in_n, 1);
+    assert_eq!(bib_n, 1);
+
+    let pid = doc.blocks[p0].as_paragraph().unwrap().id;
+    doc.add_footnote(pid, "Bu bir gerçek OOXML dipnot açıklamasıdır.".to_string());
+    let words_before = doc.compute_stats().words;
+
+    save_document(&doc, &docx_path).expect("DOCX yazımı başarısız");
+
+    // ZIP arşivinde gerçekten `word/footnotes.xml`, `word/_rels/document.xml.rels` ilişkisi,
+    // `[Content_Types].xml` kaydı ve `<w:footnoteReference` bulunduğunu doğrula!
+    let file = std::fs::File::open(&docx_path).unwrap();
+    let mut zip = zip::ZipArchive::new(file).unwrap();
+    let mut fn_xml = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("word/footnotes.xml").unwrap(), &mut fn_xml).unwrap();
+    assert!(fn_xml.contains("Bu bir gerçek OOXML dipnot açıklamasıdır."));
+    let mut doc_xml = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut doc_xml).unwrap();
+    assert!(doc_xml.contains(r#"<w:footnoteReference w:id="1"/>"#));
+    assert!(
+        !doc_xml.contains("Bu bir gerçek OOXML dipnot açıklamasıdır."),
+        "Dipnot metni gövde document.xml paragrafı olarak şişirilmemeli!"
+    );
+    let mut rels_xml = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("word/_rels/document.xml.rels").unwrap(), &mut rels_xml).unwrap();
+    assert!(rels_xml.contains("relationships/footnotes"));
+    let mut ct_xml = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("[Content_Types].xml").unwrap(), &mut ct_xml).unwrap();
+    assert!(ct_xml.contains("/word/footnotes.xml"));
+
+    // Yeniden açınca kaynaklar, atıf stili (IEEE), dipnotlar ve gövde kelime sayısı 100% korunmalı!
+    let reloaded = open_document(&docx_path).expect("DOCX yeniden açma başarısız");
+    assert_eq!(reloaded.sources.len(), 1);
+    assert_eq!(reloaded.sources[0].author, "Örnek, İ. ve Çelik, Ş.");
+    assert_eq!(reloaded.citation_style, anvilwrite_core::CitationStyle::Ieee);
+    assert_eq!(reloaded.footnotes.len(), 1);
+    assert_eq!(reloaded.footnotes[0].text, "Bu bir gerçek OOXML dipnot açıklamasıdır.");
+    assert_eq!(
+        reloaded.compute_stats().words,
+        words_before,
+        "Dipnot round-trip gövde sözcük sayısını şişirmemeli!"
+    );
+}

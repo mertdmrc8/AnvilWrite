@@ -2889,15 +2889,27 @@ impl Document {
                     y_acc += 18.0;
                 }
                 Block::Table(t) => {
-                    let block_h = (t.rows.len() as f32) * 32.0
-                        + if t.caption.is_empty() { 16.0 } else { 36.0 };
-                    if y_acc > 1.0 && y_acc + block_h > usable_h {
+                    let cap_h = if t.caption.is_empty() { 16.0 } else { 36.0 };
+                    let row_h = 29.5_f32;
+                    let block_h = (t.rows.len().max(1) as f32) * row_h + cap_h;
+                    if y_acc > 1.0 && y_acc + row_h + cap_h > usable_h {
                         advance_col_or_page(&mut page, &mut cur_col, &mut y_acc);
                     }
                     page_map.push(page);
-                    y_acc += block_h;
+                    y_acc += cap_h;
+                    for _ in 0..t.rows.len().max(1) {
+                        if y_acc + row_h > usable_h {
+                            advance_col_or_page(&mut page, &mut cur_col, &mut y_acc);
+                        }
+                        y_acc += row_h;
+                    }
+                    let _ = block_h;
                 }
                 Block::Image(im) => {
+                    if im.position_mode == ImagePositionMode::FreeFloating {
+                        page_map.push(page);
+                        continue;
+                    }
                     let block_h = im.height_pt * 1.33 + 28.0;
                     if y_acc > 1.0 && y_acc + block_h > usable_h {
                         advance_col_or_page(&mut page, &mut cur_col, &mut y_acc);
@@ -2946,25 +2958,65 @@ impl Document {
                     } else if num_cols > 1 && p.column_break_before && y_acc > 1.0 {
                         advance_col_or_page(&mut page, &mut cur_col, &mut y_acc);
                     }
-                    let chars = p.char_count();
-                    let font_px = p
+                    let font_pt = p
                         .runs
                         .iter()
                         .map(|r| r.style.font_size)
                         .fold(self.default_font_size, f32::max)
-                        * (96.0 / 72.0);
+                        .clamp(7.0, 48.0);
+                    let font_px = font_pt * crate::page::PX_PER_PT;
+                    let line_h = font_px * p.line_spacing.clamp(1.0, 2.8);
+                    let list_indent_pt = if p.list_kind != ListKind::None {
+                        16.0 * (p.list_level as f32 + 1.0)
+                    } else {
+                        0.0
+                    };
+                    let total_indent_px = (p.indent_left_pt + list_indent_pt) * crate::page::PX_PER_PT;
                     let chars_per_line =
-                        ((usable_w - p.indent_left_pt * 1.33).max(80.0) / (font_px * 0.52))
-                            .max(8.0);
-                    let lines = ((chars.max(1) as f32) / chars_per_line).ceil().max(1.0);
-                    let block_h = (p.space_before_pt + p.space_after_pt) * 1.33
-                        + lines * font_px * p.line_spacing.max(1.0);
-                    if y_acc > 1.0 && y_acc + block_h > usable_h {
+                        ((usable_w - total_indent_px).max(80.0) / (font_px * 0.50)).max(10.0);
+                    let plain = p.plain_text();
+                    let line_count: usize = if plain.is_empty() {
+                        1
+                    } else {
+                        plain
+                            .split('\n')
+                            .map(|seg| {
+                                let seg_chars = seg.chars().count();
+                                ((seg_chars.max(1) as f32) / chars_per_line).ceil().max(1.0) as usize
+                            })
+                            .sum::<usize>()
+                            .max(1)
+                    };
+
+                    y_acc += p.space_before_pt * crate::page::PX_PER_PT;
+                    if y_acc > 1.0 && y_acc + line_h > usable_h {
                         advance_col_or_page(&mut page, &mut cur_col, &mut y_acc);
                     }
                     page_map.push(page);
-                    y_acc += block_h;
+                    for _ in 0..line_count {
+                        if y_acc + line_h > usable_h && y_acc > 1.0 {
+                            advance_col_or_page(&mut page, &mut cur_col, &mut y_acc);
+                        }
+                        y_acc += line_h;
+                    }
+                    y_acc += p.space_after_pt * crate::page::PX_PER_PT;
                 }
+            }
+        }
+        // Dipnot ve sonnotların da A4/PDF ile uyumlu sayfa yüksekliği hesabı
+        if !self.footnotes.is_empty() {
+            let fn_h = 28.0 + (self.footnotes.len() as f32) * 16.0;
+            if y_acc > 1.0 && y_acc + fn_h > usable_h {
+                page += 1;
+                y_acc = fn_h;
+            } else {
+                y_acc += fn_h;
+            }
+        }
+        if !self.endnotes.is_empty() {
+            let en_h = 40.0 + (self.endnotes.len() as f32) * 16.0;
+            if y_acc > 1.0 && y_acc + en_h > usable_h {
+                page += 1;
             }
         }
         (page_map, page.max(1))
@@ -3258,6 +3310,88 @@ impl Document {
             return Some(cite_txt);
         }
         None
+    }
+
+    /// Belgenin atıf stilini (APA 7 ↔ IEEE) değiştirir ve tüm metin içi atıflar ile mevcut
+    /// KAYNAKÇA bölümünü otomatik olarak günceller. `(güncellenen_metin_ici_atif, güncellenen_kaynakca)` döndürür.
+    pub fn set_citation_style_and_update(&mut self, new_style: CitationStyle) -> (usize, usize) {
+        let old_style = self.citation_style;
+        let mut inline_updated = 0usize;
+
+        if old_style != new_style && !self.sources.is_empty() {
+            // Kaynakça başlığının indeksini bul (kaynakça satırlarının kendisini yanlışlıkla değiştirme)
+            let bib_start = self.blocks.iter().position(|b| {
+                b.as_paragraph()
+                    .map(|p| {
+                        let low = p
+                            .plain_text()
+                            .trim()
+                            .replace('İ', "i")
+                            .replace('I', "ı")
+                            .to_lowercase();
+                        low == "kaynakça" || low == "references"
+                    })
+                    .unwrap_or(false)
+            });
+
+            // Her kaynak için eski -> yeni metin içi atıf eşlemesi
+            let mut replacements: Vec<(Vec<String>, String)> = Vec::with_capacity(self.sources.len());
+            for (idx, src) in self.sources.iter().enumerate() {
+                let mut olds = vec![src.format_in_text(old_style, idx + 1)];
+                if old_style == CitationStyle::Apa7 {
+                    let legacy = src.legacy_single_author_apa7();
+                    if !olds.contains(&legacy) {
+                        olds.push(legacy);
+                    }
+                }
+                let target = src.format_in_text(new_style, idx + 1);
+                replacements.push((olds, target));
+            }
+
+            let limit = bib_start.unwrap_or(self.blocks.len());
+            for block in self.blocks.iter_mut().take(limit) {
+                if let Block::Paragraph(p) = block {
+                    for run in &mut p.runs {
+                        // IEEE -> APA dönüşümünde üst simge dipnot işaretlerine (`[1]`) dokunma!
+                        if old_style == CitationStyle::Ieee && run.style.superscript {
+                            continue;
+                        }
+                        for (olds, target) in &replacements {
+                            for old_pat in olds {
+                                if !old_pat.is_empty() && run.text.contains(old_pat.as_str()) {
+                                    let count = run.text.matches(old_pat.as_str()).count();
+                                    run.text = run.text.replace(old_pat.as_str(), target);
+                                    inline_updated += count;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        self.citation_style = new_style;
+
+        let has_bib = self.blocks.iter().any(|b| {
+            b.as_paragraph()
+                .map(|p| {
+                    let low = p
+                        .plain_text()
+                        .trim()
+                        .replace('İ', "i")
+                        .replace('I', "ı")
+                        .to_lowercase();
+                    low == "kaynakça" || low == "references"
+                })
+                .unwrap_or(false)
+        });
+        let bib_updated = if has_bib {
+            self.insert_or_update_bibliography()
+        } else {
+            0
+        };
+
+        (inline_updated, bib_updated)
     }
 
     /// `block_idx` konumundaki paragrafın gerçekten İçindekiler (TOC) tablosuna ait

@@ -261,6 +261,7 @@ pub struct AppSettings {
     pub auto_recover_minutes: u32,
     pub auto_format_as_you_type: bool,
     pub live_spellcheck: bool,
+    pub paste_split_lines_as_paragraphs: bool,
     pub recent_files: Vec<String>,
     #[serde(default)]
     pub custom_shortcuts: BTreeMap<String, String>,
@@ -287,6 +288,7 @@ impl Default for AppSettings {
             auto_recover_minutes: 5,
             auto_format_as_you_type: true,
             live_spellcheck: true,
+            paste_split_lines_as_paragraphs: true,
             recent_files: Vec::new(),
             custom_shortcuts: BTreeMap::new(),
             snippets: default_snippets(),

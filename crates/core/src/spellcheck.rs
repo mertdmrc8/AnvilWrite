@@ -118,15 +118,24 @@ impl SpellChecker {
             return false;
         }
 
-        // Sözlük dışı uzun kelimelerde yakın bir bilinen köke çok benziyorsa (mesafe == 1) şüpheli işaretle
-        if low.chars().count() >= 5 && self.find_close_match(&low, 1).is_some() {
+        // Sözlük dışı kelimelerde Damerau-Levenshtein (harf yer değiştirme dahil!) mesafe == 1 kontrolü:
+        // - 5+ harfli kelimelerde yakın bilinen köke mesafe == 1 ise (ör. "kruuş" -> "kuruş") hatalı işaretle!
+        // - 4 harfli kelimelerde Türkçe hece/ünsüz kümesi ihlali (ör. "sıfr" -> "sıfır") + yakın kök varsa hatalı işaretle!
+        let char_len = low.chars().count();
+        if char_len >= 5 && self.find_close_match(&low, 1).is_some() {
+            return false;
+        }
+        if char_len == 4
+            && has_suspicious_turkish_cluster(&low)
+            && self.find_close_match(&low, 1).is_some()
+        {
             return false;
         }
 
         true
     }
 
-    /// Hatalı sözcük için en iyi `max` düzeltme önerisini döndürür (Levenshtein uzaklığı <= 2).
+    /// Hatalı sözcük için en iyi `max` düzeltme önerisini döndürür (Damerau-Levenshtein uzaklığı <= 2).
     pub fn suggest(&self, word: &str, max: usize) -> Vec<String> {
         if max == 0 {
             return Vec::new();
@@ -143,20 +152,25 @@ impl SpellChecker {
             }
         }
 
-        let mut scored: Vec<(usize, &str)> = Vec::new();
+        let mut scored: Vec<(usize, usize, &str)> = Vec::new();
         let w_len = low.chars().count();
         for cand in self.known_roots.iter().chain(self.custom_words.iter()) {
             let c_len = cand.chars().count();
             if w_len.abs_diff(c_len) > 2 {
                 continue;
             }
-            let d = levenshtein_bounded(&low, cand, 2);
+            let d = damerau_levenshtein_bounded(&low, cand, 2);
             if d > 0 && d <= 2 {
-                scored.push((d, cand.as_str()));
+                let first_diff = usize::from(low.chars().next() != cand.chars().next());
+                scored.push((d, first_diff, cand.as_str()));
             }
         }
-        scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
-        for (_, cand) in scored {
+        scored.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(b.2))
+        });
+        for (_, _, cand) in scored {
             if out.len() >= max {
                 break;
             }
@@ -243,14 +257,16 @@ impl SpellChecker {
     fn strip_one_suffix_match(&self, low: &str) -> bool {
         const SUFFIXES: &[&str] = &[
             "lerinin", "larının", "lerden", "lardan", "lerde", "larda", "leri", "ları", "ler", "lar",
+            "laması", "lemesi", "lamak", "lemek", "lama", "leme", "landı", "lendi", "lanan", "lenen",
+            "ıldığı", "ildiği", "ulduğu", "üldüğü", "ıldı", "ildi", "uldu", "üldü", "ılan", "ilen",
             "inden", "ından", "undan", "ünden", "inde", "ında", "unde", "ünde", "inin", "ının",
-            "unun", "ünün", "daki", "deki", "taki", "teki", "ması", "mesi", "mak", "mek", "yor",
-            "iyor", "ıyor", "uyor", "üyor", "dir", "dır", "dur", "dür", "tir", "tır", "tur", "tür",
-            "lik", "lık", "luk", "lük", "siz", "sız", "suz", "süz", "sel", "sal", "den", "dan",
-            "ten", "tan", "yle", "yla", "ile", "nin", "nın", "nun", "nün", "de", "da", "te", "ta",
-            "in", "ın", "un", "ün", "li", "lı", "lu", "lü", "ci", "cı", "cu", "cü", "di", "dı",
-            "du", "dü", "ti", "tı", "tu", "tü", "si", "sı", "su", "sü", "ni", "nı", "nu", "nü",
-            "ye", "ya", "i", "ı", "u", "ü", "e", "a",
+            "unun", "ünün", "nden", "ndan", "daki", "deki", "taki", "teki", "ması", "mesi", "mak",
+            "mek", "yor", "iyor", "ıyor", "uyor", "üyor", "dir", "dır", "dur", "dür", "tir", "tır",
+            "tur", "tür", "lik", "lık", "luk", "lük", "siz", "sız", "suz", "süz", "sel", "sal",
+            "den", "dan", "ten", "tan", "yle", "yla", "ile", "nin", "nın", "nun", "nün", "de", "da",
+            "te", "ta", "in", "ın", "un", "ün", "li", "lı", "lu", "lü", "ci", "cı", "cu", "cü",
+            "di", "dı", "du", "dü", "ti", "tı", "tu", "tü", "si", "sı", "su", "sü", "ni", "nı",
+            "nu", "nü", "ma", "me", "ye", "ya", "i", "ı", "u", "ü", "e", "a", "n",
         ];
         for suf in SUFFIXES {
             if let Some(stem) = low.strip_suffix(suf) {
@@ -284,7 +300,9 @@ impl SpellChecker {
     fn find_close_match(&self, low: &str, max_dist: usize) -> Option<&str> {
         let len = low.chars().count();
         for cand in &self.known_roots {
-            if cand.chars().count().abs_diff(len) <= max_dist && levenshtein(low, cand) <= max_dist {
+            if cand.chars().count().abs_diff(len) <= max_dist
+                && damerau_levenshtein_bounded(low, cand, max_dist) <= max_dist
+            {
                 return Some(cand.as_str());
             }
         }
@@ -335,13 +353,61 @@ fn has_triple_repeat(s: &str) -> bool {
     false
 }
 
-fn levenshtein_bounded(a: &str, b: &str, max_dist: usize) -> usize {
+fn is_tr_vowel(c: char) -> bool {
+    matches!(c, 'a' | 'e' | 'ı' | 'i' | 'o' | 'ö' | 'u' | 'ü')
+}
+
+/// Türkçe ses bilgisi açısından olağandışı harf dizilimi (ör. ünlü düşmesiyle oluşan "sıfr",
+/// "türk" dışı son ünsüz kümeleri veya çift aynı ünlü) olup olmadığını kontrol eder.
+fn has_suspicious_turkish_cluster(low: &str) -> bool {
+    let chars: Vec<char> = low.chars().collect();
+    if chars.len() < 3 {
+        return false;
+    }
+    // Hiç ünlü yoksa belirgin yazım hatası
+    if !chars.iter().any(|&c| is_tr_vowel(c)) {
+        return true;
+    }
+    // Aynı ünlünün yan yana tekrarı ("kruuş", "saat" hariç)
+    for w in chars.windows(2) {
+        if w[0] == w[1] && is_tr_vowel(w[0]) && low != "saat" && low != "maas" && low != "maaş" {
+            return true;
+        }
+    }
+    // Türkçe sözcük sonunda olağandışı ünsüz çifti (ör. "sıfr" -> 'f'+'r', "fakr" -> 'k'+'r')
+    let n = chars.len();
+    let (c1, c2) = (chars[n - 2], chars[n - 1]);
+    if !is_tr_vowel(c1) && !is_tr_vowel(c2) {
+        // Geçerli Türkçe son ünsüz kümeleri: r/l/n/s/ş/y/f + sert ünsüz veya -rk, -rt, -nt, -nk, -lt, -lk, -lp, -st, -şt, -ft, -şk, -çt, -rs, -ns, -nz
+        let valid_tr_coda = matches!(
+            (c1, c2),
+            ('r', 'k' | 't' | 'p' | 'ç' | 's' | 'ş' | 'f' | 'h' | 'z' | 'm' | 'n' | 'd')
+                | ('l', 'k' | 't' | 'p' | 'ç' | 'f' | 'm' | 'h' | 'z')
+                | ('n', 'k' | 't' | 'ç' | 's' | 'ş' | 'z' | 'c' | 'd' | 'g')
+                | ('s', 't' | 'k' | 'p')
+                | ('ş', 't' | 'k')
+                | ('f', 't')
+                | ('y', 't' | 'k' | 'p' | 's' | 'ş' | 'n')
+                | ('k', 't' | 's')
+                | ('p', 't')
+                | ('m', 'p')
+        );
+        if !valid_tr_coda {
+            return true;
+        }
+    }
+    false
+}
+
+/// Damerau-Levenshtein (Optimal String Alignment) uzaklığı — komşu harf yer değiştirmesini (ör. "kruuş" <-> "kuruş") 1 sayar!
+fn damerau_levenshtein_bounded(a: &str, b: &str, max_dist: usize) -> usize {
     let ac: Vec<char> = a.chars().collect();
     let bc: Vec<char> = b.chars().collect();
     let (n, m) = (ac.len(), bc.len());
     if n.abs_diff(m) > max_dist {
         return max_dist + 1;
     }
+    let mut prev2 = vec![0usize; m + 1];
     let mut prev: Vec<usize> = (0..=m).collect();
     let mut cur = vec![0usize; m + 1];
     for i in 1..=n {
@@ -349,7 +415,10 @@ fn levenshtein_bounded(a: &str, b: &str, max_dist: usize) -> usize {
         let mut row_min = cur[0];
         for j in 1..=m {
             let cost = usize::from(ac[i - 1] != bc[j - 1]);
-            let v = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+            let mut v = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+            if i > 1 && j > 1 && ac[i - 1] == bc[j - 2] && ac[i - 2] == bc[j - 1] {
+                v = v.min(prev2[j - 2] + 1);
+            }
             cur[j] = v;
             if v < row_min {
                 row_min = v;
@@ -358,13 +427,10 @@ fn levenshtein_bounded(a: &str, b: &str, max_dist: usize) -> usize {
         if row_min > max_dist {
             return max_dist + 1;
         }
+        std::mem::swap(&mut prev2, &mut prev);
         std::mem::swap(&mut prev, &mut cur);
     }
     prev[m]
-}
-
-fn levenshtein(a: &str, b: &str) -> usize {
-    levenshtein_bounded(a, b, usize::MAX / 2)
 }
 
 /// Türkçe & İngilizce en sık yapılan yazım yanlışları → doğru biçimleri.
@@ -558,4 +624,27 @@ const BASE_WORDS_TR_EN: &[&str] = &[
     "yoğunluk", "yoklama", "yol", "yönetici", "yönetim", "yönetmelik", "yörünge", "yük", "yükümlülük", "yükseklik",
     "yürürlük", "yüzde", "yüzey", "zaman", "zam", "zarar", "zarf", "zemin", "zengin", "zihin",
     "zincir", "zirve", "ziyaret", "zorluk", "zorunlu",
+    // Temel sayılar, para birimleri, muhasebe/ofis/akademik çekimler ve sık kullanılan Türkçe sözcükler
+    "sıfır", "iki", "üç", "dört", "beş", "altı", "yedi", "sekiz", "dokuz", "on", "yirmi",
+    "otuz", "kırk", "elli", "altmış", "yetmiş", "seksen", "doksan", "yüz", "bin", "milyon",
+    "milyar", "trilyon", "birinci", "ikinci", "üçüncü", "çeyrek", "yarım", "buçuk",
+    "kuruş", "lira", "dolar", "avro", "euro", "sterlin", "tl", "usd", "eur", "gbp", "frank", "yen",
+    "hesaplama", "hesaplandı", "hesaplanan", "üzerinden", "üzerine", "üzeri", "altından",
+    "içinden", "dışından", "arasından", "yanında", "hakkında", "tarafından",
+    "oldu", "olur", "olmuş", "olacak", "olduğu", "olması", "olmayan", "olmaz",
+    "yapıldı", "yapılan", "yapılır", "yapılacak", "yapılmış", "yapılması", "yapıyor",
+    "edildi", "edilen", "edilir", "edilecek", "edilmiş", "edilmesi", "ediyor",
+    "alındı", "alınan", "verildi", "verilen", "bulundu", "bulunan", "görüldü", "görülen",
+    "belirtildi", "açıklandı", "kaydedildi", "eklendi", "silindi", "değiştirildi", "güncellendi",
+    "fiş", "bakiye", "iskonto", "kdv", "ötv", "stopaj", "matrah", "meblağ", "kur", "döviz",
+    "bilanço", "mizan", "yevmiye", "defter", "cari", "alacak", "çek", "havale", "eft",
+    "makbuz", "irsaliye", "sevkiyat", "tedarikçi", "maaş", "bordro", "avans", "taksit",
+    "net", "brüt", "kâr", "kar", "adet", "kilo", "gram", "metre", "litre",
+    "sonnot", "altbaşlık", "hizalama", "girinti", "aralık", "mali", "kuru", "kara", "sarı",
+    "yeşil", "kırmızı", "siyah", "beyaz", "gri", "turuncu", "mor",
+    "ocak", "şubat", "mart", "nisan", "mayıs", "haziran", "temmuz", "ağustos", "eylül",
+    "ekim", "kasım", "aralık", "pazartesi", "salı", "çarşamba", "perşembe", "cuma", "cumartesi",
+    "ben", "sen", "biz", "siz", "onlar", "kendi", "kimi", "bazı", "hiç", "hiçbir", "aynı",
+    "başka", "yalnız", "sadece", "ancak", "henüz", "artık", "şimdi", "burada", "orada",
+    "nasıl", "neden", "niçin", "hangi", "kaç", "nerede", "ne", "kim", "var", "yok", "değil",
 ];

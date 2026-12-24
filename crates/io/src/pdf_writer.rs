@@ -1382,10 +1382,12 @@ fn pdf_math_ascii_fallback(s: &str) -> String {
 }
 
 /// Türkçe UTF-8 metni özel WinAnsi + AGL Differences kodlamasına ve PDF kaçış dizilerine çevirir.
+/// Hiçbir matematik/işaret karakterini (özellikle `U+2212` `−` eksi işareti!) asla sessizce düşürmez.
 fn encode_pdf_tr_bytes(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 16);
     for c in s.chars() {
         let byte = match c {
+            // Türkçe özel harfler (Obj 3 /Differences tablosu + WinAnsi)
             'Ğ' => Some(129u8),
             'ğ' => Some(141u8),
             'Ş' => Some(143u8),
@@ -1398,24 +1400,139 @@ fn encode_pdf_tr_bytes(s: &str) -> String {
             'ö' => Some(0xF6),
             'Ü' => Some(0xDC),
             'ü' => Some(0xFC),
-            '•' => Some(0x95),
-            '—' => Some(0x97),
-            '–' => Some(0x96),
+            // Unicode eksi işareti (U+2212) ve tire türevleri -> kesin ASCII '-' (0x2D)!
+            '\u{2212}' | '\u{2010}' | '\u{2011}' | '\u{2012}' => {
+                out.push('-');
+                continue;
+            }
+            // WinAnsi tipografik tire, noktalama, para ve matematik sembolleri
+            '\u{2013}' => Some(0x96), // – EN DASH
+            '\u{2014}' => Some(0x97), // — EM DASH
+            '\u{2018}' => Some(0x91), // ‘ LEFT SINGLE QUOTATION MARK
+            '\u{2019}' => Some(0x92), // ’ RIGHT SINGLE QUOTATION MARK
+            '\u{201C}' => Some(0x93), // “ LEFT DOUBLE QUOTATION MARK
+            '\u{201D}' => Some(0x94), // ” RIGHT DOUBLE QUOTATION MARK
+            '\u{2022}' => Some(0x95), // • BULLET
+            '\u{2026}' => Some(0x85), // … HORIZONTAL ELLIPSIS
+            '\u{2030}' => Some(0x89), // ‰ PER MILLE SIGN
+            '\u{2122}' => Some(0x99), // ™ TRADE MARK SIGN
             '€' => Some(0x80),
-            '…' => {
-                out.push_str("...");
+            '\u{00D7}' => Some(0xD7), // × MULTIPLICATION SIGN
+            '\u{00F7}' => Some(0xF7), // ÷ DIVISION SIGN
+            '\u{00B1}' => Some(0xB1), // ± PLUS-MINUS SIGN
+            '\u{00B7}' => Some(0xB7), // · MIDDLE DOT
+            '\u{00A0}' => {
+                // NBSP -> temiz ASCII boşluk
+                out.push(' ');
                 continue;
             }
-            '‘' | '’' => {
-                out.push('\'');
-                continue;
-            }
-            '“' | '”' => {
-                out.push('"');
+            '\u{00AD}' => {
+                // Soft hyphen: 173 yuvası /dotlessi (ı) için ayrıldığından çakışmayı önle!
                 continue;
             }
             '₺' => {
                 out.push_str("TL");
+                continue;
+            }
+            // Yaygın matematik/karşılaştırma/ok sembolleri -> güvenli ASCII karşılık (asla boşlukla yutma!)
+            '≤' => {
+                out.push_str("<=");
+                continue;
+            }
+            '≥' => {
+                out.push_str(">=");
+                continue;
+            }
+            '≠' => {
+                out.push_str("!=");
+                continue;
+            }
+            '≈' => {
+                out.push_str("~=");
+                continue;
+            }
+            '→' => {
+                out.push_str("->");
+                continue;
+            }
+            '←' => {
+                out.push_str("<-");
+                continue;
+            }
+            '⇒' => {
+                out.push_str("=>");
+                continue;
+            }
+            '∞' => {
+                out.push_str("inf");
+                continue;
+            }
+            '√' => {
+                out.push_str("sqrt");
+                continue;
+            }
+            '∑' => {
+                out.push_str("SUM");
+                continue;
+            }
+            '∏' => {
+                out.push_str("PROD");
+                continue;
+            }
+            '∫' => {
+                out.push_str("INT");
+                continue;
+            }
+            'π' => {
+                out.push_str("pi");
+                continue;
+            }
+            'α' => {
+                out.push_str("alpha");
+                continue;
+            }
+            'β' => {
+                out.push_str("beta");
+                continue;
+            }
+            'γ' => {
+                out.push_str("gamma");
+                continue;
+            }
+            'δ' => {
+                out.push_str("delta");
+                continue;
+            }
+            'Δ' => {
+                out.push_str("Delta");
+                continue;
+            }
+            'ε' => {
+                out.push_str("eps");
+                continue;
+            }
+            'θ' => {
+                out.push_str("theta");
+                continue;
+            }
+            'λ' => {
+                out.push_str("lambda");
+                continue;
+            }
+            'μ' => {
+                out.push_str("mu");
+                continue;
+            }
+            'σ' => {
+                out.push_str("sigma");
+                continue;
+            }
+            'Σ' => {
+                out.push_str("Sigma");
+                continue;
+            }
+            'Ω' => {
+                out.push_str("Omega");
                 continue;
             }
             '(' => {
@@ -1434,7 +1551,7 @@ fn encode_pdf_tr_bytes(s: &str) -> String {
                 out.push(ch);
                 continue;
             }
-            ch if (ch as u32) >= 160 && (ch as u32) <= 255 => Some(ch as u8),
+            ch if (ch as u32) >= 161 && (ch as u32) <= 255 => Some(ch as u8),
             _ => Some(b' '),
         };
         if let Some(b) = byte {

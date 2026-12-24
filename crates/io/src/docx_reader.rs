@@ -6,16 +6,25 @@ use std::io::{Cursor, Read, Seek};
 use std::path::Path;
 
 use anvilwrite_core::{
-    Alignment, Block, ColorRgb, Document, DocumentComment, EquationBlock, ImageBlock,
-    ImageBorderStyle, ImagePositionMode, ListKind, Orientation, PageBorderStyle, PageMargins,
-    PageSetup, PageSize, Paragraph, ParagraphStyle, TableBlock, TableCell, TextRun, TextStyle,
-    PT_PER_MM, TWIPS_PER_PT,
+    Alignment, Block, CitationSource, CitationStyle, ColorRgb, Document, DocumentComment,
+    EquationBlock, Footnote, ImageBlock, ImageBorderStyle, ImagePositionMode, ListKind,
+    Orientation, PageBorderStyle, PageMargins, PageSetup, PageSize, Paragraph, ParagraphStyle,
+    TableBlock, TableCell, TextRun, TextStyle, PT_PER_MM, TWIPS_PER_PT,
 };
 use quick_xml::events::Event;
 use quick_xml::Reader;
+use serde::Deserialize;
 use zip::ZipArchive;
 
 use crate::IoError;
+
+#[derive(Deserialize)]
+struct AnvilBibliographyPart {
+    #[serde(default)]
+    citation_style: CitationStyle,
+    #[serde(default)]
+    sources: Vec<CitationSource>,
+}
 
 /// `.docx` arşivini okuyarak `anvilwrite_core::Document` yapısına dönüştürür.
 pub fn read_docx(path: &Path) -> Result<Document, IoError> {
@@ -110,19 +119,132 @@ fn read_docx_from_reader<R: Read + Seek>(
         }
     }
 
+    // 4c. Dipnotlar (`word/footnotes.xml`)
+    let footnotes_map = read_zip_string(&mut archive, "word/footnotes.xml")
+        .map(|x| parse_footnotes_xml(&x))
+        .unwrap_or_default();
+
     // 5. Ana gövde (`word/document.xml`)
     let doc_xml = read_zip_string(&mut archive, "word/document.xml")
         .ok_or_else(|| IoError::InvalidFormat("word/document.xml bulunamadı".to_string()))?;
 
-    parse_document_xml(&doc_xml, &rels, &numbering_map, &media_files, &mut doc)?;
+    let mut referenced_fn_ids: Vec<(u64, String)> = Vec::new();
+    parse_document_xml(
+        &doc_xml,
+        &rels,
+        &numbering_map,
+        &media_files,
+        &footnotes_map,
+        &mut referenced_fn_ids,
+        &mut doc,
+    )?;
+
+    // Dipnotları `doc.footnotes` listesine geri yükle (gövde paragraflarına taşmadan!)
+    if !referenced_fn_ids.is_empty() {
+        for (para_id, fn_id) in &referenced_fn_ids {
+            if let Some(fn_text) = footnotes_map.get(fn_id) {
+                let id = doc.alloc_id();
+                doc.footnotes.push(Footnote {
+                    id,
+                    paragraph_id: *para_id,
+                    text: fn_text.clone(),
+                });
+            }
+        }
+    } else if !footnotes_map.is_empty() {
+        let first_pid = doc
+            .blocks
+            .first()
+            .and_then(|b| b.as_paragraph())
+            .map(|p| p.id)
+            .unwrap_or(1);
+        let mut sorted: Vec<(i64, String)> = footnotes_map
+            .iter()
+            .filter_map(|(k, v)| k.parse::<i64>().ok().map(|n| (n, v.clone())))
+            .collect();
+        sorted.sort_by_key(|(n, _)| *n);
+        for (_, fn_text) in sorted {
+            let id = doc.alloc_id();
+            doc.footnotes.push(Footnote {
+                id,
+                paragraph_id: first_pid,
+                text: fn_text,
+            });
+        }
+    }
 
     // 6. Yorumlar (`word/comments.xml`)
     if let Some(comments_xml) = read_zip_string(&mut archive, "word/comments.xml") {
         parse_comments_xml(&comments_xml, &mut doc);
     }
 
+    // 7. Akademik kaynaklar ve atıf stili (`docProps/anvil_bibliography.json`)
+    if let Some(bib_json) = read_zip_string(&mut archive, "docProps/anvil_bibliography.json") {
+        if let Ok(part) = serde_json::from_str::<AnvilBibliographyPart>(&bib_json) {
+            doc.citation_style = part.citation_style;
+            let max_src_id = part.sources.iter().map(|s| s.id).max().unwrap_or(0);
+            doc.sources = part.sources;
+            while doc.alloc_id() <= max_src_id {}
+        }
+    }
+
     doc.ensure_non_empty();
     Ok(doc)
+}
+
+fn parse_footnotes_xml(xml: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut reader = Reader::from_str(xml);
+    let mut buf = Vec::new();
+    let mut cur_id: Option<String> = None;
+    let mut cur_text = String::new();
+    let mut in_t = false;
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => {
+                let tag = local_name_str(e.name().as_ref());
+                if tag == "footnote" {
+                    let fn_type = get_attr(&e, "type").unwrap_or_default();
+                    let fn_id = get_attr(&e, "id").unwrap_or_default();
+                    let is_special = fn_type == "separator"
+                        || fn_type == "continuationSeparator"
+                        || fn_id.parse::<i64>().map(|n| n <= 0).unwrap_or(true);
+                    if !is_special {
+                        cur_id = Some(fn_id);
+                        cur_text.clear();
+                    } else {
+                        cur_id = None;
+                    }
+                } else if tag == "t" && cur_id.is_some() {
+                    in_t = true;
+                }
+            }
+            Ok(Event::Text(t)) if in_t => {
+                if let Ok(s) = t.unescape() {
+                    cur_text.push_str(&s);
+                }
+            }
+            Ok(Event::End(e)) => {
+                let tag = local_name_str(e.name().as_ref());
+                if tag == "t" {
+                    in_t = false;
+                } else if tag == "footnote" {
+                    if let Some(id) = cur_id.take() {
+                        let cleaned = cur_text.trim().to_string();
+                        if !cleaned.is_empty() {
+                            map.insert(id, cleaned);
+                        }
+                    }
+                    cur_text.clear();
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    map
 }
 
 fn parse_comments_xml(xml: &str, doc: &mut Document) {
@@ -392,6 +514,8 @@ fn parse_document_xml(
     rels: &HashMap<String, String>,
     numbering_map: &HashMap<String, ListKind>,
     media_files: &HashMap<String, Vec<u8>>,
+    footnotes_map: &HashMap<String, String>,
+    referenced_fn_ids: &mut Vec<(u64, String)>,
     doc: &mut Document,
 ) -> Result<(), IoError> {
     let mut reader = Reader::from_str(xml);
@@ -675,6 +799,25 @@ fn parse_document_xml(
                         }
                     } else if tag == "tab" {
                         cur_run_text.push('\t');
+                    } else if tag == "footnoteReference" {
+                        if let Some(fn_id) = get_attr(&e, "id") {
+                            if footnotes_map.contains_key(&fn_id) {
+                                if let Some(p) = cur_para.as_mut() {
+                                    if !cur_run_text.is_empty() {
+                                        p.runs.push(TextRun::new(
+                                            std::mem::take(&mut cur_run_text),
+                                            cur_run_style.clone(),
+                                        ));
+                                    }
+                                    referenced_fn_ids.push((p.id, fn_id));
+                                    let num = referenced_fn_ids.len();
+                                    let mut fn_st = p.primary_style();
+                                    fn_st.superscript = true;
+                                    fn_st.color = Some(ColorRgb::WORD_BLUE);
+                                    p.runs.push(TextRun::new(format!("[{}]", num), fn_st));
+                                }
+                            }
+                        }
                     } else if tag == "extent" {
                         if let (Some(cx), Some(cy)) = (
                             get_attr(&e, "cx").and_then(|s| s.parse::<f64>().ok()),

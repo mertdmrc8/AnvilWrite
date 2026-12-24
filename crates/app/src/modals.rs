@@ -44,6 +44,7 @@ pub fn draw_all_modals(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     draw_feedback_modal(app, ctx);
     draw_update_modal(app, ctx);
     draw_autorecover_modal(app, ctx);
+    draw_tab_close_confirm_modal(app, ctx);
     draw_close_confirm_modal(app, ctx);
 }
 
@@ -62,11 +63,19 @@ fn draw_find_replace_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     }
     let pal = app.palette();
     let mut open = true;
-    egui::Window::new("Bul ve Değiştir (Ctrl+H)")
+    let title = if app.find_replace_mode {
+        "Bul ve Değiştir (Ctrl+H)"
+    } else {
+        "Bul (Ctrl+F)"
+    };
+    let default_x = (ctx.screen_rect().max.x - 404.0).max(16.0);
+    egui::Window::new(title)
+        .id(egui::Id::new("anvilwrite_find_replace_window"))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
-        .anchor(Align2::RIGHT_TOP, Vec2::new(-18.0, 134.0))
+        .movable(true)
+        .default_pos(Pos2::new(default_x, 134.0))
         .show(ctx, |ui| {
             ui.set_width(380.0);
             let mut changed = false;
@@ -76,7 +85,13 @@ fn draw_find_replace_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 .spacing([8.0, 6.0])
                 .show(ui, |ui| {
                     ui.label("Aranan:");
-                    let fr = ui.add(egui::TextEdit::singleline(&mut app.find_query).desired_width(276.0));
+                    let fr = ui.add(
+                        egui::TextEdit::singleline(&mut app.find_query).desired_width(276.0),
+                    );
+                    if app.find_focus_requested {
+                        fr.request_focus();
+                        app.find_focus_requested = false;
+                    }
                     changed |= fr.changed();
                     if fr.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         trigger_next = true;
@@ -1442,9 +1457,16 @@ fn draw_citation_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     if ui
                         .selectable_label(app.doc.citation_style == st, st.label_tr())
                         .clicked()
+                        && app.doc.citation_style != st
                     {
                         app.snapshot_before_edit();
-                        app.doc.citation_style = st;
+                        let (in_n, bib_n) = app.doc.set_citation_style_and_update(st);
+                        app.status_message = format!(
+                            "Atıf stili {} — {} metin içi atıf ve {} kaynakça güncellendi.",
+                            st.label_tr(),
+                            in_n,
+                            bib_n
+                        );
                     }
                 }
             });
@@ -4304,6 +4326,62 @@ fn draw_update_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     }
     if !open {
         app.update_dialog_open = false;
+    }
+}
+
+fn draw_tab_close_confirm_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
+    let Some(tab_idx) = app.pending_tab_close else {
+        return;
+    };
+    if tab_idx >= app.tabs.len() {
+        app.pending_tab_close = None;
+        return;
+    }
+    let pal = app.palette();
+    let tab_title = app.tab_display_title(tab_idx);
+    let resp = egui::Window::new("AnvilWrite — Sekmeyi Kapat")
+        .collapsible(false)
+        .resizable(false)
+        .auto_sized()
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.label(
+                egui::RichText::new(format!(
+                    "\"{}\" belgesindeki kaydedilmemiş değişiklikleri kaydetmek istiyor musunuz?",
+                    tab_title
+                ))
+                .font(bold_font(13.0)),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new("Kaydetmeden kapatırsanız son düzenlemeleriniz kaybolacaktır.")
+                    .color(pal.text_muted),
+            );
+            ui.add_space(12.0);
+            modal_footer_row(ui, |ui| {
+                if fluent_secondary_btn(ui, &pal, "İptal").clicked() {
+                    app.pending_tab_close = None;
+                }
+                if fluent_danger_btn(ui, &pal, "Kaydetmeden Kapat").clicked() {
+                    app.pending_tab_close = None;
+                    app.force_close_doc_tab(tab_idx);
+                }
+                if fluent_primary_btn(ui, &pal, "Kaydet").clicked() {
+                    if tab_idx != app.active_doc_tab {
+                        app.switch_doc_tab(tab_idx);
+                    }
+                    let saved = app.save_current();
+                    app.pending_tab_close = None;
+                    if saved {
+                        let cur = app.active_doc_tab;
+                        app.force_close_doc_tab(cur);
+                    }
+                }
+            });
+        });
+    if let Some(r) = resp {
+        app.telemetry.last_modal_rect = Some(r.response.rect);
     }
 }
 

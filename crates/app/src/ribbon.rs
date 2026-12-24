@@ -610,11 +610,51 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
         .map(|p| (p.alignment, p.list_kind, p.style));
 
     let mut rec = Vec::new();
-    // Pano grubu (AnvilGrid Pano grubuyla birebir 64px hiza!)
+    // Pano grubu (AnvilGrid Pano grubuyla birebir 64px hiza + Yapıştırma Seçenekleri menüsü!)
     ribbon_group(ui, pal, "Pano", &mut rec, |ui| {
-        if big_btn(ui, pal, IconKind::Paste, "Yapıştır", "", false, "Panodan Yapıştır (Ctrl+V)").clicked() {
-            app.paste_from_clipboard();
-        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 1.0;
+            let paste_resp = big_btn(
+                ui,
+                pal,
+                IconKind::Paste,
+                "Yapıştır",
+                "",
+                false,
+                "Panodan Yapıştır (Ctrl+V)",
+            );
+            if paste_resp.clicked() {
+                app.paste_from_clipboard();
+            }
+            let opt_active = app.active_popup == ActivePopup::PasteOptions;
+            let opt_resp = ui
+                .add(
+                    egui::Button::new(
+                        egui::RichText::new("▾")
+                            .font(bold_font(10.0))
+                            .color(pal.text_muted),
+                    )
+                    .fill(if opt_active {
+                        pal.btn_active_bg
+                    } else {
+                        Color32::TRANSPARENT
+                    })
+                    .stroke(if opt_active {
+                        Stroke::new(1.0_f32, pal.word_blue_bright)
+                    } else {
+                        Stroke::NONE
+                    })
+                    .corner_radius(CornerRadius::same(4))
+                    .min_size(Vec2::new(14.0, 62.0)),
+                )
+                .on_hover_text("Yapıştırma Seçenekleri (Satırları paragraf yap / Satır sonlarını koru)");
+            if opt_resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if opt_resp.clicked() || paste_resp.secondary_clicked() {
+                toggle_popup(app, ActivePopup::PasteOptions, paste_resp.rect);
+            }
+        });
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
             if small_row_btn(ui, pal, IconKind::Cut, "Kes", false, 108.0, "Kes (Ctrl+X)").clicked() {
@@ -1773,11 +1813,17 @@ fn draw_references_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalett
         .clicked()
         {
             app.snapshot_before_edit();
-            app.doc.citation_style = match app.doc.citation_style {
+            let next_style = match app.doc.citation_style {
                 CitationStyle::Apa7 => CitationStyle::Ieee,
                 CitationStyle::Ieee => CitationStyle::Apa7,
             };
-            app.status_message = format!("Atıf stili değiştirildi: {}", app.doc.citation_style.label_tr());
+            let (in_n, bib_n) = app.doc.set_citation_style_and_update(next_style);
+            app.status_message = format!(
+                "Atıf stili {} — {} metin içi atıf ve {} kaynakça güncellendi.",
+                next_style.label_tr(),
+                in_n,
+                bib_n
+            );
         }
     });
     ribbon_group(ui, pal, "Başlık Stilleri (Önizlemeli) ve Yer İşareti", &mut rec, |ui| {
@@ -3025,6 +3071,61 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         {
                             app.settings_cat = crate::app::SettingsCategory::Snippets;
                             app.show_settings = true;
+                            close_now = true;
+                        }
+                    }
+                    ActivePopup::PasteOptions => {
+                        ui.set_min_width(220.0);
+                        ui.label(
+                            egui::RichText::new("Yapıştırma Seçenekleri")
+                                .font(bold_font(11.5))
+                                .color(pal.text_primary),
+                        );
+                        ui.add_space(4.0);
+                        let p_btn = ui.add_sized(
+                            Vec2::new(216.0, 26.0),
+                            egui::Button::new(
+                                egui::RichText::new("Panodan Yapıştır (Ctrl+V)")
+                                    .font(bold_font(11.0)),
+                            ),
+                        );
+                        if p_btn.hovered() {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if p_btn.clicked() {
+                            app.paste_from_clipboard();
+                            close_now = true;
+                        }
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new("Çok satırlı yapıştırma davranışı:")
+                                .font(regular_font(10.5))
+                                .color(pal.text_muted),
+                        );
+                        ui.add_space(2.0);
+                        let split_on = app.settings.paste_split_lines_as_paragraphs;
+                        let r1 = ui.selectable_label(split_on, "Satırları paragraf yap (Önerilen)");
+                        if r1.hovered() {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if r1.clicked() {
+                            app.settings.paste_split_lines_as_paragraphs = true;
+                            app.settings.save();
+                            app.status_message =
+                                "Yapıştırma tercihi: Satırları paragraf yap.".to_string();
+                            close_now = true;
+                        }
+                        let r2 = ui.selectable_label(!split_on, "Satır sonlarını koru (Tek paragraf)");
+                        if r2.hovered() {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if r2.clicked() {
+                            app.settings.paste_split_lines_as_paragraphs = false;
+                            app.settings.save();
+                            app.status_message =
+                                "Yapıştırma tercihi: Satır sonlarını koru.".to_string();
                             close_now = true;
                         }
                     }

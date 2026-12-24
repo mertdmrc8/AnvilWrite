@@ -52,23 +52,45 @@ pub struct CitationSource {
 }
 
 impl CitationSource {
-    /// Metin içi atıf biçimini döndürür: APA `(Demirci, 2026)` veya IEEE `[1]`.
+    /// Metin içi atıf biçimini döndürür:
+    /// - APA 7: 1 yazar `(Demirci, 2026)`, 2 yazar `(Örnek & Çelik, 2026)`,
+    ///   3+ yazar `(Örnek vd., 2026)` (Türkçe) veya `(Smith et al., 2026)` (İngilizce).
+    /// - IEEE: `[1]`.
     pub fn format_in_text(&self, style: CitationStyle, index_1based: usize) -> String {
         match style {
             CitationStyle::Apa7 => {
-                let surname = self
-                    .author
-                    .split(',')
-                    .next()
-                    .unwrap_or(&self.author)
-                    .split_whitespace()
-                    .last()
-                    .unwrap_or(&self.author)
-                    .trim();
-                format!("({}, {})", surname, self.year.trim())
+                let surnames = parse_author_surnames(&self.author);
+                let year = self.year.trim();
+                match surnames.len() {
+                    0 => format!("({}, {})", self.author.trim(), year),
+                    1 => format!("({}, {})", surnames[0], year),
+                    2 => format!("({} & {}, {})", surnames[0], surnames[1], year),
+                    _ => {
+                        let is_english_and = self.author.to_ascii_lowercase().contains(" and ")
+                            && !self.author.contains(" ve ")
+                            && !has_turkish_diacritics(&self.author)
+                            && !has_turkish_diacritics(&self.title);
+                        let et_al = if is_english_and { "et al." } else { "vd." };
+                        format!("({} {}, {})", surnames[0], et_al, year)
+                    }
+                }
             }
             CitationStyle::Ieee => format!("[{}]", index_1based),
         }
+    }
+
+    /// Eski tek-yazarlı APA 7 biçimi (geriye dönük stil dönüşümü eşleştirmesi için).
+    pub fn legacy_single_author_apa7(&self) -> String {
+        let surname = self
+            .author
+            .split(',')
+            .next()
+            .unwrap_or(&self.author)
+            .split_whitespace()
+            .last()
+            .unwrap_or(&self.author)
+            .trim();
+        format!("({}, {})", surname, self.year.trim())
     }
 
     /// Kaynakça satırını seçilen akademik kurala göre biçimlendirir.
@@ -98,6 +120,91 @@ impl CitationSource {
             ),
         }
     }
+}
+
+fn has_turkish_diacritics(s: &str) -> bool {
+    s.chars().any(|c| {
+        matches!(
+            c,
+            'ç' | 'Ç' | 'ğ' | 'Ğ' | 'ı' | 'İ' | 'ö' | 'Ö' | 'ş' | 'Ş' | 'ü' | 'Ü'
+        )
+    })
+}
+
+/// Çoklu yazar dizelerini (`"Örnek, İ. ve Çelik, Ş."`, `"A, B. & C, D."`, `"A, B.; C, D.; E, F."`,
+/// `"Örnek, İ., Çelik, Ş., & Kaya, M."`) bireysel soyad listesine ayrıştırır.
+pub fn parse_author_surnames(author: &str) -> Vec<String> {
+    let trimmed = author.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+
+    // 1. Önce `;`, ` & `, ` ve `, ` and ` ayırıcılarıyla kabaca parçala
+    let mut raw_parts: Vec<String> = Vec::new();
+    for semi in trimmed.split(';') {
+        // Büyük/küçük harf duyarsız " ve " ve " and " + " & " ayırıcıları
+        let mut cur = String::new();
+        let chars: Vec<char> = semi.chars().collect();
+        let mut i = 0usize;
+        while i < chars.len() {
+            let rem: String = chars[i..].iter().collect();
+            let rem_low = rem.to_lowercase();
+            if rem_low.starts_with(" ve ") {
+                raw_parts.push(std::mem::take(&mut cur));
+                i += 4;
+            } else if rem_low.starts_with(" and ") {
+                raw_parts.push(std::mem::take(&mut cur));
+                i += 5;
+            } else if rem.starts_with(" & ") {
+                raw_parts.push(std::mem::take(&mut cur));
+                i += 3;
+            } else if chars[i] == '&' {
+                raw_parts.push(std::mem::take(&mut cur));
+                i += 1;
+            } else {
+                cur.push(chars[i]);
+                i += 1;
+            }
+        }
+        if !cur.trim().is_empty() {
+            raw_parts.push(cur);
+        }
+    }
+
+    // 2. APA virgüllü çoklu yazarları (`"Örnek, İ., Çelik, Ş."`) `., ` sınırından böl
+    let mut individual: Vec<String> = Vec::new();
+    for part in raw_parts {
+        let mut sub = part.as_str();
+        while let Some(pos) = sub.find(".,") {
+            let left = &sub[..pos + 1];
+            if !left.trim().is_empty() {
+                individual.push(left.trim().to_string());
+            }
+            sub = sub[pos + 2..].trim_start();
+        }
+        let tail = sub.trim().trim_matches(',').trim();
+        if !tail.is_empty() {
+            individual.push(tail.to_string());
+        }
+    }
+
+    // 3. Her yazardan soyadını çıkar (`"Soyad, İ."` -> `"Soyad"`, `"Ad Soyad"` -> `"Soyad"`)
+    let mut surnames = Vec::with_capacity(individual.len());
+    for entry in individual {
+        let cleaned = entry.trim().trim_matches(',').trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        let surname = if let Some((before_comma, _)) = cleaned.split_once(',') {
+            before_comma.trim()
+        } else {
+            cleaned.split_whitespace().last().unwrap_or(cleaned).trim()
+        };
+        if !surname.is_empty() {
+            surnames.push(surname.to_string());
+        }
+    }
+    surnames
 }
 
 /// Belge içi yer işareti (Bookmark).

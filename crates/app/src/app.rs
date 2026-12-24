@@ -177,6 +177,7 @@ pub enum ActivePopup {
     EquationPicker,
     SnippetsPicker,
     ShapePicker,
+    PasteOptions,
 }
 
 /// MS Word 365 Görünüm Modları.
@@ -208,6 +209,8 @@ pub struct DocumentTab {
     pub is_dirty: bool,
     pub stats: DocumentStats,
     pub active_block: usize,
+    pub active_cursor_char: usize,
+    pub doc_session_id: u64,
 }
 
 impl DocumentTab {
@@ -292,6 +295,8 @@ pub struct AnvilWriteApp {
 
     // Modallar & bağlam menüsü
     pub show_find_replace: bool,
+    pub find_replace_mode: bool,
+    pub find_focus_requested: bool,
     pub find_query: String,
     pub replace_query: String,
     pub find_opts: FindReplaceOptions,
@@ -365,11 +370,14 @@ pub struct AnvilWriteApp {
     // Çoklu sekme ve gömülü görsel GPU doku önbelleği: (img_id, flip_h, flip_v, rot_deg)
     pub tabs: Vec<DocumentTab>,
     pub active_doc_tab: usize,
+    pub doc_session_id: u64,
+    pub next_doc_session_id: u64,
     pub image_textures: HashMap<(u64, bool, bool, u16), egui::TextureHandle>,
 
     pub show_settings: bool,
     pub settings_cat: SettingsCategory,
     pub show_close_confirm: bool,
+    pub pending_tab_close: Option<usize>,
     pub allow_close: bool,
 
     pub context_menu_pos: Option<Pos2>,
@@ -476,6 +484,8 @@ impl AnvilWriteApp {
             settings,
             font_mgr,
             show_find_replace: false,
+            find_replace_mode: false,
+            find_focus_requested: false,
             find_query: String::new(),
             replace_query: String::new(),
             find_opts: FindReplaceOptions::default(),
@@ -546,10 +556,13 @@ impl AnvilWriteApp {
             hyperlink_label: String::new(),
             tabs: Vec::new(),
             active_doc_tab: 0,
+            doc_session_id: 1,
+            next_doc_session_id: 2,
             image_textures: HashMap::new(),
             show_settings: false,
             settings_cat: SettingsCategory::General,
             show_close_confirm: false,
+            pending_tab_close: None,
             allow_close: false,
             context_menu_pos: None,
             context_menu_block: 0,
@@ -597,11 +610,69 @@ impl AnvilWriteApp {
             is_dirty: false,
             stats: DocumentStats::default(),
             active_block: 0,
+            active_cursor_char: 0,
+            doc_session_id: 0,
         });
         if app.settings.auto_check_updates && !cfg!(test) {
             app.trigger_update_check(ctx, false);
         }
         app
+    }
+
+    pub fn alloc_doc_session_id(&mut self) -> u64 {
+        let id = self.next_doc_session_id;
+        self.next_doc_session_id = self.next_doc_session_id.saturating_add(1);
+        id
+    }
+
+    /// Yalnızca aktif sekmede kaydedilmemiş değişiklik olup olmadığını döndürür.
+    pub fn active_tab_is_dirty(&self) -> bool {
+        if !self.is_dirty {
+            return false;
+        }
+        if self.file_path.is_none()
+            && self.doc.blocks.len() == 1
+            && self
+                .doc
+                .blocks
+                .first()
+                .and_then(|b| b.as_paragraph())
+                .map(|p| p.is_empty())
+                .unwrap_or(false)
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Verilen sekmenin kaydedilmemiş değişikliği olup olmadığını döndürür.
+    pub fn is_tab_dirty(&self, idx: usize) -> bool {
+        if idx == self.active_doc_tab {
+            self.active_tab_is_dirty()
+        } else {
+            self.tabs.get(idx).map(|t| t.is_dirty).unwrap_or(false)
+        }
+    }
+
+    /// Verilen sekmenin görünen dosya/belge başlığını döndürür (`*` işaretsiz).
+    pub fn tab_display_title(&self, idx: usize) -> String {
+        if idx == self.active_doc_tab {
+            self.file_path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .unwrap_or(&self.doc.title)
+                .to_string()
+        } else if let Some(t) = self.tabs.get(idx) {
+            t.file_path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .unwrap_or(&t.doc.title)
+                .to_string()
+        } else {
+            "Belge".to_string()
+        }
     }
 
     /// Herhangi bir modal veya açılır iletişim kutusu açıksa `true` döndürür.
@@ -632,6 +703,7 @@ impl AnvilWriteApp {
             || self.show_password_save_modal
             || self.pending_encrypted_path.is_some()
             || self.show_close_confirm
+            || self.pending_tab_close.is_some()
             || self.update_dialog_open
             || self.show_feedback_modal
     }
@@ -652,7 +724,7 @@ impl AnvilWriteApp {
         self.print_preview_page = 0;
     }
 
-    /// Belge sekmesini değiştirir (sıfır kopyalama `std::mem::swap`).
+    /// Belge sekmesini değiştirir (sıfır kopyalama `std::mem::swap`, imleç ve Undo geçmişi korunur).
     pub fn switch_doc_tab(&mut self, target_idx: usize) {
         if target_idx == self.active_doc_tab || target_idx >= self.tabs.len() {
             return;
@@ -661,9 +733,16 @@ impl AnvilWriteApp {
         self.park_active_into(cur);
         self.unpack_tab_into_active(target_idx);
         self.active_doc_tab = target_idx;
+        let saved_cursor = self.active_cursor_char;
         self.reset_doc_transient_state();
+        self.active_cursor_char = saved_cursor;
         self.stats_dirty = true;
         self.focus_block = Some(self.active_block);
+        // Eski sekmeden kalan durum mesajlarını temizle!
+        self.status_message.clear();
+        if self.show_find_replace {
+            self.refresh_search();
+        }
     }
 
     fn park_active_into(&mut self, slot: usize) {
@@ -674,6 +753,8 @@ impl AnvilWriteApp {
             tab.is_dirty = self.is_dirty;
             tab.stats = self.stats;
             tab.active_block = self.active_block;
+            tab.active_cursor_char = self.active_cursor_char;
+            tab.doc_session_id = self.doc_session_id;
         }
     }
 
@@ -685,6 +766,8 @@ impl AnvilWriteApp {
             self.is_dirty = tab.is_dirty;
             self.stats = tab.stats;
             self.active_block = tab.active_block;
+            self.active_cursor_char = tab.active_cursor_char;
+            self.doc_session_id = tab.doc_session_id;
         }
     }
 
@@ -701,6 +784,7 @@ impl AnvilWriteApp {
         doc.author = self.settings.author_name.clone();
         doc.page_setup.size = self.settings.default_page_size;
         let stats = doc.compute_stats();
+        let new_session = self.alloc_doc_session_id();
         self.tabs.push(DocumentTab {
             doc: Document::default(),
             file_path: None,
@@ -708,6 +792,8 @@ impl AnvilWriteApp {
             is_dirty: false,
             stats,
             active_block: 0,
+            active_cursor_char: 0,
+            doc_session_id: 0,
         });
         self.active_doc_tab = self.tabs.len() - 1;
         self.doc = doc;
@@ -717,6 +803,7 @@ impl AnvilWriteApp {
         self.stats = stats;
         self.stats_dirty = false;
         self.active_block = 0;
+        self.doc_session_id = new_session;
         self.reset_doc_transient_state();
         self.focus_block = Some(0);
         self.status_message = format!("Yeni sekme açıldı (Belge{}).", n);
@@ -754,7 +841,8 @@ impl AnvilWriteApp {
         self.doc = doc;
         self.doc.page_setup.size = self.settings.default_page_size;
         self.file_path = None;
-        self.history.clear();
+        self.history = UndoHistory::default();
+        self.doc_session_id = self.alloc_doc_session_id();
         // Şablon yeni açıldığında kullanıcı henüz değişiklik yapmadığı için temiz başlar!
         self.is_dirty = false;
         self.reset_doc_transient_state();
@@ -764,13 +852,29 @@ impl AnvilWriteApp {
         self.status_message = format!("Şablon yüklendi: {}", tpl.label_tr());
     }
 
-    /// Belge sekmesini kapatır; son sekme kapatılırsa yeni boş belge oluşturur (`Ctrl+W`).
+    /// Belge sekmesini kapatma isteği: sekmede kaydedilmemiş değişiklik varsa onay penceresi açar (`×` / `Ctrl+W`).
     pub fn close_doc_tab(&mut self, idx: usize) {
         if idx >= self.tabs.len() {
             return;
         }
+        if self.is_tab_dirty(idx) {
+            self.pending_tab_close = Some(idx);
+            return;
+        }
+        self.force_close_doc_tab(idx);
+    }
+
+    /// Belge sekmesini onay sormadan doğrudan kapatır ve kapatılan sekmeye ait eski durum mesajlarını temizler.
+    pub fn force_close_doc_tab(&mut self, idx: usize) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        if self.pending_tab_close == Some(idx) {
+            self.pending_tab_close = None;
+        }
         if self.tabs.len() <= 1 {
             self.new_document();
+            self.status_message.clear();
             return;
         }
         if idx == self.active_doc_tab {
@@ -778,7 +882,9 @@ impl AnvilWriteApp {
             let next_idx = idx.min(self.tabs.len() - 1);
             self.active_doc_tab = next_idx;
             self.unpack_tab_into_active(next_idx);
+            let saved_cursor = self.active_cursor_char;
             self.reset_doc_transient_state();
+            self.active_cursor_char = saved_cursor;
             self.stats_dirty = true;
             self.focus_block = Some(self.active_block);
         } else {
@@ -786,6 +892,11 @@ impl AnvilWriteApp {
             if idx < self.active_doc_tab {
                 self.active_doc_tab -= 1;
             }
+        }
+        // Kapatılan sekmeden kalan eski durum çubuğu iletisini temizle!
+        self.status_message.clear();
+        if self.show_find_replace {
+            self.refresh_search();
         }
     }
 
@@ -1387,7 +1498,8 @@ impl AnvilWriteApp {
         doc.page_setup.size = self.settings.default_page_size;
         self.doc = doc;
         self.file_path = None;
-        self.history.clear();
+        self.history = UndoHistory::default();
+        self.doc_session_id = self.alloc_doc_session_id();
         self.is_dirty = false;
         self.reset_doc_transient_state();
         self.active_block = 0;
@@ -1431,9 +1543,14 @@ impl AnvilWriteApp {
         let t0 = Instant::now();
         match open_document(&path) {
             Ok(doc) => {
+                // Aktif sekmede kaydedilmemiş değişiklik varsa taslağı ASLA ezme — yeni sekmede aç!
+                if self.active_tab_is_dirty() {
+                    self.open_new_tab();
+                }
                 self.doc = doc;
                 self.file_path = Some(path.clone());
-                self.history.clear();
+                self.history = UndoHistory::default();
+                self.doc_session_id = self.alloc_doc_session_id();
                 self.is_dirty = false;
                 self.reset_doc_transient_state();
                 self.active_block = 0;
@@ -1462,9 +1579,13 @@ impl AnvilWriteApp {
         let t0 = Instant::now();
         match anvilwrite_io::open_encrypted_docx(&path, password) {
             Ok(doc) => {
+                if self.active_tab_is_dirty() {
+                    self.open_new_tab();
+                }
                 self.doc = doc;
                 self.file_path = Some(path.clone());
-                self.history.clear();
+                self.history = UndoHistory::default();
+                self.doc_session_id = self.alloc_doc_session_id();
                 self.is_dirty = false;
                 self.reset_doc_transient_state();
                 self.active_block = 0;
@@ -2615,6 +2736,8 @@ impl AnvilWriteApp {
     }
 
     /// Metni (veya yapıştırılan bir yerel görsel dosya yolunu) aktif paragrafa yapıştırır.
+    /// `paste_split_lines_as_paragraphs == true` (varsayılan) iken çok satırlı metinleri
+    /// tek Undo adımında ayrı `Block::Paragraph` öğelerine böler.
     pub fn paste_text_into_active(&mut self, text: &str) {
         if text.is_empty() {
             return;
@@ -2631,10 +2754,71 @@ impl AnvilWriteApp {
             return;
         }
         self.snapshot_before_edit();
-        let norm = text.replace("\r\n", "\n");
+        let norm = text.replace("\r\n", "\n").replace('\r', "\n");
+
+        // Kullanıcı "Satır sonlarını koru" tercihini seçtiyse tek paragraf içine `\n` olarak yapıştır.
+        if !self.settings.paste_split_lines_as_paragraphs || !norm.contains('\n') {
+            let final_cursor_char = if let Some(p) = self
+                .doc
+                .blocks
+                .get_mut(self.active_block)
+                .and_then(|b| b.as_paragraph_mut())
+            {
+                let cur_chars: Vec<char> = p.plain_text().chars().collect();
+                let len = cur_chars.len();
+                let (sel_start, sel_end) = match self.active_selection {
+                    Some((a, b)) => {
+                        let lo = a.min(b).min(len);
+                        let hi = a.max(b).min(len);
+                        (lo, hi)
+                    }
+                    None => {
+                        let c = self.active_cursor_char.min(len);
+                        (c, c)
+                    }
+                };
+                let left_str: String = cur_chars[..sel_start].iter().collect();
+                let right_str: String = cur_chars[sel_end..].iter().collect();
+                let mut combined =
+                    String::with_capacity(left_str.len() + norm.len() + right_str.len());
+                combined.push_str(&left_str);
+                combined.push_str(&norm);
+                combined.push_str(&right_str);
+                p.set_plain_text_preserving_style(combined);
+                sel_start + norm.chars().count()
+            } else {
+                let next = self.doc.insert_paragraph_after(self.active_block, false);
+                if let Some(p) = self.doc.blocks[next].as_paragraph_mut() {
+                    p.set_plain_text_preserving_style(norm.clone());
+                }
+                self.active_block = next;
+                norm.chars().count()
+            };
+            self.active_cursor_char = final_cursor_char;
+            self.active_selection = None;
+            self.focus_block = Some(self.active_block);
+            self.status_message = "Pano içeriği yapıştırıldı.".to_string();
+            return;
+        }
+
+        // Çok satırlı metni ayrı paragraflara böl (aktif paragrafın temel stilini koruyarak, tek Undo adımında!)
         let parts: Vec<&str> = norm.split('\n').collect();
         let mut trailing_right: Option<String> = None;
         let mut final_cursor_char = 0usize;
+        let active_meta = self
+            .doc
+            .blocks
+            .get(self.active_block)
+            .and_then(|b| b.as_paragraph())
+            .map(|p| {
+                (
+                    p.primary_style(),
+                    p.alignment,
+                    p.line_spacing,
+                    p.space_after_pt,
+                    p.indent_left_pt,
+                )
+            });
 
         if let Some(first) = parts.first() {
             if let Some(p) = self
@@ -2658,20 +2842,11 @@ impl AnvilWriteApp {
                 };
                 let left_str: String = cur_chars[..sel_start].iter().collect();
                 let right_str: String = cur_chars[sel_end..].iter().collect();
-                if parts.len() == 1 {
-                    let mut combined = String::with_capacity(left_str.len() + first.len() + right_str.len());
-                    combined.push_str(&left_str);
-                    combined.push_str(first);
-                    combined.push_str(&right_str);
-                    p.set_plain_text_preserving_style(combined);
-                    final_cursor_char = sel_start + first.chars().count();
-                } else {
-                    let mut combined = String::with_capacity(left_str.len() + first.len());
-                    combined.push_str(&left_str);
-                    combined.push_str(first);
-                    p.set_plain_text_preserving_style(combined);
-                    trailing_right = Some(right_str);
-                }
+                let mut combined = String::with_capacity(left_str.len() + first.len());
+                combined.push_str(&left_str);
+                combined.push_str(first);
+                p.set_plain_text_preserving_style(combined);
+                trailing_right = Some(right_str);
             } else {
                 let next = self.doc.insert_paragraph_after(self.active_block, false);
                 if let Some(p) = self.doc.blocks[next].as_paragraph_mut() {
@@ -2686,6 +2861,13 @@ impl AnvilWriteApp {
         for (i, line) in parts.iter().skip(1).enumerate() {
             cursor = self.doc.insert_paragraph_after(cursor, false);
             if let Some(p) = self.doc.blocks[cursor].as_paragraph_mut() {
+                if let Some((ref base_st, align, line_sp, space_after, indent_l)) = active_meta {
+                    p.alignment = align;
+                    p.line_spacing = line_sp;
+                    p.space_after_pt = space_after;
+                    p.indent_left_pt = indent_l;
+                    p.apply_style_all(|st| *st = base_st.clone());
+                }
                 if i + 1 == tail_len {
                     let mut last_line = (*line).to_string();
                     final_cursor_char = last_line.chars().count();
@@ -2702,7 +2884,7 @@ impl AnvilWriteApp {
         self.active_cursor_char = final_cursor_char;
         self.active_selection = None;
         self.focus_block = Some(cursor);
-        self.status_message = "Pano içeriği yapıştırıldı.".to_string();
+        self.status_message = format!("{} paragraf olarak yapıştırıldı.", parts.len());
     }
 
     pub fn insert_current_date_time(&mut self) {
@@ -2778,6 +2960,161 @@ impl AnvilWriteApp {
                 UpdateEvent::DownloadError(e) => {
                     self.update_downloading = false;
                     self.update_message = Some(e);
+                }
+            }
+        }
+    }
+
+    /// Aktif paragrafın `egui::TextEdit` kimliği (belge oturumu başına izole — eski undoer sızmasını önler).
+    pub fn active_paragraph_edit_id(&self) -> Option<egui::Id> {
+        self.doc
+            .blocks
+            .get(self.active_block)
+            .and_then(|b| b.as_paragraph())
+            .map(|p| egui::Id::new(("anvilwrite_para_edit", self.doc_session_id, p.id)))
+    }
+
+    /// Her karenin EN BAŞINDA (herhangi bir `TextEdit` çalışmadan ÖNCE) `Ctrl+H`, `Ctrl+F`,
+    /// çok satırlı `Event::Paste` ve belge düzeyindeki `Ctrl+Z`/`Ctrl+Y` olaylarını güvenli yakalar!
+    fn intercept_priority_editor_events(&mut self, ctx: &egui::Context) {
+        let blocking_modal = self.any_modal_open() && !self.show_find_replace;
+        let find_overridden = self
+            .settings
+            .custom_shortcuts
+            .get("find")
+            .and_then(|s| crate::settings::parse_shortcut_binding(s))
+            .is_some();
+
+        // 1. Ctrl+H (Bul ve Değiştir) & Ctrl+F (Bul) — aktif şerit sekmesinden bağımsız, TextEdit'ten ÖNCE yakala!
+        // `egui::TextEdit` Ctrl+H'yi ASCII Backspace (\x08) sayıp son karakteri siler; bu yüzden olayı olay kuyruğundan temizliyoruz!
+        if !blocking_modal {
+            let mut open_find = false;
+            let mut open_replace = false;
+            ctx.input_mut(|i| {
+                let mod_ctrl = i.modifiers.ctrl || i.modifiers.command;
+                let mod_alt = i.modifiers.alt;
+                let mut saw_ctrl_h = false;
+                let mut saw_ctrl_f = false;
+                for ev in &i.events {
+                    match ev {
+                        egui::Event::Key {
+                            key: Key::H,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } if (modifiers.ctrl || modifiers.command) && !modifiers.alt => {
+                            saw_ctrl_h = true;
+                        }
+                        egui::Event::Text(t) if t == "\x08" && mod_ctrl && !mod_alt => {
+                            saw_ctrl_h = true;
+                        }
+                        egui::Event::Key {
+                            key: Key::F,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } if (modifiers.ctrl || modifiers.command)
+                            && !modifiers.alt
+                            && !find_overridden =>
+                        {
+                            saw_ctrl_f = true;
+                        }
+                        _ => {}
+                    }
+                }
+                if saw_ctrl_h {
+                    i.events.retain(|ev| match ev {
+                        egui::Event::Key {
+                            key: Key::H,
+                            modifiers,
+                            ..
+                        } if (modifiers.ctrl || modifiers.command) && !modifiers.alt => false,
+                        egui::Event::Key {
+                            key: Key::Backspace,
+                            modifiers,
+                            ..
+                        } if (modifiers.ctrl || modifiers.command) && !modifiers.alt => false,
+                        egui::Event::Text(t) if t == "\x08" => false,
+                        _ => true,
+                    });
+                    open_replace = true;
+                }
+                if saw_ctrl_f {
+                    i.events.retain(|ev| {
+                        !matches!(
+                            ev,
+                            egui::Event::Key {
+                                key: Key::F,
+                                modifiers,
+                                ..
+                            } if (modifiers.ctrl || modifiers.command) && !modifiers.alt
+                        )
+                    });
+                    open_find = true;
+                }
+            });
+
+            if open_replace || open_find {
+                self.show_find_replace = true;
+                self.find_replace_mode = open_replace;
+                self.find_focus_requested = true;
+                self.refresh_search();
+            }
+        }
+
+        // 2. Gövde paragrafı odaklıyken (veya hiçbir metin kutusu odaklı değilken) çok satırlı Paste & Ctrl+Z/Y yakala!
+        if !self.any_modal_open() && !self.editing_header && !self.editing_footer {
+            let focused = ctx.memory(|m| m.focused());
+            let active_edit_id = self.active_paragraph_edit_id();
+            let in_body_editor = focused.is_none() || (active_edit_id.is_some() && focused == active_edit_id);
+
+            if in_body_editor {
+                let mut pasted_texts: Vec<String> = Vec::new();
+                let mut do_undo = false;
+                let mut do_redo = false;
+                ctx.input_mut(|i| {
+                    let mut kept = Vec::with_capacity(i.events.len());
+                    for ev in i.events.drain(..) {
+                        match ev {
+                            egui::Event::Paste(s) => {
+                                pasted_texts.push(s);
+                            }
+                            egui::Event::Key {
+                                key: Key::Z,
+                                pressed: true,
+                                modifiers,
+                                ..
+                            } if (modifiers.ctrl || modifiers.command) && !modifiers.alt => {
+                                if modifiers.shift {
+                                    do_redo = true;
+                                } else {
+                                    do_undo = true;
+                                }
+                            }
+                            egui::Event::Key {
+                                key: Key::Y,
+                                pressed: true,
+                                modifiers,
+                                ..
+                            } if (modifiers.ctrl || modifiers.command) && !modifiers.alt => {
+                                do_redo = true;
+                            }
+                            other => kept.push(other),
+                        }
+                    }
+                    i.events = kept;
+                });
+
+                if !pasted_texts.is_empty() {
+                    self.ctrl_v_handled = true;
+                    for txt in pasted_texts {
+                        self.paste_text_into_active(&txt);
+                    }
+                }
+                if do_undo {
+                    self.undo();
+                } else if do_redo {
+                    self.redo();
                 }
             }
         }
@@ -2918,6 +3255,7 @@ impl AnvilWriteApp {
                 self.show_word_count = false;
                 self.show_header_footer = false;
                 self.show_close_confirm = false;
+                self.pending_tab_close = None;
                 self.show_feedback_modal = false;
                 self.update_dialog_open = false;
                 self.pending_encrypted_path = None;
@@ -3112,6 +3450,7 @@ impl AnvilWriteApp {
                     self.show_word_count = false;
                     self.show_header_footer = false;
                     self.show_close_confirm = false;
+                    self.pending_tab_close = None;
                     self.show_feedback_modal = false;
                     self.update_dialog_open = false;
                     self.pending_encrypted_path = None;
@@ -3194,7 +3533,10 @@ impl AnvilWriteApp {
             let cur = self.active_paragraph_style().underline;
             self.mutate_active_paragraph_style(|st| st.underline = !cur);
         } else if ctx.input(|i| (i.key_pressed(Key::F) && !is_overridden("find")) || i.key_pressed(Key::H)) {
+            let is_h = ctx.input(|i| i.key_pressed(Key::H));
             self.show_find_replace = true;
+            self.find_replace_mode = is_h;
+            self.find_focus_requested = true;
             self.refresh_search();
         } else if ctx.input(|i| i.key_pressed(Key::G)) && (!shift || !is_overridden("word_count")) {
             if shift {
@@ -3336,6 +3678,10 @@ impl AnvilWriteApp {
 
     /// Tek bir UI karesini çizer — hem canlı pencere hem headless otomatik testler aynı dikişi kullanır!
     pub fn render_frame(&mut self, ctx: &egui::Context) {
+        // EN ÖNCELİKLİ: Herhangi bir TextEdit / Şerit / Tuval çalışmadan ÖNCE Ctrl+H, Ctrl+F,
+        // çok satırlı Paste ve belge-izole Ctrl+Z/Y olaylarını güvenli şekilde yakala!
+        self.intercept_priority_editor_events(ctx);
+
         if self.applied_theme != self.settings.theme {
             apply_word_theme(ctx, self.settings.theme);
             self.applied_theme = self.settings.theme;
@@ -3457,14 +3803,14 @@ impl AnvilWriteApp {
             self.show_close_confirm = true;
         }
 
-        // Pencere başlığını güncelle
+        // Pencere başlığını güncelle (`*` her zaman yalnızca aktif sekmenin kirli durumunu yansıtır!)
         let doc_label = self
             .file_path
             .as_ref()
             .and_then(|p| p.file_name())
             .and_then(|s| s.to_str())
             .unwrap_or(&self.doc.title);
-        let dirty_mark = if self.has_unsaved_changes() { " *" } else { "" };
+        let dirty_mark = if self.active_tab_is_dirty() { " *" } else { "" };
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
             "{}{} — AnvilWrite v{}",
             doc_label, dirty_mark, CURRENT_VERSION
@@ -3572,7 +3918,7 @@ impl AnvilWriteApp {
                                         .and_then(|p| p.file_name())
                                         .and_then(|s| s.to_str())
                                         .unwrap_or(&self.doc.title);
-                                    if self.has_unsaved_changes() && self.is_dirty {
+                                    if self.active_tab_is_dirty() {
                                         format!("{} *", base)
                                     } else {
                                         base.to_string()

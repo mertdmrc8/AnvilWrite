@@ -1959,10 +1959,10 @@ fn draw_document_blocks(
 
                     // Canlı layouter: yazarken bile çoklu run kalın/italik/renk/vurgu korunur!
                     let live_spell = app.live_spellcheck;
-                    let find_q = if app.show_find_replace {
-                        app.find_query.clone()
+                    let block_search_ranges = if app.show_find_replace && !app.search_matches.is_empty() {
+                        collect_block_search_char_ranges(&text_buf, idx, &app.search_matches)
                     } else {
-                        String::new()
+                        Vec::new()
                     };
                     let mark_col = pal.word_blue_bright;
                     let p_for_layout = p_clone.clone();
@@ -1990,13 +1990,13 @@ fn draw_document_blocks(
                             eff_default_ink,
                             wrap_width,
                             false,
-                            &find_q,
+                            &block_search_ranges,
                             mark_col,
                         );
                         ui.fonts(|f| f.layout_job(job))
                     };
 
-                    let edit_id = egui::Id::new(("anvilwrite_para_edit", p_clone.id));
+                    let edit_id = egui::Id::new(("anvilwrite_para_edit", app.doc_session_id, p_clone.id));
                     let hint = if idx == 0 && block_count == 1 {
                         egui::RichText::new("Yazmaya başlayın...")
                             .color(Color32::from_rgb(136, 144, 158))
@@ -2036,7 +2036,16 @@ fn draw_document_blocks(
                         );
                     }
                     let resp = output.response;
-                    if let Some(cr) = output.cursor_range {
+                    if app.focus_block == Some(idx) {
+                        resp.request_focus();
+                        let desired_c = app.active_cursor_char.min(text_buf.chars().count());
+                        if let Some(mut state) = egui::TextEdit::load_state(ctx, edit_id) {
+                            let ccursor = egui::text::CCursor::new(desired_c);
+                            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(ccursor)));
+                            state.store(ctx, edit_id);
+                        }
+                        app.focus_block = None;
+                    } else if let Some(cr) = output.cursor_range {
                         let a = cr.primary.ccursor.index;
                         let b = cr.secondary.ccursor.index;
                         app.active_cursor_char = a;
@@ -2045,11 +2054,6 @@ fn draw_document_blocks(
                         } else {
                             app.active_selection = None;
                         }
-                    }
-
-                    if app.focus_block == Some(idx) {
-                        resp.request_focus();
-                        app.focus_block = None;
                     }
                     if scroll_target == Some(idx) {
                         resp.scroll_to_me(Some(egui::Align::Center));
@@ -2139,6 +2143,9 @@ fn draw_document_blocks(
                                 app.status_message = format!("Hızlı parça genişletildi: {}", trig);
                             }
                             app.record_para_edit_if_tracked(idx, before_txt, final_txt);
+                            if app.show_find_replace {
+                                app.refresh_search();
+                            }
                         }
                     } else if resp.has_focus() && !app.doc.read_only {
                         let cur_len = text_buf.chars().count();
@@ -2179,10 +2186,11 @@ fn draw_document_blocks(
                     } else {
                         paper_text
                     };
-                    let active_find = if app.show_find_replace {
-                        app.find_query.as_str()
+                    let block_search_ranges = if app.show_find_replace && !app.search_matches.is_empty() {
+                        let plain_for_find = p_clone.plain_text();
+                        collect_block_search_char_ranges(&plain_for_find, idx, &app.search_matches)
                     } else {
-                        ""
+                        Vec::new()
                     };
                     let job = build_paragraph_layout_job(
                         &p_clone,
@@ -2191,7 +2199,7 @@ fn draw_document_blocks(
                         eff_ink,
                         text_w,
                         show_marks,
-                        active_find,
+                        &block_search_ranges,
                         pal.word_blue_bright,
                     );
                     let galley = ui.fonts(|f| f.layout_job(job));
@@ -4489,21 +4497,30 @@ fn is_light_c32(c: Color32) -> bool {
     (0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32) > 140.0
 }
 
-/// Türkçe duyarlı küçük harf dönüştürme (`İ -> i`, `I -> ı`) — canlı arama vurgulaması için.
-fn lower_tr_search(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            'İ' => out.push('i'),
-            'I' => out.push('ı'),
-            _ => {
-                for lc in c.to_lowercase() {
-                    out.push(lc);
-                }
-            }
+/// `doc.find_all` tarafından üretilen eşleşmelerden yalnızca bu bloğa ait karakter aralıklarını çıkarır.
+/// Böylece sarı vurgular, `1 / N` sayacı, `Büyük/küçük harf` ve `Tam sözcük` ayarlarıyla %100 senkron kalır!
+fn collect_block_search_char_ranges(
+    plain_text: &str,
+    block_idx: usize,
+    matches: &[anvilwrite_core::SearchMatch],
+) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    for m in matches {
+        if m.block_index != block_idx {
+            continue;
         }
+        if m.byte_start >= m.byte_end
+            || m.byte_end > plain_text.len()
+            || !plain_text.is_char_boundary(m.byte_start)
+            || !plain_text.is_char_boundary(m.byte_end)
+        {
+            continue;
+        }
+        let cs = plain_text[..m.byte_start].chars().count();
+        let ce = cs + plain_text[m.byte_start..m.byte_end].chars().count();
+        ranges.push((cs, ce));
     }
-    out
+    ranges
 }
 
 /// Hatalı sözcüğün altına keskin kırmızı dalgalı çizgi (red squiggly underline) çizer.
@@ -4598,33 +4615,14 @@ fn build_paragraph_layout_job(
     default_text_col: Color32,
     wrap_width: f32,
     show_marks: bool,
-    search_query: &str,
+    search_ranges: &[(usize, usize)],
     mark_color: Color32,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap_width;
-    let q_low_chars: Vec<char> = lower_tr_search(search_query).chars().collect();
     let on_dark_surface = is_light_c32(default_text_col);
     let first_line_px = (p.first_line_indent_pt * PX_PER_PT * zoom).max(0.0);
     let mut applied_first_indent = false;
-
-    // Tam eşleşen arama karakter aralıkları (tüm run'ı değil yalnızca eşleşen sözcüğü sarıya boyar!)
-    let mut search_ranges: Vec<(usize, usize)> = Vec::new();
-    if !q_low_chars.is_empty() {
-        let full_low: Vec<char> = lower_tr_search(&p.plain_text()).chars().collect();
-        let qlen = q_low_chars.len();
-        if full_low.len() >= qlen {
-            let mut i = 0usize;
-            while i + qlen <= full_low.len() {
-                if full_low[i..i + qlen] == q_low_chars[..] {
-                    search_ranges.push((i, i + qlen));
-                    i += qlen;
-                } else {
-                    i += 1;
-                }
-            }
-        }
-    }
 
     let mut global_char_offset = 0usize;
     for run in &p.runs {
