@@ -2,7 +2,7 @@
 ; Varsayılan kurulum yeri: C:\Program Files\AnvilWrite (kullanıcı değiştirebilir)
 
 #ifndef MyAppVersion
-  #define MyAppVersion "3.11.0"
+  #define MyAppVersion "3.12.3"
 #endif
 
 #define MyAppName "AnvilWrite"
@@ -73,18 +73,40 @@ Root: HKLM; Subkey: "Software\Classes\SystemFileAssociations\.md\shell\AnvilWrit
 Root: HKLM; Subkey: "Software\Classes\SystemFileAssociations\.md\shell\AnvilWrite\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: contextmenu
 
 Root: HKLM; Subkey: "Software\Classes\SystemFileAssociations\.txt\shell\AnvilWrite"; ValueType: string; ValueData: "AnvilWrite ile Aç"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKLM; Subkey: "Software\Classes\SystemFileAssociations\.txt\shell\AnvilWrite"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"; Tasks: contextmenu
 Root: HKLM; Subkey: "Software\Classes\SystemFileAssociations\.txt\shell\AnvilWrite\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: contextmenu
 
 Root: HKLM; Subkey: "Software\Classes\SystemFileAssociations\.rtf\shell\AnvilWrite"; ValueType: string; ValueData: "AnvilWrite ile Aç"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKLM; Subkey: "Software\Classes\SystemFileAssociations\.rtf\shell\AnvilWrite"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"; Tasks: contextmenu
 Root: HKLM; Subkey: "Software\Classes\SystemFileAssociations\.rtf\shell\AnvilWrite\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: contextmenu
 
 Root: HKLM; Subkey: "Software\Classes\AnvilWrite.Document"; ValueType: string; ValueData: "AnvilWrite Belgesi"; Tasks: assoc_docx; Flags: uninsdeletekey
 Root: HKLM; Subkey: "Software\Classes\AnvilWrite.Document\DefaultIcon"; ValueType: string; ValueData: "{app}\anvilwrite.ico"; Tasks: assoc_docx
 Root: HKLM; Subkey: "Software\Classes\AnvilWrite.Document\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: assoc_docx
-Root: HKLM; Subkey: "Software\Classes\.docx"; ValueType: string; ValueData: "AnvilWrite.Document"; Tasks: assoc_docx
-Root: HKLM; Subkey: "Software\Classes\.md"; ValueType: string; ValueData: "AnvilWrite.Document"; Tasks: assoc_docx
+Root: HKLM; Subkey: "Software\Classes\.docx\OpenWithProgids"; ValueType: string; ValueName: "AnvilWrite.Document"; ValueData: ""; Tasks: assoc_docx; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "Software\Classes\.rtf\OpenWithProgids"; ValueType: string; ValueName: "AnvilWrite.Document"; ValueData: ""; Tasks: assoc_docx; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueType: string; ValueName: "AnvilWrite.Document"; ValueData: ""; Tasks: assoc_docx; Flags: uninsdeletevalue
 
 [Run]
+Filename: "{sys}\ie4uinit.exe"; Parameters: "-ClearIconCache"; Flags: runhidden nowait
 Filename: "{sys}\ie4uinit.exe"; Parameters: "-show"; Flags: runhidden nowait
 Filename: "{win}\explorer.exe"; Parameters: """{app}\{#MyAppExeName}"""; Description: "{#MyAppName} uygulamasını şimdi başlat"; Flags: nowait postinstall skipifsilent
-Filename: "{win}\explorer.exe"; Parameters: """{app}\{#MyAppExeName}"""; Flags: nowait skipifnotsilent
+Filename: "{win}\explorer.exe"; Parameters: """{app}\{#MyAppExeName}"""; Flags: nowait skipifnotsilent; Check: ShouldRelaunchAfterSilentUpdate
+
+[Code]
+function ShouldRelaunchAfterSilentUpdate: Boolean;
+var
+  I: Integer;
+  Arg: String;
+begin
+  Result := True;
+  for I := 1 to ParamCount do
+  begin
+    Arg := UpperCase(ParamStr(I));
+    if (Arg = '/VERYSILENT') or (Arg = '/NOAUTOSTART') or (Arg = '/NOAUTOSTART=1') then
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
+end;

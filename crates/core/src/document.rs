@@ -1,8 +1,22 @@
 //! AnvilWrite belge modeli: Run-bazlı paragraflar, bloklar, arama/değiştirme, istatistik ve Geri Al/Yinele.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+
+mod serde_arc_bytes {
+    use std::sync::Arc;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(val: &Arc<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        val.as_ref().serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<Vec<u8>>, D::Error> {
+        Vec::<u8>::deserialize(d).map(Arc::new)
+    }
+}
 
 use crate::equation::EquationBlock;
 use crate::page::PageSetup;
@@ -731,9 +745,67 @@ impl TableBlock {
         self.sanitize_merges();
     }
 
-    /// Belirli satırı siler (en az 1 satır korunur).
+    /// Verilen `(r, c)` birleştirilmiş gizli (`merged_hidden`) bir hücre ise, onu kapsayan görünür
+    /// ana (anchor) hücreye yönlendirir; bulunamazsa ilk görünür hücreyi döndürür.
+    pub fn resolve_visible_cell(&self, r: usize, c: usize) -> (usize, usize) {
+        if self.rows.is_empty() {
+            return (0, 0);
+        }
+        let rr = r.min(self.rows.len() - 1);
+        let max_c = self.rows[rr].len().saturating_sub(1);
+        let cc = c.min(max_c);
+        if !self.rows[rr][cc].merged_hidden {
+            return (rr, cc);
+        }
+        for ar in 0..=rr {
+            for ac in 0..=cc.min(self.rows[ar].len().saturating_sub(1)) {
+                let cell = &self.rows[ar][ac];
+                if !cell.merged_hidden {
+                    let r_end = ar + cell.row_span.max(1);
+                    let c_end = ac + cell.col_span.max(1);
+                    if rr < r_end && cc < c_end {
+                        return (ar, ac);
+                    }
+                }
+            }
+        }
+        for (ar, row) in self.rows.iter().enumerate() {
+            for (ac, cell) in row.iter().enumerate() {
+                if !cell.merged_hidden {
+                    return (ar, ac);
+                }
+            }
+        }
+        (0, 0)
+    }
+
+    /// Belirli satırı siler (en az 1 satır korunur; birleşik `row_span` aralıklarını bozmadan daraltır).
     pub fn remove_row_at(&mut self, idx: usize) {
         if self.rows.len() > 1 && idx < self.rows.len() {
+            // Silinen satırı kapsayan üst birleşik hücrelerin `row_span` değerini 1 azalt
+            for r in 0..idx {
+                for cell in &mut self.rows[r] {
+                    if !cell.merged_hidden && cell.row_span > 1 && r + cell.row_span > idx {
+                        cell.row_span -= 1;
+                    }
+                }
+            }
+            // Silinen satırda başlayan dikey birleşik hücreleri bir alt satıra aktar
+            if idx + 1 < self.rows.len() {
+                let ncols = self.rows[idx].len().min(self.rows[idx + 1].len());
+                for c in 0..ncols {
+                    if !self.rows[idx][c].merged_hidden && self.rows[idx][c].row_span > 1 {
+                        let moved = self.rows[idx][c].clone();
+                        let dst = &mut self.rows[idx + 1][c];
+                        dst.text = moved.text;
+                        dst.bold = moved.bold;
+                        dst.shading = moved.shading;
+                        dst.col_span = moved.col_span;
+                        dst.row_span = moved.row_span - 1;
+                        dst.merged_hidden = false;
+                    }
+                }
+            }
             self.rows.remove(idx);
             self.sanitize_merges();
         }
@@ -756,13 +828,31 @@ impl TableBlock {
         self.sanitize_merges();
     }
 
-    /// Belirli sütunu siler (en az 1 sütun korunur).
+    /// Belirli sütunu siler (en az 1 sütun korunur; yatay `col_span` aralıklarını komşu hücreyi yutmadan daraltır).
     pub fn remove_col_at(&mut self, idx: usize) {
         if self.col_count() > 1 {
             for row in &mut self.rows {
-                if idx < row.len() {
-                    row.remove(idx);
+                if idx >= row.len() {
+                    continue;
                 }
+                // Silinen sütunu kapsayan soldaki birleşik hücrenin `col_span` değerini 1 azalt
+                for c in 0..idx {
+                    if !row[c].merged_hidden && row[c].col_span > 1 && c + row[c].col_span > idx {
+                        row[c].col_span -= 1;
+                    }
+                }
+                // Silinen sütunda başlayan yatay birleşik hücreyi sağındaki hücreye aktar
+                if !row[idx].merged_hidden && row[idx].col_span > 1 && idx + 1 < row.len() {
+                    let moved = row[idx].clone();
+                    let dst = &mut row[idx + 1];
+                    dst.text = moved.text;
+                    dst.bold = moved.bold;
+                    dst.shading = moved.shading;
+                    dst.col_span = moved.col_span - 1;
+                    dst.row_span = moved.row_span;
+                    dst.merged_hidden = false;
+                }
+                row.remove(idx);
             }
             if idx < self.col_widths_pct.len() {
                 self.col_widths_pct.remove(idx);
@@ -1128,7 +1218,8 @@ pub struct ImageBlock {
     pub id: u64,
     pub filename: String,
     pub mime: String,
-    pub bytes: Vec<u8>,
+    #[serde(with = "serde_arc_bytes")]
+    pub bytes: Arc<Vec<u8>>,
     pub width_pt: f32,
     pub height_pt: f32,
     pub alignment: Alignment,
@@ -1987,14 +2078,98 @@ impl Document {
         }
     }
 
+    /// Bir paragraf silinirken veya temizlenirken ona ait dipnot/sonnotları kaldırır ve
+    /// kalan tüm paragraflardaki metin içi üst simge `[N]` / `[i]` işaretlerini sırasına göre yeniden numaralar.
+    pub fn remove_notes_for_paragraph(&mut self, pid: u64) {
+        let old_fn_idx: HashMap<u64, usize> = self
+            .footnotes
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.id, i + 1))
+            .collect();
+        let old_en_idx: HashMap<u64, usize> = self
+            .endnotes
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.id, i + 1))
+            .collect();
+
+        let fn_before = self.footnotes.len();
+        let en_before = self.endnotes.len();
+        self.footnotes.retain(|f| f.paragraph_id != pid);
+        self.endnotes.retain(|e| e.paragraph_id != pid);
+
+        if self.footnotes.len() != fn_before {
+            let fn_remaps: Vec<(u64, usize, usize)> = self
+                .footnotes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, f)| {
+                    let old_n = *old_fn_idx.get(&f.id)?;
+                    let new_n = i + 1;
+                    (old_n != new_n).then_some((f.paragraph_id, old_n, new_n))
+                })
+                .collect();
+            for (owner_pid, old_n, new_n) in fn_remaps {
+                let old_m = format!("[{}]", old_n);
+                let new_m = format!("[{}]", new_n);
+                Self::rewrite_inline_note_marker(&mut self.blocks, owner_pid, &old_m, &new_m);
+            }
+        }
+        if self.endnotes.len() != en_before {
+            let en_remaps: Vec<(u64, usize, usize)> = self
+                .endnotes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| {
+                    let old_n = *old_en_idx.get(&e.id)?;
+                    let new_n = i + 1;
+                    (old_n != new_n).then_some((e.paragraph_id, old_n, new_n))
+                })
+                .collect();
+            for (owner_pid, old_n, new_n) in en_remaps {
+                let old_m = format!("[{}]", format_roman_lower(old_n));
+                let new_m = format!("[{}]", format_roman_lower(new_n));
+                Self::rewrite_inline_note_marker(&mut self.blocks, owner_pid, &old_m, &new_m);
+            }
+        }
+    }
+
+    fn rewrite_inline_note_marker(
+        blocks: &mut [Block],
+        owner_pid: u64,
+        old_marker: &str,
+        new_marker: &str,
+    ) {
+        let Some(p) = blocks
+            .iter_mut()
+            .find_map(|b| b.as_paragraph_mut().filter(|p| p.id == owner_pid))
+        else {
+            return;
+        };
+        // Önce tam üst simge run eşleşmesi ara
+        for run in &mut p.runs {
+            if run.style.superscript && run.text == old_marker {
+                run.text = new_marker.to_string();
+                return;
+            }
+        }
+        // Yoksa herhangi bir run içinde ilk geçtiği yeri değiştir
+        for run in &mut p.runs {
+            if let Some(pos) = run.text.find(old_marker) {
+                run.text.replace_range(pos..pos + old_marker.len(), new_marker);
+                return;
+            }
+        }
+    }
+
     /// `idx` konumundaki bloğu güvenle siler; belge asla boş kalmaz.
     pub fn remove_block(&mut self, idx: usize) -> usize {
         if self.blocks.len() <= 1 {
             if let Some(p) = self.blocks.get_mut(0).and_then(|b| b.as_paragraph_mut()) {
                 let pid = p.id;
                 p.set_plain_text_preserving_style(String::new());
-                self.footnotes.retain(|f| f.paragraph_id != pid);
-                self.endnotes.retain(|e| e.paragraph_id != pid);
+                self.remove_notes_for_paragraph(pid);
                 self.comments.retain(|c| c.paragraph_id != pid);
                 self.cross_refs.retain(|cr| cr.target_block_id != pid);
             }
@@ -2014,8 +2189,7 @@ impl Document {
             };
             let removed_pid = removed.as_paragraph().map(|p| p.id);
             if let Some(pid) = removed_pid {
-                self.footnotes.retain(|f| f.paragraph_id != pid);
-                self.endnotes.retain(|e| e.paragraph_id != pid);
+                self.remove_notes_for_paragraph(pid);
                 self.comments.retain(|c| c.paragraph_id != pid);
             }
             if let Some(bid) = removed_block_id {
@@ -2320,6 +2494,7 @@ impl Document {
             }
             let removed = end - start;
             self.blocks.drain(start..end);
+            self.remap_indices_on_splice(start, removed, 0);
             if adjusted_pos > start {
                 adjusted_pos = adjusted_pos.saturating_sub(removed).max(start);
             }
@@ -2351,6 +2526,7 @@ impl Document {
             }
             self.blocks.insert(pos + i, Block::Paragraph(p));
         }
+        self.shift_indices_on_insert(pos, placeholder_count);
 
         let final_entries = self.collect_figures_and_tables_entries();
         if final_entries.is_empty() {
@@ -2919,6 +3095,44 @@ impl Document {
         if updates.is_empty() {
             return 0;
         }
+        // Uzun metinleri önce değiştir ("Bkz. Şekil 10" önce, "Bkz. Şekil 1" sonra) + rakam sınırı denetle!
+        let mut updates = updates;
+        updates.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+
+        let replace_boundary = |haystack: &str, needle: &str, replacement: &str| -> (String, bool) {
+            if needle.is_empty() || !haystack.contains(needle) {
+                return (haystack.to_string(), false);
+            }
+            let ends_digit = needle
+                .chars()
+                .next_back()
+                .map(|c| c.is_ascii_digit())
+                .unwrap_or(false);
+            let mut out = String::with_capacity(haystack.len());
+            let mut cursor = 0usize;
+            let mut changed = false;
+            while let Some(rel) = haystack[cursor..].find(needle) {
+                let abs = cursor + rel;
+                let after_idx = abs + needle.len();
+                let next_is_digit = ends_digit
+                    && haystack[after_idx..]
+                        .chars()
+                        .next()
+                        .map(|c| c.is_ascii_digit())
+                        .unwrap_or(false);
+                if next_is_digit {
+                    out.push_str(&haystack[cursor..after_idx]);
+                } else {
+                    out.push_str(&haystack[cursor..abs]);
+                    out.push_str(replacement);
+                    changed = true;
+                }
+                cursor = after_idx;
+            }
+            out.push_str(&haystack[cursor..]);
+            (out, changed)
+        };
+
         // Çakışmaları önlemek için iki aşamalı yer tutucu değişimi (ör. Şekil 1 -> Şekil 2, Şekil 2 -> Şekil 3)
         let mut updated_refs = 0usize;
         for (i, _, next) in &updates {
@@ -2935,8 +3149,9 @@ impl Document {
                 for (u_idx, (_, old_txt, _)) in updates.iter().enumerate() {
                     if !old_txt.is_empty() && text.contains(old_txt.as_str()) {
                         let token = format!("\u{E000}XREF_{}\u{E001}", u_idx);
-                        text = text.replace(old_txt.as_str(), &token);
-                        touched = true;
+                        let (next_t, ch) = replace_boundary(&text, old_txt.as_str(), &token);
+                        text = next_t;
+                        touched |= ch;
                     }
                 }
                 if touched {
@@ -2945,7 +3160,7 @@ impl Document {
                         text = text.replace(&token, new_txt.as_str());
                     }
                     if text != orig {
-                        p.set_plain_text_preserving_style(text);
+                        p.sync_plain_text_smart(text);
                     }
                 }
             }
@@ -3071,6 +3286,63 @@ impl Document {
             }
         }
 
+        // 3b. Şekiller Listesi (`ŞEKİLLER LİSTESİ`) mevcutsa karşılaştır
+        if let Some(lof_start) = self.blocks.iter().position(|b| {
+            b.as_paragraph()
+                .map(|p| p.plain_text().trim().eq_ignore_ascii_case("ŞEKİLLER LİSTESİ"))
+                .unwrap_or(false)
+        }) {
+            let mut existing = Vec::new();
+            let mut i = lof_start + 1;
+            while i < self.blocks.len() {
+                if let Some(p) = self.blocks[i].as_paragraph() {
+                    if p.shading == Some(ColorRgb::new(244, 247, 252)) {
+                        let txt = p.plain_text();
+                        if !txt.trim().starts_with("(Belgede henüz") {
+                            existing.push(txt);
+                        }
+                        i += 1;
+                        continue;
+                    }
+                }
+                break;
+            }
+            let (page_map, _) = self.compute_block_page_map();
+            let mut expected = Vec::new();
+            for (idx, b) in self.blocks.iter().enumerate() {
+                match b {
+                    Block::Image(im) => {
+                        let lbl = if im.caption.trim().is_empty() {
+                            format!("Şekil {}: {}", expected.len() + 1, im.filename)
+                        } else {
+                            im.caption.trim().to_string()
+                        };
+                        expected.push(format!(
+                            "{}  ············  Sayfa {}",
+                            lbl,
+                            page_map.get(idx).copied().unwrap_or(1)
+                        ));
+                    }
+                    Block::Chart(ch) => {
+                        let lbl = if ch.caption.trim().is_empty() {
+                            format!("Grafik {}: {}", expected.len() + 1, ch.title)
+                        } else {
+                            ch.caption.trim().to_string()
+                        };
+                        expected.push(format!(
+                            "{}  ············  Sayfa {}",
+                            lbl,
+                            page_map.get(idx).copied().unwrap_or(1)
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            if existing != expected {
+                rep.stale_tof = true;
+            }
+        }
+
         // 4. Çapraz başvurular: herhangi bir kayıtlı başvurunun hedef numarası kaydıysa
         for cr in &self.cross_refs {
             if let Some(next) = self.compute_cross_ref_display(cr.target_block_id, cr.kind) {
@@ -3101,6 +3373,13 @@ impl Document {
                 .unwrap_or(false)
         }) {
             updated += self.insert_or_update_list_of_tables().max(1);
+        }
+        if self.blocks.iter().any(|b| {
+            b.as_paragraph()
+                .map(|p| p.plain_text().trim().eq_ignore_ascii_case("ŞEKİLLER LİSTESİ"))
+                .unwrap_or(false)
+        }) {
+            updated += self.insert_or_update_list_of_figures().max(1);
         }
         if !self.sources.is_empty()
             && self.blocks.iter().any(|b| {
@@ -3150,6 +3429,7 @@ impl Document {
                 break;
             }
             self.blocks.drain(start..end);
+            self.remap_indices_on_splice(start, end - start, 0);
         }
     }
 
@@ -3192,7 +3472,7 @@ impl Document {
             id,
             filename,
             mime,
-            bytes,
+            bytes: Arc::new(bytes),
             width_pt: width_pt.clamp(48.0, 520.0),
             height_pt: height_pt.clamp(32.0, 680.0),
             alignment: Alignment::Center,
@@ -3463,9 +3743,66 @@ impl Document {
         String::new()
     }
 
-    /// Gezinti bölmesi ve İçindekiler için tüm başlıkları (Heading 1–4) gerçek sayfa numaralarıyla toplar.
+    /// Tüm belgedeki başlık ön eklerini (`1.1. `) ve numaralı liste sıra numaralarını tek O(n) geçişte hesaplar.
+    pub fn precompute_block_numbering(&self) -> (Vec<String>, Vec<usize>) {
+        let n = self.blocks.len();
+        let mut heading_prefixes = vec![String::new(); n];
+        let mut list_indices = vec![1usize; n];
+        let mut hc = [0usize; 6];
+        let mut lc = [0usize; 8];
+        let mut in_numbered = false;
+
+        for (idx, block) in self.blocks.iter().enumerate() {
+            match block {
+                Block::Paragraph(p) => {
+                    if self.auto_number_headings {
+                        if let Some(lvl) = p.style.heading_level() {
+                            let plain = p.plain_text();
+                            let t = plain.trim();
+                            if !is_unnumbered_academic_heading(t) {
+                                let l = (lvl as usize).saturating_sub(1).min(5);
+                                hc[l] += 1;
+                                for sub in hc.iter_mut().skip(l + 1) {
+                                    *sub = 0;
+                                }
+                                let mut out = String::new();
+                                for &num in &hc[..=l] {
+                                    out.push_str(&format!("{}.", num));
+                                }
+                                out.push(' ');
+                                heading_prefixes[idx] = out;
+                            }
+                        }
+                    }
+                    if p.list_kind == ListKind::Numbered {
+                        let lvl = (p.list_level as usize).min(lc.len() - 1);
+                        if !in_numbered {
+                            lc.fill(0);
+                            in_numbered = true;
+                        }
+                        lc[lvl] += 1;
+                        for sub in lc.iter_mut().skip(lvl + 1) {
+                            *sub = 0;
+                        }
+                        list_indices[idx] = lc[lvl];
+                    } else {
+                        in_numbered = false;
+                        lc.fill(0);
+                    }
+                }
+                _ => {
+                    in_numbered = false;
+                    lc.fill(0);
+                }
+            }
+        }
+        (heading_prefixes, list_indices)
+    }
+
+    /// Gezinti bölmesi ve İçindekiler için tüm başlıkları (Heading 1–4) gerçek sayfa numaralarıyla toplar (O(n)).
     pub fn heading_outline(&self) -> Vec<HeadingOutlineItem> {
         let (page_map, _) = self.compute_block_page_map();
+        let (heading_prefixes, _) = self.precompute_block_numbering();
         let mut items = Vec::new();
         for (idx, block) in self.blocks.iter().enumerate() {
             if let Block::Paragraph(p) = block {
@@ -3488,10 +3825,10 @@ impl Document {
                     if low_tr == "içindekiler" || low_tr == "table of contents" {
                         continue;
                     }
-                    let prefix = self.heading_number_prefix(idx);
+                    let prefix = heading_prefixes.get(idx).map(String::as_str).unwrap_or("");
                     let label = if trimmed.is_empty() {
                         format!("{}({})", prefix, p.style.label_tr())
-                    } else if !prefix.is_empty() && !trimmed.starts_with(&prefix) {
+                    } else if !prefix.is_empty() && !trimmed.starts_with(prefix) {
                         format!("{}{}", prefix, trimmed)
                     } else {
                         trimmed.to_string()
@@ -3583,6 +3920,7 @@ impl Document {
                 break;
             }
             self.blocks.drain(toc_start..end);
+            self.remap_indices_on_splice(toc_start, end - toc_start, 0);
         }
 
         // Kapak Sayfası (ilk PageBreak öncesinde Title varsa) İçindekiler'i Kapak sonrasına yerleştir
@@ -3626,6 +3964,7 @@ impl Document {
             }
             self.blocks.insert(pos + i, Block::Paragraph(p));
         }
+        self.shift_indices_on_insert(pos, placeholder_count);
 
         // 3. Artık TOC yerini aldığına göre TÜM başlıkların gerçek sayfa numaralarını hesapla!
         let outline = self.heading_outline();
@@ -3877,6 +4216,7 @@ impl Document {
                 break;
             }
             self.blocks.drain(bib_start..end);
+            self.remap_indices_on_splice(bib_start, end - bib_start, 0);
         }
 
         self.push_paragraph("KAYNAKÇA", ParagraphStyle::Heading1);
@@ -5000,7 +5340,70 @@ fn replace_in_str_tr(
     (out, ranges.len())
 }
 
-/// Hafif, yüksek kapasiteli belge Geri Al / Yinele (Undo / Redo) yığını.
+/// Undo/Redo yığını için varsayılan toplam bellek bütçesi (128 MiB).
+pub const MAX_UNDO_BYTES: usize = 128 * 1024 * 1024;
+
+impl Document {
+    /// Belgenin yaklaşık bellek ayak izini bayt cinsinden hesaplar; paylaşımlı `Arc<Vec<u8>>`
+    /// görselleri verilen `seen_images` kümesiyle yalnızca 1 kez sayar.
+    pub fn approx_memory_bytes(&self, seen_images: &mut HashSet<usize>) -> usize {
+        let mut total = std::mem::size_of::<Document>()
+            + self.title.len()
+            + self.author.len()
+            + self.subject.len()
+            + self.keywords.len()
+            + self.blocks.len() * std::mem::size_of::<Block>();
+        for b in &self.blocks {
+            match b {
+                Block::Paragraph(p) => {
+                    for r in &p.runs {
+                        total += r.text.len() + r.style.font_family.len() + 64;
+                    }
+                }
+                Block::Table(t) => {
+                    total += t.caption.len() + 64;
+                    for row in &t.rows {
+                        for cell in row {
+                            total += cell.text.len() + 48;
+                        }
+                    }
+                }
+                Block::Image(im) => {
+                    total += im.filename.len() + im.caption.len() + 96;
+                    let ptr = Arc::as_ptr(&im.bytes) as usize;
+                    if seen_images.insert(ptr) {
+                        total += im.bytes.len();
+                    }
+                }
+                Block::Callout(cb) => total += cb.title.len() + cb.body.len() + 64,
+                Block::Chart(ch) => {
+                    total += ch.title.len()
+                        + ch.caption.len()
+                        + ch.categories.iter().map(|s| s.len() + 24).sum::<usize>()
+                        + ch.values.len() * 8;
+                }
+                Block::Equation(eq) => total += eq.latex.len() + eq.label.len() + 48,
+                Block::Shape(sh) => total += sh.title.len() + sh.subtitle.len() + 64,
+                Block::PageBreak | Block::HorizontalRule => {}
+            }
+        }
+        for f in &self.footnotes {
+            total += f.text.len() + 32;
+        }
+        for e in &self.endnotes {
+            total += e.text.len() + 32;
+        }
+        for c in &self.comments {
+            total += c.author.len() + c.date.len() + c.text.len() + 48;
+        }
+        for tc in &self.tracked_changes {
+            total += tc.author.len() + tc.before_text.len() + tc.after_text.len() + 64;
+        }
+        total
+    }
+}
+
+/// Hafif, bellek bütçeli (`MAX_UNDO_BYTES`) belge Geri Al / Yinele (Undo / Redo) yığını.
 #[derive(Clone, Debug)]
 pub struct UndoHistory {
     undo_stack: Vec<Document>,
@@ -5011,6 +5414,7 @@ pub struct UndoHistory {
     next_rev: u64,
     saved_rev: Option<u64>,
     max_depth: usize,
+    max_bytes: usize,
 }
 
 impl Default for UndoHistory {
@@ -5021,6 +5425,10 @@ impl Default for UndoHistory {
 
 impl UndoHistory {
     pub fn new(max_depth: usize) -> Self {
+        Self::with_limits(max_depth, MAX_UNDO_BYTES)
+    }
+
+    pub fn with_limits(max_depth: usize, max_bytes: usize) -> Self {
         Self {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -5029,30 +5437,54 @@ impl UndoHistory {
             cur_rev: 0,
             next_rev: 1,
             saved_rev: Some(0),
-            max_depth: max_depth.max(10),
+            max_depth: max_depth.max(2),
+            max_bytes: max_bytes.max(64 * 1024),
         }
     }
 
-    /// Değişiklik öncesi belge anlık görüntüsünü kaydeder.
-    pub fn push(&mut self, snapshot: Document) {
-        if self.undo_stack.last() == Some(&snapshot)
-            && self.redo_stack.is_empty()
-            && !self.is_at_saved_state()
-        {
-            return;
+    /// Yığındaki tüm anlık görüntülerin toplam yaklaşık bellek boyutunu (paylaşımlı görseller tek sayılarak) döndürür.
+    pub fn estimated_bytes(&self) -> usize {
+        let mut seen = HashSet::new();
+        let mut sum = 0usize;
+        for d in self.undo_stack.iter().chain(self.redo_stack.iter()) {
+            sum += d.approx_memory_bytes(&mut seen);
         }
-        if self.undo_stack.len() >= self.max_depth {
+        sum
+    }
+
+    pub fn undo_len(&self) -> usize {
+        self.undo_stack.len()
+    }
+
+    fn enforce_budget(&mut self) {
+        while self.undo_stack.len() > self.max_depth {
             self.undo_stack.remove(0);
             if !self.undo_revs.is_empty() {
                 self.undo_revs.remove(0);
             }
         }
+        while self.undo_stack.len() > 1 && self.estimated_bytes() > self.max_bytes {
+            self.undo_stack.remove(0);
+            if !self.undo_revs.is_empty() {
+                self.undo_revs.remove(0);
+            }
+        }
+    }
+
+    /// Değişiklik öncesi belge anlık görüntüsünü kaydeder (görsel baytlarında derin `PartialEq` yapmaz!).
+    pub fn push(&mut self, snapshot: Document) {
         self.undo_stack.push(snapshot);
         self.undo_revs.push(self.cur_rev);
         self.cur_rev = self.next_rev;
         self.next_rev = self.next_rev.wrapping_add(1).max(1);
         self.redo_stack.clear();
         self.redo_revs.clear();
+        self.enforce_budget();
+    }
+
+    /// Mevcut düzenleme revizyonu kimliğini döndürür (önbellek geçersizleştirme için).
+    pub fn current_rev(&self) -> u64 {
+        self.cur_rev
     }
 
     pub fn can_undo(&self) -> bool {
@@ -5076,6 +5508,7 @@ impl UndoHistory {
         self.undo_stack.push(current.clone());
         self.undo_revs.push(self.cur_rev);
         self.cur_rev = self.redo_revs.pop().unwrap_or(self.cur_rev);
+        self.enforce_budget();
         Some(next)
     }
 

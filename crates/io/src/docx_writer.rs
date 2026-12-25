@@ -4,12 +4,13 @@ use std::io::{BufWriter, Cursor, Seek, Write};
 use std::path::Path;
 
 use anvilwrite_core::{
-    Alignment, Block, ChartBlock, ChartKind, CitationSource, CitationStyle, ColorRgb, Document,
-    EquationBlock, ImageBlock, ImageBorderStyle, ImagePositionMode, ListKind, Orientation,
-    PageBorderStyle, Paragraph, ParagraphStyle, ShapeBlock, ShapeKind, TableBlock, TextRun,
-    TextStyle, Watermark,
+    Alignment, Block, Bookmark, ChartBlock, ChartKind, CitationSource, CitationStyle, ColorRgb,
+    CrossRef, Document, EquationBlock, ImageBlock, ImageBorderStyle, ImagePositionMode,
+    ListKind, Orientation, PageBorderStyle, Paragraph, ParagraphStyle, ShapeBlock, ShapeKind,
+    TableBlock, TextRun, TextStyle, TrackedChange, Watermark,
 };
 use serde::Serialize;
+use std::sync::Arc;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -19,6 +20,18 @@ use crate::{atomic_fs, IoError};
 struct AnvilBibliographyPart<'a> {
     citation_style: CitationStyle,
     sources: &'a [CitationSource],
+}
+
+#[derive(Serialize)]
+struct AnvilMetaPart<'a> {
+    bookmarks: &'a [Bookmark],
+    tracked_changes: &'a [TrackedChange],
+    cross_refs: &'a [CrossRef],
+    cross_ref_target_indices: Vec<Option<usize>>,
+    comment_resolved: Vec<bool>,
+    track_changes_enabled: bool,
+    read_only: bool,
+    auto_number_headings: bool,
 }
 
 /// Belgeyi tam uyumlu OOXML `.docx` dosyasına atomik olarak yazar.
@@ -59,6 +72,13 @@ fn write_docx_to_writer<W: Write + Seek>(
     let has_ooxml_sources = !doc.sources.is_empty();
     let has_bibliography_part =
         has_ooxml_sources || doc.citation_style != CitationStyle::Apa7;
+    let has_meta_part = !doc.bookmarks.is_empty()
+        || !doc.tracked_changes.is_empty()
+        || !doc.cross_refs.is_empty()
+        || doc.comments.iter().any(|c| c.resolved)
+        || doc.track_changes_enabled
+        || doc.read_only
+        || doc.auto_number_headings;
 
     // Köprü (hyperlink), gömülü görsel ve rasterize grafik ilişkilerini önceden topla
     let mut hyperlinks: Vec<(String, String)> = Vec::new();
@@ -108,7 +128,7 @@ fn write_docx_to_writer<W: Write + Seek>(
             has_comments,
             has_footnotes,
             has_endnotes,
-            has_bibliography_part,
+            has_bibliography_part || has_meta_part,
             has_ooxml_sources,
         )
         .as_bytes(),
@@ -130,6 +150,105 @@ fn write_docx_to_writer<W: Write + Seek>(
         };
         if let Ok(json_bytes) = serde_json::to_vec(&bib_part) {
             zip.start_file("docProps/anvil_bibliography.json", opts)?;
+            zip.write_all(&json_bytes)?;
+        }
+    }
+    if has_meta_part {
+        // DOCX yazıcısının başlık/altyazı için ürettiği ekstra `<w:p>` bloklarını hesaplayarak
+        // her kaynak bloğun yeniden okunduğunda alacağı gerçek indeks eşlemesini üret!
+        let mut emitted_index: Vec<usize> = Vec::with_capacity(doc.blocks.len());
+        let mut cur_emitted = 0usize;
+        for b in &doc.blocks {
+            match b {
+                Block::Table(t) => {
+                    let has_cap = usize::from(!t.caption.trim().is_empty());
+                    emitted_index.push(cur_emitted + has_cap);
+                    cur_emitted += 1 + has_cap;
+                }
+                Block::Image(im) => {
+                    let has_cap = usize::from(!im.caption.trim().is_empty());
+                    emitted_index.push(cur_emitted);
+                    cur_emitted += 1 + has_cap;
+                }
+                Block::Chart(ch) => {
+                    let has_title = usize::from(!ch.title.trim().is_empty());
+                    let has_cap = usize::from(!ch.caption.trim().is_empty());
+                    emitted_index.push(cur_emitted + has_title);
+                    cur_emitted += 1 + has_title + has_cap;
+                }
+                Block::Shape(sh) => {
+                    let has_title = usize::from(sh.kind == ShapeKind::ProcessSteps3);
+                    emitted_index.push(cur_emitted + has_title);
+                    cur_emitted += 1 + has_title;
+                }
+                Block::Paragraph(_)
+                | Block::Callout(_)
+                | Block::Equation(_)
+                | Block::PageBreak
+                | Block::HorizontalRule => {
+                    emitted_index.push(cur_emitted);
+                    cur_emitted += 1;
+                }
+            }
+        }
+        let map_idx = |orig: usize| -> usize {
+            emitted_index
+                .get(orig)
+                .copied()
+                .unwrap_or_else(|| cur_emitted.saturating_sub(1))
+        };
+        let block_id_of = |b: &Block| -> Option<u64> {
+            match b {
+                Block::Paragraph(p) => Some(p.id),
+                Block::Table(t) => Some(t.id),
+                Block::Image(im) => Some(im.id),
+                Block::Callout(cb) => Some(cb.id),
+                Block::Chart(ch) => Some(ch.id),
+                Block::Equation(eq) => Some(eq.id),
+                Block::Shape(sh) => Some(sh.id),
+                Block::PageBreak | Block::HorizontalRule => None,
+            }
+        };
+        let remapped_bookmarks: Vec<Bookmark> = doc
+            .bookmarks
+            .iter()
+            .cloned()
+            .map(|mut bm| {
+                bm.block_index = map_idx(bm.block_index);
+                bm
+            })
+            .collect();
+        let remapped_changes: Vec<TrackedChange> = doc
+            .tracked_changes
+            .iter()
+            .cloned()
+            .map(|mut tc| {
+                tc.block_index = map_idx(tc.block_index);
+                tc
+            })
+            .collect();
+        let cross_ref_target_indices: Vec<Option<usize>> = doc
+            .cross_refs
+            .iter()
+            .map(|cr| {
+                doc.blocks
+                    .iter()
+                    .position(|b| block_id_of(b) == Some(cr.target_block_id))
+                    .map(&map_idx)
+            })
+            .collect();
+        let meta_part = AnvilMetaPart {
+            bookmarks: &remapped_bookmarks,
+            tracked_changes: &remapped_changes,
+            cross_refs: &doc.cross_refs,
+            cross_ref_target_indices,
+            comment_resolved: doc.comments.iter().map(|c| c.resolved).collect(),
+            track_changes_enabled: doc.track_changes_enabled,
+            read_only: doc.read_only,
+            auto_number_headings: doc.auto_number_headings,
+        };
+        if let Ok(json_bytes) = serde_json::to_vec(&meta_part) {
+            zip.start_file("docProps/anvil_meta.json", opts)?;
             zip.write_all(&json_bytes)?;
         }
     }
@@ -345,7 +464,7 @@ fn build_ooxml_bibliography_sources_xml(doc: &Document) -> String {
         s.push_str("<b:SourceType>Book</b:SourceType>");
         s.push_str(&format!(
             "<b:Guid>{{10550000-0000-4000-8000-{:012X}}}</b:Guid>",
-            src.id + (idx as u64 + 1) * 16
+            src.id.wrapping_add((idx as u64 + 1).wrapping_mul(16)) & 0x0000_FFFF_FFFF_FFFF
         ));
         s.push_str("<b:Author><b:Author>");
         let surnames = anvilwrite_core::review::parse_author_surnames(&src.author);
@@ -1691,7 +1810,7 @@ fn write_chart_xml(out: &mut String, ch: &ChartBlock, rid: &str, doc_pr_id: u32)
         id: ch.id,
         filename: format!("chart_{}.png", ch.id),
         mime: "image/png".to_string(),
-        bytes: Vec::new(),
+        bytes: Arc::new(Vec::new()),
         width_pt: 380.0,
         height_pt: 218.0,
         alignment: Alignment::Center,

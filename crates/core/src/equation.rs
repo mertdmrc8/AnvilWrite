@@ -94,6 +94,8 @@ pub fn format_latex_to_unicode(latex: &str) -> String {
         (r"\mp", "∓"),
         (r"\times", "×"),
         (r"\div", "÷"),
+        (r"\cdots", "⋯"),
+        (r"\ldots", "…"),
         (r"\cdot", "·"),
         (r"\infty", "∞"),
         (r"\partial", "∂"),
@@ -137,13 +139,46 @@ pub fn format_latex_to_unicode(latex: &str) -> String {
     ];
     for &(from, to) in SYMBOLS {
         if s.contains(from) {
-            s = s.replace(from, to);
+            s = replace_latex_command(&s, from, to);
         }
     }
 
     // Üst ve alt simgeler (`^{...}`, `^2`, `_{...}`, `_i`)
     s = replace_scripts(&s);
     s
+}
+
+/// LaTeX komut sınırını denetleyerek değiştirir: ör. `\le` asla `\left(` içindeki öneki,
+/// `\in` asla `\inf` içindeki öneki, `\cdot` asla `\cdots` içindeki öneki bozmaz!
+fn replace_latex_command(input: &str, cmd: &str, to: &str) -> String {
+    let ends_alpha = cmd
+        .bytes()
+        .last()
+        .map(|b| b.is_ascii_alphabetic())
+        .unwrap_or(false);
+    if !ends_alpha {
+        return input.replace(cmd, to);
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+    while let Some(rel) = input[cursor..].find(cmd) {
+        let abs = cursor + rel;
+        let after = abs + cmd.len();
+        let next_is_alpha = input
+            .as_bytes()
+            .get(after)
+            .map(|b| b.is_ascii_alphabetic())
+            .unwrap_or(false);
+        if next_is_alpha {
+            out.push_str(&input[cursor..after]);
+        } else {
+            out.push_str(&input[cursor..abs]);
+            out.push_str(to);
+        }
+        cursor = after;
+    }
+    out.push_str(&input[cursor..]);
+    out
 }
 
 fn take_braced(s: &str) -> Option<(String, &str)> {

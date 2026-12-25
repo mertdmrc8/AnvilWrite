@@ -7,14 +7,17 @@ use egui::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Anvil Forge ortak 5 tema seçeneği (Obsidian & Alabaster Bento Studio).
+/// AnvilForge ortak 5 tema seçeneği (tüm uygulamalarda birleşik tema adları ve geriye uyumlu serde aliasları).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThemeMode {
     #[default]
+    #[serde(alias = "Obsidian")]
     Dark,
     DarkGray,
+    #[serde(alias = "Alabaster")]
     Light,
     White,
+    #[serde(alias = "Colorful")]
     Midnight,
 }
 
@@ -29,11 +32,11 @@ impl ThemeMode {
 
     pub fn label_tr(self) -> &'static str {
         match self {
-            Self::Dark => "Obsidian Bento (Koyu)",
-            Self::DarkGray => "Koyu Gri (Grafit)",
-            Self::Light => "Alabaster Bento (Açık)",
-            Self::White => "Saf Beyaz (Minimal)",
-            Self::Midnight => "Gece Mavisi",
+            Self::Dark => "Koyu",
+            Self::DarkGray => "Koyu Gri",
+            Self::Light => "Açık",
+            Self::White => "Beyaz",
+            Self::Midnight => "Renkli",
         }
     }
 
@@ -43,17 +46,17 @@ impl ThemeMode {
             Self::DarkGray => "Göz yormayan dengeli grafit bento yüzeyler",
             Self::Light => "Ferah alabaster yüzeyler, ince çizgiler ve safir vurgular",
             Self::White => "Ultra sade ve minimalist açık çalışma alanı",
-            Self::Midnight => "Derin lacivert-slate arka plan ve safir vurgular",
+            Self::Midnight => "Derin lacivert-gece mavisi arka plan ve canlı safir vurgular",
         }
     }
 
     pub fn short_label_tr(self) -> &'static str {
         match self {
-            Self::Dark => "Obsidian",
+            Self::Dark => "Koyu",
             Self::DarkGray => "Koyu Gri",
-            Self::Light => "Alabaster",
+            Self::Light => "Açık",
             Self::White => "Beyaz",
-            Self::Midnight => "Gece",
+            Self::Midnight => "Renkli",
         }
     }
 
@@ -476,6 +479,7 @@ pub fn apply_word_theme(ctx: &egui::Context, mode: ThemeMode) {
         spread: 0,
         color: Color32::from_black_alpha(if pal.dark { 150 } else { 38 }),
     };
+    visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
 
     style
         .text_styles

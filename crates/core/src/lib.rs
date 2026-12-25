@@ -1022,4 +1022,230 @@ mod tests {
         let m_ist = doc.find_all("istanbul", &opts_ww);
         assert_eq!(m_ist.len(), 1);
     }
+
+    #[test]
+    fn test_round11_p0_perf_undo_budget_and_p1_indices_note_renumber() {
+        // 1. P0-1: SpellChecker::check_text_spans matches check_text without suggestions
+        let sc = SpellChecker::new();
+        let sample = "Merhaba dünya xyzzzyy bilinmeyenkelimeqwe test";
+        let spans = sc.check_text_spans(sample);
+        let full = sc.check_text(sample);
+        assert_eq!(spans.len(), full.len());
+        for ((w1, s1, e1), (w2, s2, e2, _)) in spans.iter().zip(full.iter()) {
+            assert_eq!((w1, s1, e1), (w2, s2, e2));
+        }
+
+        // 2. P0-1: O(n) precompute_block_numbering matches O(n) per-block helpers on 120 blocks
+        let mut big = Document::new_blank("Numbering", "Calibri", 11.0);
+        big.blocks.clear();
+        big.auto_number_headings = true;
+        for i in 0..120 {
+            let st = match i % 10 {
+                0 => ParagraphStyle::Heading1,
+                3 => ParagraphStyle::Heading2,
+                6 => ParagraphStyle::Heading3,
+                _ => ParagraphStyle::Normal,
+            };
+            let idx = big.push_paragraph(format!("Blok {}", i), st);
+            if matches!(i % 10, 1 | 2 | 4 | 5) {
+                if let Some(p) = big.blocks[idx].as_paragraph_mut() {
+                    p.list_kind = ListKind::Numbered;
+                }
+            }
+        }
+        let (h_pref, l_idx) = big.precompute_block_numbering();
+        assert_eq!(h_pref.len(), big.blocks.len());
+        assert_eq!(l_idx.len(), big.blocks.len());
+        for i in 0..big.blocks.len() {
+            assert_eq!(h_pref[i], big.heading_number_prefix(i));
+            assert_eq!(l_idx[i], big.numbered_list_index(i));
+        }
+
+        // 3. P0-2: ImageBlock.bytes Arc sharing + UndoHistory byte-budget enforcement
+        let mut doc = Document::new_blank("ArcImg", "Calibri", 11.0);
+        let raw_img = vec![0xABu8; 64 * 1024];
+        let img_idx = doc.insert_image_after(0, "big.png".into(), "image/png".into(), raw_img, 100.0, 80.0);
+        let cloned = doc.clone();
+        assert!(
+            std::sync::Arc::ptr_eq(
+                &doc.blocks[img_idx].as_image().unwrap().bytes,
+                &cloned.blocks[img_idx].as_image().unwrap().bytes
+            ),
+            "Document::clone() görsel baytlarını kopyalamadan Arc ile paylaşmalı!"
+        );
+
+        let mut hist = UndoHistory::with_limits(80, 64 * 1024);
+        for i in 0..20 {
+            let mut d = Document::new_blank(format!("S{}", i), "Calibri", 11.0);
+            d.push_paragraph("A".repeat(10_000), ParagraphStyle::Normal);
+            hist.push(d);
+        }
+        assert!(hist.undo_len() >= 1);
+        assert!(hist.undo_len() < 20, "Bellek bütçesi eski Undo kayıtlarını budamalı!");
+        assert!(hist.estimated_bytes() <= 64 * 1024);
+
+        // 4. P1: Bookmark & TrackedChange indeksleri TOC/TOF/Kaynakça ekleme-güncellemede korunmalı
+        let mut rdoc = Document::new_blank("Indices", "Calibri", 11.0);
+        rdoc.blocks.clear();
+        rdoc.track_changes_enabled = true;
+        let h1 = rdoc.push_paragraph("Giriş", ParagraphStyle::Heading1);
+        let body = rdoc.push_paragraph("Hedef paragraf", ParagraphStyle::Normal);
+        rdoc.add_bookmark("hedef_bm".into(), body);
+        rdoc.record_tracked_change(
+            body,
+            "Yazar".into(),
+            ChangeKind::Edit,
+            "Eski".into(),
+            "Hedef paragraf".into(),
+        );
+        let _ = h1;
+        rdoc.insert_or_update_toc();
+        let bm_idx = rdoc.bookmarks[0].block_index;
+        let tc_idx = rdoc.tracked_changes[0].block_index;
+        assert_eq!(
+            rdoc.blocks[bm_idx].as_paragraph().unwrap().plain_text(),
+            "Hedef paragraf",
+            "TOC eklendikten sonra yer imi hâlâ aynı paragrafa işaret etmeli!"
+        );
+        assert_eq!(
+            rdoc.blocks[tc_idx].as_paragraph().unwrap().plain_text(),
+            "Hedef paragraf",
+            "TOC eklendikten sonra değişiklik izleme hâlâ aynı paragrafa işaret etmeli!"
+        );
+
+        // 5. P1: Paragraf silindiğinde hayatta kalan dipnot [2]->[1] ve sonnot [ii]->[i] işaretleri yeniden numaralanmalı
+        let mut ndoc = Document::new_blank("Notes", "Calibri", 11.0);
+        ndoc.blocks.clear();
+        let b0 = ndoc.push_paragraph("Birinci", ParagraphStyle::Normal);
+        let b1 = ndoc.push_paragraph("İkinci", ParagraphStyle::Normal);
+        let pid0 = ndoc.blocks[b0].as_paragraph().unwrap().id;
+        let pid1 = ndoc.blocks[b1].as_paragraph().unwrap().id;
+        ndoc.add_footnote(pid0, "İlk dipnot".into());
+        ndoc.add_footnote(pid1, "İkinci dipnot".into());
+        ndoc.add_endnote(b0, "İlk sonnot".into());
+        ndoc.add_endnote(b1, "İkinci sonnot".into());
+        assert_eq!(ndoc.blocks[b1].as_paragraph().unwrap().plain_text(), "İkinci[2][ii]");
+
+        ndoc.remove_block(b0);
+        assert_eq!(ndoc.footnotes.len(), 1);
+        assert_eq!(ndoc.endnotes.len(), 1);
+        assert_eq!(
+            ndoc.blocks[0].as_paragraph().unwrap().plain_text(),
+            "İkinci[1][i]",
+            "Silinen dipnot/sonnot sonrası kalan üst-simge işaretleri yeniden numaralanmalı!"
+        );
+    }
+
+    #[test]
+    fn test_wave2_table_merge_remove_xref_boundary_lof_mailmerge_equation() {
+        // 1. TableBlock::remove_col_at / remove_row_at birleşik aralık koruma + resolve_visible_cell
+        let mut tbl = TableBlock::new(1, 3, 4);
+        tbl.rows[0][0].text = "Başlık".into();
+        tbl.rows[0][3].text = "Toplam".into();
+        assert!(tbl.merge_right(0, 0));
+        assert!(tbl.merge_right(0, 0));
+        assert_eq!(tbl.rows[0][0].col_span, 3);
+        assert!(tbl.rows[0][1].merged_hidden);
+        assert_eq!(tbl.resolve_visible_cell(0, 1), (0, 0));
+        tbl.remove_col_at(1);
+        assert_eq!(tbl.col_count(), 3);
+        assert_eq!(tbl.rows[0][0].col_span, 2, "Birleşik aralık içinden sütun silinince span 1 küçülmeli!");
+        assert!(!tbl.rows[0][2].merged_hidden, "Komşu birleşmemiş hücre yutulmamalı!");
+        assert_eq!(tbl.rows[0][2].text, "Toplam");
+
+        // 2. refresh_cross_references rakam sınırı: "Bkz. Şekil 1" değişimi "Bkz. Şekil 10"u "Bkz. Şekil 20" yapmamalı!
+        let mut xdoc = Document::new_blank("XRef", "Calibri", 11.0);
+        xdoc.blocks.clear();
+        let mut img_ids = Vec::new();
+        for i in 0..10 {
+            let idx = xdoc.insert_image_after(
+                xdoc.blocks.len().saturating_sub(1),
+                format!("f{}.png", i + 1),
+                "image/png".into(),
+                vec![1, 2, 3],
+                40.0,
+                40.0,
+            );
+            img_ids.push(xdoc.blocks[idx].as_image().unwrap().id);
+        }
+        let ref_p = xdoc.push_paragraph("Karşılaştır: ", ParagraphStyle::Normal);
+        xdoc.insert_cross_reference(ref_p, img_ids[0], CrossRefKind::Figure);
+        let ref_cur = xdoc.blocks[ref_p].as_paragraph().unwrap().plain_text();
+        xdoc.blocks[ref_p]
+            .as_paragraph_mut()
+            .unwrap()
+            .sync_plain_text_smart(format!("{} ve ", ref_cur));
+        xdoc.insert_cross_reference(ref_p, img_ids[9], CrossRefKind::Figure);
+        // Başa yeni bir şekil ekle -> Şekil 1 -> Şekil 2, Şekil 10 -> Şekil 11 olmalı!
+        let new_id = xdoc.alloc_id();
+        xdoc.blocks.insert(
+            0,
+            Block::Image(ImageBlock {
+                id: new_id,
+                filename: "f0.png".into(),
+                mime: "image/png".into(),
+                bytes: std::sync::Arc::new(vec![1, 2, 3]),
+                width_pt: 40.0,
+                height_pt: 40.0,
+                alignment: Alignment::Center,
+                caption: String::new(),
+                position_mode: ImagePositionMode::Inline,
+                pos_x_pt: 0.0,
+                pos_y_pt: 0.0,
+                lock_aspect: true,
+                border_style: ImageBorderStyle::None,
+                border_color: ColorRgb::BLACK,
+                corner_radius_pt: 0.0,
+                drop_shadow: false,
+                flip_horizontal: false,
+                flip_vertical: false,
+                rotation_deg: 0,
+                opacity: 1.0,
+            }),
+        );
+        xdoc.refresh_cross_references();
+        let ref_txt = xdoc.blocks.last().unwrap().as_paragraph().unwrap().plain_text();
+        assert!(ref_txt.contains("Şekil 2"), "Şekil 1 -> Şekil 2 olmalı: {}", ref_txt);
+        assert!(ref_txt.contains("Şekil 11"), "Şekil 10 -> Şekil 11 olmalı (Şekil 20 değil!): {}", ref_txt);
+        assert!(!ref_txt.contains("Şekil 20"));
+
+        // 3. ŞEKİLLER LİSTESİ detect_stale_fields + update_all_fields desteği
+        xdoc.insert_or_update_list_of_figures();
+        assert!(!xdoc.detect_stale_fields().stale_tof);
+        xdoc.insert_image_after(xdoc.blocks.len() - 1, "extra.png".into(), "image/png".into(), vec![1], 40.0, 40.0);
+        assert!(xdoc.detect_stale_fields().stale_tof, "Yeni şekil eklenince ŞEKİLLER LİSTESİ eskimiş algılanmalı!");
+        xdoc.update_all_fields();
+        assert!(!xdoc.detect_stale_fields().stale_tof, "F9 sonrası ŞEKİLLER LİSTESİ güncel olmalı!");
+
+        // 4. Mail Merge: 2..N kayıtlarda dipnot/sonnot işaretleri yeniden numaralanmalı & yorumlar taşınmalı
+        let mut tmpl = Document::new_blank("MM", "Calibri", 11.0);
+        tmpl.blocks.clear();
+        let mp = tmpl.push_paragraph("Sayın {{AD}}", ParagraphStyle::Normal);
+        let mpid = tmpl.blocks[mp].as_paragraph().unwrap().id;
+        tmpl.add_footnote(mpid, "Not {{AD}}".into());
+        tmpl.add_endnote(mp, "Sonnot {{AD}}".into());
+        tmpl.add_comment(mpid, "Yazar".into(), "2026".into(), "Yorum {{AD}}".into());
+        let data = MailMergeData {
+            headers: vec!["AD".into()],
+            rows: vec![vec!["Ali".into()], vec!["Veli".into()], vec!["Ayşe".into()]],
+        };
+        let merged = merge_all_rows_into_document(&tmpl, &data);
+        assert_eq!(merged.footnotes.len(), 3);
+        assert_eq!(merged.endnotes.len(), 3);
+        assert_eq!(merged.comments.len(), 3, "Mail Merge 2..N kayıtların yorumlarını korumalı!");
+        let paras: Vec<String> = merged
+            .blocks
+            .iter()
+            .filter_map(|b| b.as_paragraph().map(|p| p.plain_text()))
+            .collect();
+        assert_eq!(paras[0], "Sayın Ali[1][i]");
+        assert_eq!(paras[1], "Sayın Veli[2][ii]");
+        assert_eq!(paras[2], "Sayın Ayşe[3][iii]");
+
+        // 5. Equation word-boundary LaTeX dönüştürme
+        let eq = format_latex_to_unicode(r"\left(x \le y\right) + \inf S + \cdots + \in A");
+        assert!(!eq.contains("≤ft"), "\\left( asla ≤ft( olmamalı: {}", eq);
+        assert!(!eq.contains("∈f"), "\\inf asla ∈f olmamalı: {}", eq);
+        assert!(eq.contains('≤') && eq.contains('∈') && eq.contains('⋯'), "Geçerli semboller dönüşmeli: {}", eq);
+    }
 }

@@ -204,8 +204,9 @@ impl SpellChecker {
         out
     }
 
-    /// Metin içindeki hatalı sözcükleri karakter aralıklarıyla birlikte döndürür.
-    pub fn check_text(&self, text: &str) -> Vec<(String, usize, usize, Vec<String>)> {
+    /// Metin içindeki hatalı sözcüklerin yalnızca `(sözcük, char_start, char_end)` aralıklarını döndürür
+    /// (Damerau-Levenshtein `suggest()` çalıştırmaz — canlı kırmızı dalgalı alt çizgi çizimi için O(kelime) hızında!).
+    pub fn check_text_spans(&self, text: &str) -> Vec<(String, usize, usize)> {
         let mut issues = Vec::new();
         let chars: Vec<char> = text.chars().collect();
         let mut i = 0usize;
@@ -221,18 +222,24 @@ impl SpellChecker {
                 let is_apostrophe_proper = (raw.contains('\'') || raw.contains('’'))
                     && word.chars().next().map(|c| c.is_uppercase()).unwrap_or(false);
                 if word_len >= 2 && !self.is_word_valid_impl(word, is_apostrophe_proper) {
-                    issues.push((
-                        word.to_string(),
-                        start,
-                        start + word_len,
-                        self.suggest(word, 5),
-                    ));
+                    issues.push((word.to_string(), start, start + word_len));
                 }
             } else {
                 i += 1;
             }
         }
         issues
+    }
+
+    /// Metin içindeki hatalı sözcükleri karakter aralıkları ve düzeltme önerileriyle birlikte döndürür.
+    pub fn check_text(&self, text: &str) -> Vec<(String, usize, usize, Vec<String>)> {
+        self.check_text_spans(text)
+            .into_iter()
+            .map(|(word, start, end)| {
+                let sugs = self.suggest(&word, 5);
+                (word, start, end, sugs)
+            })
+            .collect()
     }
 
     /// Tüm belgeyi tarayıp yazım sorunlarının listesini döndürür (F7 Yazım Denetimi).

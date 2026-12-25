@@ -243,7 +243,7 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                     .font(bold_font(11.0))
                                     .color(Color32::WHITE),
                             )
-                            .fill(pal.word_blue)
+                            .fill(pal.solid_accent_bg())
                             .stroke(Stroke::new(
                                 1.0_f32,
                                 Color32::from_rgba_unmultiplied(255, 255, 255, 45),
@@ -438,6 +438,8 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     ui.set_max_height(RIBBON_CARD_HEIGHT - 8.0);
                     egui::ScrollArea::horizontal()
                         .id_salt(("anvilwrite_ribbon_scroll", app.active_tab))
+                        .min_scrolled_height(0.0)
+                        .max_height(RIBBON_CARD_HEIGHT - 8.0)
                         .scroll_bar_visibility(
                             egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
                         )
@@ -4140,7 +4142,7 @@ pub fn draw_window_control_buttons(
 /// Çerçevesiz (`with_decorations(false)`) pencerede 8 yönlü kenar/köşe yeniden boyutlandırma.
 pub fn handle_borderless_window_resize(ctx: &egui::Context) {
     let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-    if is_max {
+    if is_max || ctx.is_using_pointer() {
         return;
     }
     let (hover_pos, primary_pressed, any_down) = ctx.input(|i| {
@@ -4165,12 +4167,11 @@ pub fn handle_borderless_window_resize(ctx: &egui::Context) {
     let near_top = pos.y <= screen.min.y + 3.5;
     let near_bottom = pos.y >= screen.max.y - corner;
 
-    let in_close_zone = pos.x >= screen.max.x - 40.0 && pos.y <= screen.min.y + 36.0;
+    // Sağ üstteki tüm pencere kontrol düğmelerini (−, □, × — 3 × 40px = 120px) kenar boyutlandırmadan koru!
+    let in_window_controls = pos.x >= screen.max.x - 120.0 && pos.y <= screen.min.y + 36.0;
     let dir = if (left && near_top) || (top && near_left) {
         Some(egui::ResizeDirection::NorthWest)
-    } else if (!in_close_zone && ((right && near_top) || (top && near_right)))
-        || (pos.x >= screen.max.x - 2.5 && pos.y <= screen.min.y + 2.5)
-    {
+    } else if !in_window_controls && ((right && near_top) || (top && near_right)) {
         Some(egui::ResizeDirection::NorthEast)
     } else if (left && near_bottom) || (bottom && near_left) {
         Some(egui::ResizeDirection::SouthWest)
@@ -4178,9 +4179,9 @@ pub fn handle_borderless_window_resize(ctx: &egui::Context) {
         Some(egui::ResizeDirection::SouthEast)
     } else if left {
         Some(egui::ResizeDirection::West)
-    } else if right && !in_close_zone {
+    } else if right && !in_window_controls {
         Some(egui::ResizeDirection::East)
-    } else if top && !in_close_zone {
+    } else if top && !in_window_controls {
         Some(egui::ResizeDirection::North)
     } else if bottom {
         Some(egui::ResizeDirection::South)

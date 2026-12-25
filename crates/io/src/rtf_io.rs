@@ -144,8 +144,36 @@ pub fn write_rtf(doc: &Document, path: &Path) -> Result<(), IoError> {
     Ok(())
 }
 
+/// `.rtf` dosyası için maksimum okuma boyutu (32 MiB — OOM koruması).
+const MAX_RTF_BYTES: u64 = 32 * 1024 * 1024;
+/// RTF `{ ... }` grup yığını derinlik üst sınırı (OOM / yığın taşması koruması).
+const MAX_RTF_STACK_DEPTH: usize = 256;
+
+fn rtf_encoding_for_codepage(cpg: i32) -> &'static encoding_rs::Encoding {
+    match cpg {
+        1250 => encoding_rs::WINDOWS_1250,
+        1251 => encoding_rs::WINDOWS_1251,
+        1252 => encoding_rs::WINDOWS_1252,
+        1253 => encoding_rs::WINDOWS_1253,
+        1254 => encoding_rs::WINDOWS_1254,
+        1255 => encoding_rs::WINDOWS_1255,
+        1256 => encoding_rs::WINDOWS_1256,
+        1257 => encoding_rs::WINDOWS_1257,
+        1258 => encoding_rs::WINDOWS_1258,
+        65001 => encoding_rs::UTF_8,
+        _ => WINDOWS_1254,
+    }
+}
+
 /// `.rtf` dosyasını okuyarak biçimlendirilmiş `Document` yapısına dönüştürür.
 pub fn read_rtf(path: &Path) -> Result<Document, IoError> {
+    let meta = fs::metadata(path)?;
+    if meta.len() > MAX_RTF_BYTES {
+        return Err(IoError::InvalidFormat(format!(
+            "RTF dosyası 32 MiB güvenlik sınırını aşıyor ({} bayt).",
+            meta.len()
+        )));
+    }
     let raw = fs::read(path)?;
     let title = path
         .file_stem()
@@ -156,7 +184,29 @@ pub fn read_rtf(path: &Path) -> Result<Document, IoError> {
 
 /// Ham RTF bayt dizisini (ör. Windows Pano `CF_RTF`) doğrudan biçimlendirilmiş `Document`'a dönüştürür.
 pub fn parse_rtf_bytes(raw: &[u8], title: &str) -> Document {
-    let src = WINDOWS_1254.decode(raw).0.into_owned();
+    let raw_capped = if raw.len() as u64 > MAX_RTF_BYTES {
+        &raw[..(MAX_RTF_BYTES as usize)]
+    } else {
+        raw
+    };
+    let mut active_enc: &'static encoding_rs::Encoding = WINDOWS_1254;
+    // Başlıkta `\ansicpgN` varsa doğru kod sayfasını önceden belirle (ör. 1252, 1254, 1250)
+    if let Some(pos) = raw_capped
+        .windows(8)
+        .take(512)
+        .position(|w| w == b"\\ansicpg")
+    {
+        let mut p = pos + 8;
+        let mut digits = String::new();
+        while p < raw_capped.len() && raw_capped[p].is_ascii_digit() && digits.len() < 6 {
+            digits.push(raw_capped[p] as char);
+            p += 1;
+        }
+        if let Ok(cp) = digits.parse::<i32>() {
+            active_enc = rtf_encoding_for_codepage(cp);
+        }
+    }
+    let src = active_enc.decode(raw_capped).0.into_owned();
     let mut doc = Document::new_blank(title, "Calibri", 11.0);
     doc.blocks.clear();
 
@@ -176,6 +226,7 @@ pub fn parse_rtf_bytes(raw: &[u8], title: &str) -> Document {
         uc: 1,
     };
     let mut pending_high_surrogate: Option<u16> = None;
+    let mut skipped_overflow_depth: usize = 0;
 
     let mut cur_para = Paragraph::new(doc.alloc_id());
     cur_para.runs.clear();
@@ -195,13 +246,19 @@ pub fn parse_rtf_bytes(raw: &[u8], title: &str) -> Document {
             '{' => {
                 pending_high_surrogate = None;
                 flush_run(&mut cur_buf, &mut cur_para, &state.style);
-                stack.push(state.clone());
+                if stack.len() < MAX_RTF_STACK_DEPTH {
+                    stack.push(state.clone());
+                } else {
+                    skipped_overflow_depth += 1;
+                }
                 i += 1;
             }
             '}' => {
                 pending_high_surrogate = None;
                 flush_run(&mut cur_buf, &mut cur_para, &state.style);
-                if let Some(prev) = stack.pop() {
+                if skipped_overflow_depth > 0 {
+                    skipped_overflow_depth -= 1;
+                } else if let Some(prev) = stack.pop() {
                     state = prev;
                 }
                 i += 1;
@@ -231,7 +288,7 @@ pub fn parse_rtf_bytes(raw: &[u8], title: &str) -> Document {
                         if let Ok(b) = u8::from_str_radix(hex, 16) {
                             if !state.skip_group {
                                 let single = [b];
-                                let (decoded, _, _) = WINDOWS_1254.decode(&single);
+                                let (decoded, _, _) = active_enc.decode(&single);
                                 cur_buf.push_str(&decoded);
                             }
                         }
@@ -271,10 +328,30 @@ pub fn parse_rtf_bytes(raw: &[u8], title: &str) -> Document {
 
                     if matches!(
                         word,
-                        "fonttbl" | "colortbl" | "stylesheet" | "info" | "pict" | "header" | "footer"
+                        "fonttbl"
+                            | "colortbl"
+                            | "stylesheet"
+                            | "info"
+                            | "pict"
+                            | "header"
+                            | "headerl"
+                            | "headerr"
+                            | "headerf"
+                            | "footer"
+                            | "footerl"
+                            | "footerr"
+                            | "footerf"
+                            | "footnote"
+                            | "annotation"
                     ) {
                         pending_high_surrogate = None;
                         state.skip_group = true;
+                        continue;
+                    }
+                    if word == "ansicpg" {
+                        if let Some(cp) = param {
+                            active_enc = rtf_encoding_for_codepage(cp);
+                        }
                         continue;
                     }
                     if state.skip_group {
@@ -346,11 +423,20 @@ pub fn parse_rtf_bytes(raw: &[u8], title: &str) -> Document {
                             }
                         }
                         "cell" => {
-                            if !cur_buf.is_empty() && !cur_buf.ends_with('\t') {
-                                cur_buf.push('\t');
-                            }
+                            cur_buf.push('\t');
                         }
                         "par" | "line" | "row" => {
+                            if word == "row" {
+                                if cur_buf.ends_with('\t') {
+                                    cur_buf.pop();
+                                } else if cur_buf.is_empty() {
+                                    if let Some(last) = cur_para.runs.last_mut() {
+                                        if last.text.ends_with('\t') {
+                                            last.text.pop();
+                                        }
+                                    }
+                                }
+                            }
                             flush_run(&mut cur_buf, &mut cur_para, &state.style);
                             cur_para.alignment = state.align;
                             if cur_para.runs.is_empty() {

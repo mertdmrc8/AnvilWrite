@@ -255,7 +255,7 @@ fn test_real_ms_word_com_opens_anvilwrite_docx_cleanly() {
     assert_eq!(tbl_back.rows.len(), 2);
     assert_eq!(tbl_back.rows[1][1].text, "Değer 2");
     let img_back = roundtripped.blocks.iter().find_map(|b| b.as_image()).expect("Görsel okunmalıydı");
-    assert_eq!(img_back.bytes, tiny_png);
+    assert_eq!(img_back.bytes.as_ref(), &tiny_png);
     assert_eq!(roundtripped.comments.len(), 1);
     assert_eq!(roundtripped.page_setup.columns, 2);
 
@@ -2088,7 +2088,7 @@ fn test_round6_xss_hyperlink_and_image_mime_sanitization() {
         id: img_id,
         filename: "evil.png".to_string(),
         mime: "image/svg+xml\" onload=\"alert(1)".to_string(),
-        bytes: vec![1, 2, 3, 4],
+        bytes: std::sync::Arc::new(vec![1, 2, 3, 4]),
         width_pt: 80.0,
         height_pt: 60.0,
         alignment: Alignment::Center,

@@ -98,6 +98,9 @@ pub fn draw_navigation_pane(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                                     }
                                     if resp.clicked() {
+                                        app.clear_multi_selection();
+                                        app.active_selection = None;
+                                        app.active_cursor_char = 0;
                                         app.active_block = hit.block_index;
                                         app.scroll_to_block = Some(hit.block_index);
                                         app.focus_block = Some(hit.block_index);
@@ -108,7 +111,7 @@ pub fn draw_navigation_pane(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         ui.separator();
                     }
 
-                    let outline = app.doc.heading_outline();
+                    let outline = app.cached_heading_outline().to_vec();
                     if outline.is_empty() {
                         ui.add_space(8.0);
                         ui.label(
@@ -178,6 +181,9 @@ pub fn draw_navigation_pane(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                     pal.text_muted,
                                 );
                                 if row_resp.clicked() {
+                                    app.clear_multi_selection();
+                                    app.active_selection = None;
+                                    app.active_cursor_char = 0;
                                     app.active_block = item.block_index;
                                     app.scroll_to_block = Some(item.block_index);
                                     app.focus_block = Some(item.block_index);
@@ -205,6 +211,9 @@ pub fn draw_navigation_pane(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             }
                             if resp.clicked() {
                                 let target = bm.block_index.min(app.doc.blocks.len().saturating_sub(1));
+                                app.clear_multi_selection();
+                                app.active_selection = None;
+                                app.active_cursor_char = 0;
                                 app.active_block = target;
                                 app.scroll_to_block = Some(target);
                                 app.focus_block = Some(target);
@@ -634,10 +643,21 @@ pub fn draw_split_preview_pane(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 });
             if let Some((e_idx, new_txt)) = deferred_edit {
                 if !app.doc.read_only {
-                    app.snapshot_before_edit();
+                    let before_txt = app
+                        .doc
+                        .blocks
+                        .get(e_idx)
+                        .and_then(|b| b.as_paragraph())
+                        .map(|p| p.plain_text())
+                        .unwrap_or_default();
+                    app.snapshot_before_typing_edit(e_idx, &before_txt, &new_txt);
                     let new_char_len = new_txt.chars().count();
                     if let Some(p) = app.doc.blocks.get_mut(e_idx).and_then(|b| b.as_paragraph_mut()) {
-                        p.sync_plain_text_smart(new_txt);
+                        p.sync_plain_text_smart(new_txt.clone());
+                    }
+                    app.record_para_edit_if_tracked(e_idx, before_txt, new_txt);
+                    if app.show_find_replace {
+                        app.refresh_search();
                     }
                     if app.active_block == e_idx {
                         app.active_cursor_char = app.active_cursor_char.min(new_char_len);
@@ -646,6 +666,9 @@ pub fn draw_split_preview_pane(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 }
             }
             if let Some(j_idx) = jump_to {
+                app.clear_multi_selection();
+                app.active_selection = None;
+                app.active_cursor_char = 0;
                 app.active_block = j_idx;
                 app.scroll_to_block = Some(j_idx);
             }
@@ -2049,9 +2072,43 @@ fn draw_document_blocks(
     let block_count = app.doc.blocks.len();
     let zoom = app.zoom;
     let show_marks = app.settings.show_formatting_marks;
+    app.ensure_cached_block_numbering();
+    let zoom_key = (zoom * 100.0).round() as u16;
+    let use_block_cull = block_indices.len() > 25 && scroll_target.is_none();
+    let blk_clip_min = ui.clip_rect().min.y - 400.0;
+    let blk_clip_max = ui.clip_rect().max.y + 400.0;
 
     for &idx in block_indices {
         let is_active = app.active_block == idx && !app.editing_header && !app.editing_footer;
+        // Serbest konumlandırılmış görseller metin akışında 0px yer kaplar — kırpma/yer ayırma dışı!
+        if let Block::Image(im) = &app.doc.blocks[idx] {
+            if im.position_mode == anvilwrite_core::ImagePositionMode::FreeFloating {
+                continue;
+            }
+        }
+        let block_cache_key: u64 = match &app.doc.blocks[idx] {
+            Block::Paragraph(p) => p.id,
+            Block::Table(t) => t.id,
+            Block::Image(im) => im.id,
+            Block::Callout(cb) => cb.id,
+            Block::Chart(ch) => ch.id,
+            Block::Equation(eq) => eq.id,
+            Block::Shape(sh) => sh.id,
+            Block::PageBreak | Block::HorizontalRule => u64::MAX - (idx as u64),
+        };
+        if use_block_cull && !is_active {
+            let est_h = app
+                .block_height_cache
+                .get(&(block_cache_key, zoom_key))
+                .copied()
+                .unwrap_or(28.0);
+            let cur_y = ui.cursor().min.y;
+            if cur_y + est_h < blk_clip_min || cur_y > blk_clip_max {
+                ui.allocate_exact_size(Vec2::new(content_w, est_h), Sense::hover());
+                continue;
+            }
+        }
+        let block_y_start = ui.cursor().min.y;
 
         match &app.doc.blocks[idx] {
             Block::PageBreak => {
@@ -2094,6 +2151,8 @@ fn draw_document_blocks(
                 {
                     action = BlockAction::RemoveBlock(idx);
                 }
+                let measured_h = (ui.cursor().min.y - block_y_start).max(16.0);
+                app.block_height_cache.insert((block_cache_key, zoom_key), measured_h);
                 continue;
             }
             Block::HorizontalRule => {
@@ -2123,19 +2182,19 @@ fn draw_document_blocks(
                 {
                     action = BlockAction::RemoveBlock(idx);
                 }
+                let measured_h = (ui.cursor().min.y - block_y_start).max(16.0);
+                app.block_height_cache.insert((block_cache_key, zoom_key), measured_h);
                 continue;
             }
             Block::Table(_) => {
                 if let Some(rm) = draw_table_block(app, ui, pal, idx, content_w, paper_text, is_active) {
                     action = rm;
                 }
+                let measured_h = (ui.cursor().min.y - block_y_start).max(16.0);
+                app.block_height_cache.insert((block_cache_key, zoom_key), measured_h);
                 continue;
             }
-            Block::Image(im) => {
-                // Serbest konumlandırılmış görseller metin akışını bozmaz; sayfa üzerinde serbest katmanda çizilir!
-                if im.position_mode == anvilwrite_core::ImagePositionMode::FreeFloating {
-                    continue;
-                }
+            Block::Image(_) => {
                 if let Some(rm) = draw_image_block(
                     app,
                     ui,
@@ -2149,38 +2208,61 @@ fn draw_document_blocks(
                 ) {
                     action = rm;
                 }
+                let measured_h = (ui.cursor().min.y - block_y_start).max(16.0);
+                app.block_height_cache.insert((block_cache_key, zoom_key), measured_h);
                 continue;
             }
             Block::Callout(_) => {
                 if let Some(rm) = draw_callout_block(app, ui, pal, idx, content_w, paper_text, is_active) {
                     action = rm;
                 }
+                let measured_h = (ui.cursor().min.y - block_y_start).max(16.0);
+                app.block_height_cache.insert((block_cache_key, zoom_key), measured_h);
                 continue;
             }
             Block::Chart(_) => {
                 if let Some(rm) = draw_chart_block(app, ui, pal, idx, content_w, paper_text, is_active) {
                     action = rm;
                 }
+                let measured_h = (ui.cursor().min.y - block_y_start).max(16.0);
+                app.block_height_cache.insert((block_cache_key, zoom_key), measured_h);
                 continue;
             }
             Block::Equation(_) => {
                 if let Some(rm) = draw_equation_block(app, ui, pal, idx, content_w, paper_text, is_active) {
                     action = rm;
                 }
+                let measured_h = (ui.cursor().min.y - block_y_start).max(16.0);
+                app.block_height_cache.insert((block_cache_key, zoom_key), measured_h);
                 continue;
             }
             Block::Shape(_) => {
                 if let Some(rm) = draw_shape_block(app, ui, ctx, pal, idx, content_w, is_active) {
                     action = rm;
                 }
+                let measured_h = (ui.cursor().min.y - block_y_start).max(16.0);
+                app.block_height_cache.insert((block_cache_key, zoom_key), measured_h);
                 continue;
             }
             Block::Paragraph(_) => {}
         }
 
-        // Paragraf verilerini oku
-        let list_num = app.doc.numbered_list_index(idx);
-        let heading_num_prefix = app.doc.heading_number_prefix(idx);
+        // Paragraf verilerini oku (O(1) önbellekli başlık & liste numarası — O(n²) tarama yok!)
+        let (list_num, heading_num_prefix) = app
+            .cached_numbering
+            .as_ref()
+            .map(|(_, _, _, h_pref, l_idx)| {
+                (
+                    l_idx.get(idx).copied().unwrap_or(1),
+                    h_pref.get(idx).cloned().unwrap_or_default(),
+                )
+            })
+            .unwrap_or_else(|| {
+                (
+                    app.doc.numbered_list_index(idx),
+                    app.doc.heading_number_prefix(idx),
+                )
+            });
         let p_clone = app.doc.blocks[idx].as_paragraph().unwrap().clone();
         let space_before = (p_clone.space_before_pt * zoom).max(0.0);
         let space_after = (p_clone.space_after_pt * zoom).max(2.0);
@@ -2491,9 +2573,11 @@ fn draw_document_blocks(
                             ui.painter(),
                             &output.galley,
                             output.galley_pos,
+                            p_clone.id,
                             &text_buf,
                             0,
                             &app.spell_checker,
+                            &mut app.spell_span_cache,
                         );
                     }
                     let resp = output.response;
@@ -2538,10 +2622,28 @@ fn draw_document_blocks(
                     }
                     if app.focus_block == Some(idx) {
                         resp.request_focus();
-                        let desired_c = app.active_cursor_char.min(text_buf.chars().count());
+                        let text_len = text_buf.chars().count();
+                        let desired_c = app.active_cursor_char.min(text_len);
                         if let Some(mut state) = egui::TextEdit::load_state(ctx, edit_id) {
-                            let ccursor = egui::text::CCursor::new(desired_c);
-                            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(ccursor)));
+                            let range = if let Some((lo, hi)) = app.active_selection {
+                                let clo = lo.min(hi).min(text_len);
+                                let chi = lo.max(hi).min(text_len);
+                                if clo < chi {
+                                    let (sec, pri) =
+                                        if desired_c == clo { (chi, clo) } else { (clo, chi) };
+                                    egui::text::CCursorRange::two(
+                                        egui::text::CCursor::new(sec),
+                                        egui::text::CCursor::new(pri),
+                                    )
+                                } else {
+                                    egui::text::CCursorRange::one(egui::text::CCursor::new(
+                                        desired_c,
+                                    ))
+                                }
+                            } else {
+                                egui::text::CCursorRange::one(egui::text::CCursor::new(desired_c))
+                            };
+                            state.cursor.set_char_range(Some(range));
                             state.store(ctx, edit_id);
                         }
                         app.focus_block = None;
@@ -2636,7 +2738,11 @@ fn draw_document_blocks(
                                     AutoFormatAction::None => {}
                                 }
                             }
-                            app.snapshot_before_edit();
+                            if auto_list.is_some() || expanded_snippet_trig.is_some() {
+                                app.snapshot_before_edit();
+                            } else {
+                                app.snapshot_before_typing_edit(idx, &before_txt, &final_txt);
+                            }
                             if let Some(p) = app.doc.blocks[idx].as_paragraph_mut() {
                                 if let Some(lk) = auto_list {
                                     p.list_kind = lk;
@@ -2759,9 +2865,11 @@ fn draw_document_blocks(
                             ui.painter(),
                             &galley,
                             draw_pos,
+                            p_clone.id,
                             &plain_for_spell,
                             skipped_dc,
                             &app.spell_checker,
+                            &mut app.spell_span_cache,
                         );
                     }
                     if let Some(((sb, _), (eb, _))) = app.normalized_multi_selection() {
@@ -2853,6 +2961,9 @@ fn draw_document_blocks(
                 Stroke::new(1.2_f32, pal.word_blue_bright),
             );
         }
+        let measured_h = (ui.cursor().min.y - block_y_start).max(16.0);
+        app.block_height_cache
+            .insert((block_cache_key, zoom_key), measured_h);
 
         // Sol Kenar Satır Numaraları (WordCraft Layout görünümü!)
         if app.doc.page_setup.show_line_numbers {
@@ -3197,7 +3308,7 @@ fn draw_table_block(
         ui.add_space(3.0);
     }
     if is_active && !app.doc.read_only {
-        let cur_rc = app
+        let raw_rc = app
             .active_table_cell
             .and_then(|(b, r, c)| {
                 if b == idx {
@@ -3210,6 +3321,7 @@ fn draw_table_block(
                 }
             })
             .unwrap_or((tbl.rows.len().saturating_sub(1), tbl.col_count().saturating_sub(1)));
+        let cur_rc = tbl.resolve_visible_cell(raw_rc.0, raw_rc.1);
         draw_inline_block_toolbar(ui, pal, |ui| {
             ui.label(egui::RichText::new("Tablo:").font(bold_font(10.5)).color(pal.word_blue_bright));
             if ui.small_button("+ Satır").clicked() {
@@ -3218,11 +3330,8 @@ fn draw_table_block(
             }
             if ui.small_button("- Satır").clicked() {
                 tbl.remove_row_at(cur_rc.0);
-                app.active_table_cell = Some((
-                    idx,
-                    cur_rc.0.min(tbl.rows.len().saturating_sub(1)),
-                    cur_rc.1.min(tbl.col_count().saturating_sub(1)),
-                ));
+                let (nr, nc) = tbl.resolve_visible_cell(cur_rc.0, cur_rc.1);
+                app.active_table_cell = Some((idx, nr, nc));
                 dirty = true;
             }
             if ui.small_button("+ Sütun").clicked() {
@@ -3231,11 +3340,8 @@ fn draw_table_block(
             }
             if ui.small_button("- Sütun").clicked() {
                 tbl.remove_col_at(cur_rc.1);
-                app.active_table_cell = Some((
-                    idx,
-                    cur_rc.0.min(tbl.rows.len().saturating_sub(1)),
-                    cur_rc.1.min(tbl.col_count().saturating_sub(1)),
-                ));
+                let (nr, nc) = tbl.resolve_visible_cell(cur_rc.0, cur_rc.1);
+                app.active_table_cell = Some((idx, nr, nc));
                 dirty = true;
             }
             egui::ComboBox::from_id_salt(("anvilwrite_tbl_preset", tbl.id))
@@ -5370,23 +5476,47 @@ fn paint_wavy_underline(painter: &egui::Painter, x0: f32, x1: f32, y: f32, color
 }
 
 /// Paragraftaki tüm yazım hatalarını Galley karakter metriklerinden kırmızı dalgalı alt çizgiyle boyar.
+/// Öneri (`suggest()`) hesaplamadan yalnızca önbellekli span taraması yapar (60 FPS garantisi).
+#[allow(clippy::too_many_arguments)]
 fn paint_paragraph_spell_squiggles(
     painter: &egui::Painter,
     galley: &egui::Galley,
     galley_pos: Pos2,
+    para_id: u64,
     plain_text: &str,
     char_offset_skipped: usize,
     sc: &anvilwrite_core::SpellChecker,
+    spell_span_cache: &mut std::collections::HashMap<(u64, u64), Vec<(usize, usize)>>,
 ) {
     if plain_text.is_empty() {
         return;
     }
-    let issues = sc.check_text(plain_text);
+    let text_hash = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        plain_text.hash(&mut h);
+        h.finish()
+    };
+    let cache_key = (para_id, text_hash);
+    if !spell_span_cache.contains_key(&cache_key) {
+        if spell_span_cache.len() > 4096 {
+            spell_span_cache.clear();
+        }
+        let spans: Vec<(usize, usize)> = sc
+            .check_text_spans(plain_text)
+            .into_iter()
+            .map(|(_, cs, ce)| (cs, ce))
+            .collect();
+        spell_span_cache.insert(cache_key, spans);
+    }
+    let Some(issues) = spell_span_cache.get(&cache_key) else {
+        return;
+    };
     if issues.is_empty() {
         return;
     }
     let squiggle_col = Color32::from_rgb(220, 38, 38);
-    for (_, raw_cs, raw_ce, _) in issues {
+    for &(raw_cs, raw_ce) in issues {
         if raw_cs >= raw_ce || raw_ce <= char_offset_skipped {
             continue;
         }
@@ -5781,6 +5911,7 @@ fn draw_context_menu_and_mini_toolbar(
                                     }
                                     if ctx_menu_row(ui, pal, IconKind::NewDoc, "Sözlüğe Ekle", "").clicked() {
                                         app.spell_checker.add_user_word(wrong_word);
+                                        app.spell_span_cache.clear();
                                         if !cfg!(test) {
                                             crate::settings::AppSettings::save_user_dictionary(
                                                 &app.spell_checker.user_words(),
@@ -5792,6 +5923,7 @@ fn draw_context_menu_and_mini_toolbar(
                                     }
                                     if ctx_menu_row(ui, pal, IconKind::ClearFormat, "Yoksay", "").clicked() {
                                         app.spell_checker.ignore_word(wrong_word);
+                                        app.spell_span_cache.clear();
                                         app.status_message =
                                             format!("'{}' bu belgede yoksayıldı.", wrong_word);
                                         close_menu = true;
@@ -6037,7 +6169,6 @@ fn draw_image_context_menu(
         .fixed_pos(anchor)
         .constrain_to(screen.shrink(6.0))
         .show(ctx, |ui| {
-            ui.visuals_mut().override_text_color = Some(pal.text_primary);
             ui.visuals_mut().selection.bg_fill = pal.word_blue;
             ui.visuals_mut().selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
             ui.vertical(|ui| {

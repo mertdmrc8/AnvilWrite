@@ -1,10 +1,12 @@
 //! GitHub Releases tabanlı, API kota sınırsız (403'süz) AnvilWrite Windows otomatik güncelleyici.
 
 use semver::Version;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub const GITHUB_OWNER: &str = "mertdmrc8";
 pub const GITHUB_REPO: &str = "AnvilWrite";
@@ -12,8 +14,13 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// İndirilen PE kurulum/çalıştırılabilir dosyası için minimum makul dosya boyutu (64 KiB).
 pub const MIN_INSTALLER_BYTES: u64 = 64 * 1024;
+/// İndirilen kurulum dosyası için üst güvenlik sınırı (256 MiB — disk doldurma/DoS koruması).
+pub const MAX_INSTALLER_BYTES: u64 = 256 * 1024 * 1024;
 
-/// İndirme bağlantısının yalnızca resmi AnvilWrite GitHub Releases deposuna işaret ettiğini doğrular.
+static UPDATE_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// İndirme bağlantısının yalnızca resmi AnvilWrite GitHub Releases deposuna işaret ettiğini
+/// ve yol geçişi (`..`, `%2e`, `\`) içermediğini doğrular.
 pub fn is_allowed_download_url(url: &str) -> bool {
     let trimmed = url.trim();
     if trimmed.is_empty() || trimmed.bytes().any(|b| b <= 0x20 || b == 0x7F) {
@@ -23,7 +30,57 @@ pub fn is_allowed_download_url(url: &str) -> bool {
         "https://github.com/{}/{}/releases/download/",
         GITHUB_OWNER, GITHUB_REPO
     );
-    trimmed.starts_with(&prefix) && trimmed.len() > prefix.len()
+    if !trimmed.starts_with(&prefix) || trimmed.len() <= prefix.len() {
+        return false;
+    }
+    let tail = &trimmed[prefix.len()..];
+    let lower = tail.to_ascii_lowercase();
+    if tail.contains("..")
+        || tail.contains('\\')
+        || tail.contains('?')
+        || tail.contains('#')
+        || lower.contains("%2e")
+        || lower.contains("%5c")
+        || lower.contains("%2f")
+    {
+        return false;
+    }
+    true
+}
+
+/// Akışı `max_bytes` üst sınırıyla kopyalar ve isteğe bağlı `Content-Length` değerini doğrular.
+pub fn copy_bounded_installer<R: Read, W: Write>(
+    reader: R,
+    writer: &mut W,
+    expected_len: Option<u64>,
+    max_bytes: u64,
+) -> Result<u64, String> {
+    if let Some(exp) = expected_len {
+        if exp > max_bytes {
+            return Err(format!(
+                "Kurulum dosyası azami güvenlik boyutunu ({} MB) aşıyor.",
+                max_bytes / (1024 * 1024)
+            ));
+        }
+    }
+    let mut limited = reader.take(max_bytes.saturating_add(1));
+    let written = std::io::copy(&mut limited, writer)
+        .map_err(|e| format!("İndirme kesildi: {}", e))?;
+    if written > max_bytes {
+        return Err(format!(
+            "İndirilen kurulum dosyası azami güvenlik boyutunu ({} MB) aştı.",
+            max_bytes / (1024 * 1024)
+        ));
+    }
+    if let Some(exp) = expected_len {
+        if written != exp {
+            return Err(format!(
+                "İndirme eksik tamamlandı ({} / {} bayt).",
+                written, exp
+            ));
+        }
+    }
+    Ok(written)
 }
 
 /// Yönlendirme sonrası nihai URL'nin güvenli HTTPS GitHub etki alanında olduğunu doğrular.
@@ -85,6 +142,8 @@ fn build_https_agent() -> Result<ureq::Agent, String> {
         .map_err(|e| format!("TLS bağlantısı başlatılamadı: {}", e))?;
     Ok(ureq::AgentBuilder::new()
         .tls_connector(Arc::new(tls))
+        .timeout_connect(Duration::from_secs(10))
+        .timeout_read(Duration::from_secs(30))
         .build())
 }
 
@@ -111,6 +170,15 @@ pub fn cleanup_old_binary() {
         let old = exe.with_extension("old.exe");
         if old.exists() {
             let _ = std::fs::remove_file(old);
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            if s.starts_with("AnvilWrite-Setup-Update") && s.ends_with(".exe") {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
 }
@@ -254,9 +322,18 @@ pub fn download_and_install_async(
             return;
         }
 
+        let expected_len = resp
+            .header("Content-Length")
+            .and_then(|v| v.trim().parse::<u64>().ok());
+
         if is_setup_installer {
-            let setup_path = std::env::temp_dir().join("AnvilWrite-Setup-Update.exe");
-            let mut reader = resp.into_reader();
+            let seq = UPDATE_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let setup_path = std::env::temp_dir().join(format!(
+                "AnvilWrite-Setup-Update-{}-{}.exe",
+                std::process::id(),
+                seq
+            ));
+            let reader = resp.into_reader();
             let mut out_file = match std::fs::File::create(&setup_path) {
                 Ok(f) => f,
                 Err(e) => {
@@ -268,10 +345,10 @@ pub fn download_and_install_async(
                     return;
                 }
             };
-            if let Err(e) = std::io::copy(&mut reader, &mut out_file) {
+            if let Err(e) = copy_bounded_installer(reader, &mut out_file, expected_len, MAX_INSTALLER_BYTES) {
                 drop(out_file);
                 let _ = std::fs::remove_file(&setup_path);
-                let _ = tx.send(UpdateEvent::DownloadError(format!("İndirme kesildi: {}", e)));
+                let _ = tx.send(UpdateEvent::DownloadError(e));
                 ctx.request_repaint();
                 return;
             }
@@ -288,6 +365,7 @@ pub fn download_and_install_async(
                     let _ = tx.send(UpdateEvent::InstallerLaunched);
                 }
                 Err(e) => {
+                    let _ = std::fs::remove_file(&setup_path);
                     let _ = tx.send(UpdateEvent::DownloadError(format!(
                         "Kurulum başlatılamadı: {}",
                         e
@@ -306,7 +384,7 @@ pub fn download_and_install_async(
             return;
         };
         let new_path = exe_path.with_extension("new.exe");
-        let mut reader = resp.into_reader();
+        let reader = resp.into_reader();
         let Ok(mut out_file) = std::fs::File::create(&new_path) else {
             let _ = tx.send(UpdateEvent::DownloadError(
                 "Güncelleme dosyası yazılamadı".to_string(),
@@ -314,10 +392,10 @@ pub fn download_and_install_async(
             ctx.request_repaint();
             return;
         };
-        if let Err(e) = std::io::copy(&mut reader, &mut out_file) {
+        if let Err(e) = copy_bounded_installer(reader, &mut out_file, expected_len, MAX_INSTALLER_BYTES) {
             drop(out_file);
             let _ = std::fs::remove_file(&new_path);
-            let _ = tx.send(UpdateEvent::DownloadError(format!("İndirme kesildi: {}", e)));
+            let _ = tx.send(UpdateEvent::DownloadError(e));
             ctx.request_repaint();
             return;
         }

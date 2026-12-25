@@ -4,12 +4,14 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Cursor, Read, Seek};
 use std::path::Path;
+use std::sync::Arc;
 
 use anvilwrite_core::{
-    Alignment, Block, CitationSource, CitationStyle, ColorRgb, Document, DocumentComment,
-    EquationBlock, Footnote, ImageBlock, ImageBorderStyle, ImagePositionMode, ListKind,
-    Orientation, PageBorderStyle, PageMargins, PageSetup, PageSize, Paragraph, ParagraphStyle,
-    TableBlock, TableCell, TextRun, TextStyle, Watermark, PT_PER_MM, TWIPS_PER_PT,
+    Alignment, Block, Bookmark, CitationSource, CitationStyle, ColorRgb, CrossRef, Document,
+    DocumentComment, EquationBlock, Footnote, ImageBlock, ImageBorderStyle, ImagePositionMode,
+    ListKind, Orientation, PageBorderStyle, PageMargins, PageSetup, PageSize, Paragraph,
+    ParagraphStyle, TableBlock, TableCell, TextRun, TextStyle, TrackedChange, Watermark,
+    PT_PER_MM, TWIPS_PER_PT,
 };
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -25,6 +27,26 @@ struct AnvilBibliographyPart {
     citation_style: CitationStyle,
     #[serde(default)]
     sources: Vec<CitationSource>,
+}
+
+#[derive(Deserialize)]
+struct AnvilMetaPart {
+    #[serde(default)]
+    bookmarks: Vec<Bookmark>,
+    #[serde(default)]
+    tracked_changes: Vec<TrackedChange>,
+    #[serde(default)]
+    cross_refs: Vec<CrossRef>,
+    #[serde(default)]
+    cross_ref_target_indices: Vec<Option<usize>>,
+    #[serde(default)]
+    comment_resolved: Vec<bool>,
+    #[serde(default)]
+    track_changes_enabled: bool,
+    #[serde(default)]
+    read_only: bool,
+    #[serde(default)]
+    auto_number_headings: bool,
 }
 
 /// `.docx` arşivini okuyarak `anvilwrite_core::Document` yapısına dönüştürür.
@@ -138,8 +160,8 @@ fn read_docx_from_reader<R: Read + Seek>(
     }
     doc.page_setup.show_page_numbers = found_footer_content && any_footer_has_page;
 
-    // 4b. Gömülü medya dosyalarını (`word/media/*`) bellek bütçesiyle önbelleğe al (LibreOffice `/word/media/...` dahil)
-    let mut media_files: HashMap<String, Vec<u8>> = HashMap::new();
+    // 4b. Gömülü medya dosyalarını (`word/media/*`) `Arc<Vec<u8>>` ile önbelleğe al (tekrarlı referanslarda OOM önlenir!)
+    let mut media_files: HashMap<String, Arc<Vec<u8>>> = HashMap::new();
     for target in rels.values() {
         if target.starts_with("media/") || target.contains("/media/") {
             if media_files.contains_key(target) {
@@ -160,7 +182,7 @@ fn read_docx_from_reader<R: Read + Seek>(
                         MAX_ZIP_ENTRY_BYTES,
                         MAX_ZIP_TOTAL_BYTES,
                     )?;
-                    media_files.insert(target.clone(), bytes);
+                    media_files.insert(target.clone(), Arc::new(bytes));
                 }
                 Err(ZipError::FileNotFound) => {}
                 Err(e) => return Err(IoError::Zip(e)),
@@ -291,6 +313,62 @@ fn read_docx_from_reader<R: Read + Seek>(
             let max_src_id = part.sources.iter().map(|s| s.id).max().unwrap_or(0);
             doc.sources = part.sources;
             doc.bump_next_id_past(max_src_id);
+        }
+    }
+
+    // 7b. AnvilWrite inceleme/başvuru meta verisi (`docProps/anvil_meta.json`: yer imleri, değişiklik izleme, çapraz başvurular, yorum çözüldü durumu)
+    if let Some(meta_json) = read_zip_string_limited(
+        &mut archive,
+        "docProps/anvil_meta.json",
+        &mut total_decompressed,
+    )? {
+        if let Ok(meta) = serde_json::from_str::<AnvilMetaPart>(&meta_json) {
+            let max_idx = doc.blocks.len().saturating_sub(1);
+            for mut bm in meta.bookmarks {
+                bm.id = doc.alloc_id();
+                bm.block_index = bm.block_index.min(max_idx);
+                doc.bookmarks.push(bm);
+            }
+            for mut tc in meta.tracked_changes {
+                tc.id = doc.alloc_id();
+                tc.block_index = tc.block_index.min(max_idx);
+                tc.paragraph_id = doc
+                    .blocks
+                    .get(tc.block_index)
+                    .and_then(|b| b.as_paragraph())
+                    .map(|p| p.id)
+                    .unwrap_or(0);
+                doc.tracked_changes.push(tc);
+            }
+            let block_id_at = |idx: usize, blocks: &[Block]| -> Option<u64> {
+                match blocks.get(idx)? {
+                    Block::Paragraph(p) => Some(p.id),
+                    Block::Table(t) => Some(t.id),
+                    Block::Image(im) => Some(im.id),
+                    Block::Callout(cb) => Some(cb.id),
+                    Block::Chart(ch) => Some(ch.id),
+                    Block::Equation(eq) => Some(eq.id),
+                    Block::Shape(sh) => Some(sh.id),
+                    Block::PageBreak | Block::HorizontalRule => None,
+                }
+            };
+            for (ci, mut cr) in meta.cross_refs.into_iter().enumerate() {
+                cr.id = doc.alloc_id();
+                if let Some(Some(t_idx)) = meta.cross_ref_target_indices.get(ci) {
+                    if let Some(new_bid) = block_id_at(*t_idx, &doc.blocks) {
+                        cr.target_block_id = new_bid;
+                    }
+                }
+                doc.cross_refs.push(cr);
+            }
+            for (ci, resolved) in meta.comment_resolved.into_iter().enumerate() {
+                if let Some(c) = doc.comments.get_mut(ci) {
+                    c.resolved = resolved;
+                }
+            }
+            doc.track_changes_enabled = meta.track_changes_enabled;
+            doc.read_only = meta.read_only;
+            doc.auto_number_headings = meta.auto_number_headings;
         }
     }
 
@@ -849,7 +927,7 @@ fn emit_drawings_for_para(
     drawings: Vec<ParsedDrawing>,
     p_align: Alignment,
     rels: &HashMap<String, String>,
-    media_files: &HashMap<String, Vec<u8>>,
+    media_files: &HashMap<String, Arc<Vec<u8>>>,
     doc: &mut Document,
     out_blocks: &mut Vec<Block>,
 ) {
@@ -884,7 +962,7 @@ fn emit_drawings_for_para(
             id,
             filename,
             mime,
-            bytes: bytes.clone(),
+            bytes: Arc::clone(bytes),
             width_pt: w_pt.clamp(36.0, 520.0),
             height_pt: h_pt.clamp(24.0, 680.0),
             alignment: p_align,
@@ -914,7 +992,7 @@ fn parse_document_xml(
     xml: &str,
     rels: &HashMap<String, String>,
     numbering_map: &HashMap<(String, u8), ListKind>,
-    media_files: &HashMap<String, Vec<u8>>,
+    media_files: &HashMap<String, Arc<Vec<u8>>>,
     footnotes_map: &HashMap<String, String>,
     endnotes_map: &HashMap<String, String>,
     referenced_fn_ids: &mut Vec<(u64, String)>,
@@ -957,7 +1035,7 @@ fn parse_document_xml(
                 }
                 if matches!(
                     tag.as_str(),
-                    "pPrChange" | "rPrChange" | "tblPrChange" | "sectPrChange" | "del"
+                    "pPrChange" | "rPrChange" | "tblPrChange" | "sectPrChange" | "del" | "moveFrom"
                 ) {
                     skip_change_depth = 1;
                     buf.clear();
@@ -1219,7 +1297,7 @@ fn parse_document_xml(
                 let tag = local_name_str(e.name().as_ref());
                 if matches!(
                     tag.as_str(),
-                    "pPrChange" | "rPrChange" | "tblPrChange" | "sectPrChange" | "del"
+                    "pPrChange" | "rPrChange" | "tblPrChange" | "sectPrChange" | "del" | "moveFrom"
                 ) {
                     buf.clear();
                     continue;
@@ -1667,6 +1745,16 @@ fn parse_document_xml(
                                     doc.blocks.append(&mut deferred_txbx_blocks);
                                 }
                             } else {
+                                // Satır içi `<m:oMath>` (metin + denklem aynı paragrafta): metni silmeden italik run olarak ekle!
+                                if !pf.cur_math_text.trim().is_empty() {
+                                    let math_str = pf.cur_math_text.trim().to_string();
+                                    let mut mst = pf.para.primary_style();
+                                    mst.italic = true;
+                                    if !pf.para.plain_text().ends_with(' ') {
+                                        pf.para.runs.push(TextRun::new(" ".to_string(), mst.clone()));
+                                    }
+                                    pf.para.runs.push(TextRun::new(math_str, mst));
+                                }
                                 let para_has_only_page_break =
                                     pf.para_saw_page_break && pf.para.runs.is_empty();
                                 if para_has_only_page_break {

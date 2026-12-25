@@ -364,7 +364,37 @@ pub fn merge_document_for_row(
     for e in &mut out.endnotes {
         e.text = replace_fields_in_str(&e.text, &data.headers, row);
     }
+    for c in &mut out.comments {
+        c.text = replace_fields_in_str(&c.text, &data.headers, row);
+    }
     out
+}
+
+fn rewrite_note_markers_in_para(
+    p: &mut crate::Paragraph,
+    renames: &[(String, String)],
+) {
+    if renames.is_empty() {
+        return;
+    }
+    // İki aşamalı yer tutucu değişimi (ör. [1]->[2], [2]->[3] çakışmasın!)
+    for run in &mut p.runs {
+        if !run.style.superscript {
+            continue;
+        }
+        for (i, (old_m, _)) in renames.iter().enumerate() {
+            if run.text.contains(old_m.as_str()) {
+                let tok = format!("\u{E000}MMNOTE_{}\u{E001}", i);
+                run.text = run.text.replace(old_m.as_str(), &tok);
+            }
+        }
+        for (i, (_, new_m)) in renames.iter().enumerate() {
+            let tok = format!("\u{E000}MMNOTE_{}\u{E001}", i);
+            if run.text.contains(&tok) {
+                run.text = run.text.replace(&tok, new_m.as_str());
+            }
+        }
+    }
 }
 
 /// Tüm alıcı kayıtlarını sayfa sonlarıyla (`Block::PageBreak`) tek bir birleşik belgede toplar!
@@ -378,6 +408,9 @@ pub fn merge_all_rows_into_document(template: &Document, data: &MailMergeData) -
     for r_idx in 1..data.rows.len() {
         let one = merge_document_for_row(template, data, r_idx);
         combined.blocks.push(Block::PageBreak);
+        let start_block_idx = combined.blocks.len();
+        let fn_base = combined.footnotes.len();
+        let en_base = combined.endnotes.len();
         let mut para_id_map: HashMap<u64, u64> = HashMap::new();
         for mut b in one.blocks {
             // Benzersiz blok kimlikleri ata ve paragraf kimlik eşlemesini kaydet
@@ -399,7 +432,14 @@ pub fn merge_all_rows_into_document(template: &Document, data: &MailMergeData) -
             combined.blocks.push(b);
         }
         let fallback_pid = para_id_map.values().next().copied().unwrap_or(1);
-        for mut f in one.footnotes {
+
+        let mut note_renames: Vec<(String, String)> = Vec::new();
+        for (fi, mut f) in one.footnotes.into_iter().enumerate() {
+            let old_num = fi + 1;
+            let new_num = fn_base + old_num;
+            if old_num != new_num {
+                note_renames.push((format!("[{}]", old_num), format!("[{}]", new_num)));
+            }
             f.id = combined.alloc_id();
             f.paragraph_id = para_id_map
                 .get(&f.paragraph_id)
@@ -407,13 +447,37 @@ pub fn merge_all_rows_into_document(template: &Document, data: &MailMergeData) -
                 .unwrap_or(fallback_pid);
             combined.footnotes.push(f);
         }
-        for mut e in one.endnotes {
+        for (ei, mut e) in one.endnotes.into_iter().enumerate() {
+            let old_num = ei + 1;
+            let new_num = en_base + old_num;
+            if old_num != new_num {
+                note_renames.push((
+                    format!("[{}]", crate::format_roman_lower(old_num)),
+                    format!("[{}]", crate::format_roman_lower(new_num)),
+                ));
+            }
             e.id = combined.alloc_id();
             e.paragraph_id = para_id_map
                 .get(&e.paragraph_id)
                 .copied()
                 .unwrap_or(fallback_pid);
             combined.endnotes.push(e);
+        }
+        if !note_renames.is_empty() {
+            note_renames.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+            for b in &mut combined.blocks[start_block_idx..] {
+                if let Block::Paragraph(p) = b {
+                    rewrite_note_markers_in_para(p, &note_renames);
+                }
+            }
+        }
+        for mut c in one.comments {
+            c.id = combined.alloc_id();
+            c.paragraph_id = para_id_map
+                .get(&c.paragraph_id)
+                .copied()
+                .unwrap_or(fallback_pid);
+            combined.comments.push(c);
         }
     }
     combined

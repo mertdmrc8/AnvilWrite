@@ -69,6 +69,12 @@ pub fn save_encrypted_docx(doc: &Document, path: &Path, password: &str) -> Resul
 
 /// Şifreli `.awdoc` dosyasını parola ile doğrular, çözer ve `Document` olarak açar.
 pub fn open_encrypted_docx(path: &Path, password: &str) -> Result<Document, IoError> {
+    const MAX_ENCRYPTED_FILE_BYTES: u64 = 128 * 1024 * 1024;
+    if fs::metadata(path)?.len() > MAX_ENCRYPTED_FILE_BYTES {
+        return Err(IoError::InvalidFormat(
+            "Şifreli belge 128 MB güvenlik sınırını aşıyor.".to_string(),
+        ));
+    }
     let encrypted = fs::read(path)?;
     let raw_docx = crypto::decrypt_bytes(&encrypted, password)?;
     let title = path
@@ -296,7 +302,7 @@ mod round7_tests {
             id: img_id,
             filename: "test.bmp".to_string(),
             mime: "image/bmp".to_string(),
-            bytes: bmp_bytes,
+            bytes: std::sync::Arc::new(bmp_bytes),
             width_pt: 100.0,
             height_pt: 200.0,
             alignment: Alignment::Left,
@@ -761,5 +767,285 @@ mod round7_tests {
         let p_xss = xss_doc.blocks[0].as_paragraph().unwrap();
         assert!(!p_xss.runs.iter().any(|r| r.style.hyperlink.as_deref().map(|u| u.starts_with("javascript")).unwrap_or(false)));
         assert!(p_xss.runs.iter().any(|r| r.style.hyperlink.as_deref() == Some("https://anvilwrite.dev")));
+    }
+
+    #[test]
+    fn test_round11_p1_docx_meta_pdf_footnotes_odt_rich_clip_and_rtf() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. DOCX meta round-trip: bookmarks, tracked_changes, cross_refs, comment.resolved, flags + <w:moveFrom> skip
+        let mut doc = Document::new_blank("R11 Meta", "Calibri", 11.0);
+        doc.blocks.clear();
+        doc.track_changes_enabled = true;
+        let h0 = doc.push_paragraph("Başlık 1", ParagraphStyle::Heading1);
+        let p1 = doc.push_paragraph("Metin paragrafı", ParagraphStyle::Normal);
+        let p1_id = doc.blocks[p1].as_paragraph().unwrap().id;
+        let h0_id = doc.blocks[h0].as_paragraph().unwrap().id;
+        doc.add_bookmark("bm_bolum1".into(), p1);
+        doc.record_tracked_change(
+            p1,
+            "Denetçi".into(),
+            anvilwrite_core::ChangeKind::Edit,
+            "Eski".into(),
+            "Metin paragrafı".into(),
+        );
+        doc.add_comment(p1_id, "Editör".into(), "2026-12-25".into(), "Çözüldü mü?".into());
+        doc.comments[0].resolved = true;
+        doc.insert_cross_reference(p1, h0_id, anvilwrite_core::CrossRefKind::Heading);
+        doc.track_changes_enabled = true;
+        doc.read_only = true;
+        doc.auto_number_headings = true;
+
+        let meta_docx = dir.path().join("r11_meta.docx");
+        save_document(&doc, &meta_docx).unwrap();
+        let back = open_document(&meta_docx).unwrap();
+        assert_eq!(back.bookmarks.len(), 1);
+        assert_eq!(back.bookmarks[0].name, "bm_bolum1");
+        assert_eq!(back.bookmarks[0].block_index, 1);
+        assert_eq!(back.tracked_changes.len(), 1);
+        assert_eq!(back.tracked_changes[0].author, "Denetçi");
+        assert_eq!(back.cross_refs.len(), 1);
+        assert_eq!(back.cross_refs[0].target_block_id, back.blocks[0].as_paragraph().unwrap().id);
+        assert_eq!(back.comments.len(), 1);
+        assert!(back.comments[0].resolved);
+        assert!(back.track_changes_enabled);
+        assert!(back.read_only);
+        assert!(back.auto_number_headings);
+
+        // <w:moveFrom> içeriği DOCX okunurken atlanmalı
+        let mf_docx = dir.path().join("r11_movefrom.docx");
+        {
+            let f = std::fs::File::create(&mf_docx).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opt = zip::write::SimpleFileOptions::default();
+            z.start_file("word/document.xml", opt).unwrap();
+            let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+                <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                  <w:body>
+                    <w:p>
+                      <w:r><w:t>Kalan </w:t></w:r>
+                      <w:moveFrom w:id="1"><w:r><w:t>TASINAN_ESKI </w:t></w:r></w:moveFrom>
+                      <w:moveTo w:id="2"><w:r><w:t>Yeni</w:t></w:r></w:moveTo>
+                    </w:p>
+                  </w:body>
+                </w:document>"#;
+            std::io::Write::write_all(&mut z, xml.as_bytes()).unwrap();
+            z.finish().unwrap();
+        }
+        let mf_doc = open_document(&mf_docx).unwrap();
+        let mf_txt = mf_doc.blocks[0].as_paragraph().unwrap().plain_text();
+        assert!(mf_txt.contains("Kalan") && mf_txt.contains("Yeni"));
+        assert!(!mf_txt.contains("TASINAN_ESKI"), "<w:moveFrom> metni dışlanmalı!");
+
+        // 2. PDF dipnot taşma devam sayfası + çok sayfalı Callout bölme
+        let mut pdf_doc = Document::new_blank("R11 PDF", "Calibri", 11.0);
+        pdf_doc.blocks.clear();
+        let p0 = pdf_doc.push_paragraph("Çok dipnotlu paragraf.", ParagraphStyle::Normal);
+        let p0_id = pdf_doc.blocks[p0].as_paragraph().unwrap().id;
+        for i in 1..=12 {
+            pdf_doc.add_footnote(
+                p0_id,
+                format!(
+                    "Dipnot {} uzun açıklama metni taşma devam sayfasına eksiksiz aktarılmalıdır — tekrar eden akademik kaynak bilgisi ve ayrıntılar.",
+                    i
+                ),
+            );
+        }
+        let mut huge_body = String::new();
+        for i in 1..=90 {
+            huge_body.push_str(&format!("Satır {} uzun uyarı kutusu gövde metni. ", i));
+        }
+        pdf_doc.insert_callout_after(p0, anvilwrite_core::CalloutKind::Note, "Uzun Kutucuk", huge_body);
+        let pdf_path = dir.path().join("r11_pdf.pdf");
+        save_document(&pdf_doc, &pdf_path).unwrap();
+        let pdf_bytes = std::fs::read(&pdf_path).unwrap();
+        let pdf_str = String::from_utf8_lossy(&pdf_bytes);
+        assert!(pdf_str.contains("[12]"), "12. dipnot taşmada kesilmeden devam sayfasında yer almalı!");
+        assert!(pdf_str.contains("Sat") && pdf_str.contains("90"), "Çok sayfalı callout son satırı kaybolmamalı!");
+
+        // 3. ODT okuyucu (annotation/deletion atla + iç içe text:p) ve yazıcı (görsel, sayfa sonu, grafik, kalın/köprü)
+        let mut odt_doc = Document::new_blank("R11 ODT", "Calibri", 11.0);
+        odt_doc.blocks.clear();
+        let op0 = odt_doc.push_paragraph("", ParagraphStyle::Normal);
+        if let Some(pm) = odt_doc.blocks[op0].as_paragraph_mut() {
+            let mut st_bold = anvilwrite_core::TextStyle::default();
+            st_bold.bold = true;
+            st_bold.hyperlink = Some("https://anvilwrite.dev".into());
+            pm.runs = vec![anvilwrite_core::TextRun::new("Kalın Link", st_bold)];
+        }
+        odt_doc.blocks.push(Block::PageBreak);
+        let mut png_bytes = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(4, 4, image::Rgb([10, 80, 200])))
+            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .unwrap();
+        odt_doc.insert_image_after(1, "graf.png".into(), "image/png".into(), png_bytes, 60.0, 60.0);
+        let ch_idx = odt_doc.insert_chart_after(2, anvilwrite_core::ChartKind::Bar);
+        if let Some(ch) = odt_doc.blocks[ch_idx].as_chart_mut() {
+            ch.title = "Satışlar".into();
+        }
+        let odt_path = dir.path().join("r11_out.odt");
+        save_document(&odt_doc, &odt_path).unwrap();
+        {
+            let f = std::fs::File::open(&odt_path).unwrap();
+            let mut z = zip::ZipArchive::new(f).unwrap();
+            assert!(z.by_name("Pictures/img1.png").is_ok(), "ODT Pictures/img1.png içermeli!");
+            let mut cxml = String::new();
+            std::io::Read::read_to_string(&mut z.by_name("content.xml").unwrap(), &mut cxml).unwrap();
+            assert!(cxml.contains("AwPageBreak") && cxml.contains("fo:break-before=\"page\""));
+            assert!(cxml.contains("fo:font-weight=\"bold\""));
+            assert!(cxml.contains("https://anvilwrite.dev"));
+            assert!(cxml.contains("draw:image"));
+            assert!(cxml.contains("Satışlar"));
+        }
+
+        let odt_nested = dir.path().join("r11_nested.odt");
+        {
+            let f = std::fs::File::create(&odt_nested).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opt = zip::write::SimpleFileOptions::default();
+            z.start_file("content.xml", opt).unwrap();
+            let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+                <office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+                                         xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+                                         xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0">
+                  <office:body><office:text>
+                    <text:p>Önce <office:annotation><text:p>YORUM_ATLANMALI</text:p></office:annotation><text:deletion><text:p>SILINEN_ATLANMALI</text:p></text:deletion>Sonra</text:p>
+                    <text:p>Dış1 <draw:frame><draw:text-box><text:p>İçKutu</text:p></draw:text-box></draw:frame> Dış2</text:p>
+                  </office:text></office:body>
+                </office:document-content>"#;
+            std::io::Write::write_all(&mut z, xml.as_bytes()).unwrap();
+            z.finish().unwrap();
+        }
+        let odt_in = open_document(&odt_nested).unwrap();
+        let all_odt_txt = odt_in.to_plain_text();
+        assert!(all_odt_txt.contains("Önce") && all_odt_txt.contains("Sonra"));
+        assert!(!all_odt_txt.contains("YORUM_ATLANMALI"));
+        assert!(!all_odt_txt.contains("SILINEN_ATLANMALI"));
+        assert!(all_odt_txt.contains("Dış1") && all_odt_txt.contains("Dış2"));
+
+        // 4. Google Docs <b style="font-weight:normal"> yanlış kalınlaştırma yapmamalı!
+        let gd_html = r#"<b id="docs-internal-guid-1" style="font-weight:normal;">Normal metin <span style="font-weight:700">Gerçek Kalın</span></b>"#;
+        let gd_paras = rich_clipboard::parse_rich_html_fragment(gd_html, "Calibri", 11.0);
+        assert_eq!(gd_paras.len(), 1);
+        let r0 = gd_paras[0].runs.iter().find(|r| r.text.contains("Normal")).unwrap();
+        let r1 = gd_paras[0].runs.iter().find(|r| r.text.contains("Gerçek")).unwrap();
+        assert!(!r0.style.bold, "Google Docs <b style=\"font-weight:normal\"> kalın olmamalı!");
+        assert!(r1.style.bold, "İçteki font-weight:700 kalın olmalı!");
+
+        // 5. RTF \ansicpg1252 + \cell ayırıcı + aşırı iç içe { yığın koruması
+        let rtf_path = dir.path().join("r11_test.rtf");
+        let deep_open = "{".repeat(600);
+        let deep_close = "}".repeat(600);
+        let rtf_payload = format!(
+            r#"{{\rtf1\ansi\ansicpg1252\deff0 Caf\'e9\par {{\trowd\intbl A\cell B\cell\row}}{}X{}}}"#,
+            deep_open, deep_close
+        );
+        std::fs::write(&rtf_path, rtf_payload.as_bytes()).unwrap();
+        let rtf_doc = open_document(&rtf_path).unwrap();
+        let rtf_txt = rtf_doc.to_plain_text();
+        assert!(rtf_txt.contains("Café"), "RTF \\ansicpg1252 \\'e9 -> é çözümlenmeli!");
+        assert!(rtf_txt.contains("A\tB"), "RTF \\cell sütunları sekmeyle ayrılmalı!");
+        assert!(!rtf_txt.contains("A\tB\t"), "RTF \\row sonunda fazladan sekme kalmamalı!");
+    }
+
+    #[test]
+    fn test_wave2_docx_meta_caption_offset_omath_pdf_eq_odt_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. DOCX anvil_meta.json indeksleri başlıklı Tablo & altyazılı Görsel sonrası kaymamalı!
+        let mut doc = Document::new_blank("W2 Meta", "Calibri", 11.0);
+        doc.blocks.clear();
+        doc.track_changes_enabled = true;
+        let t_idx = doc.insert_table_after(0, 2, 2);
+        doc.blocks[t_idx].as_table_mut().unwrap().caption = "Tablo 1: Özet".into();
+        let mut png_bytes = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(4, 4, image::Rgb([20, 120, 220])))
+            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .unwrap();
+        let im_idx = doc.insert_image_after(t_idx, "sekil.png".into(), "image/png".into(), png_bytes.clone(), 80.0, 60.0);
+        doc.blocks[im_idx].as_image_mut().unwrap().caption = "Şekil 1: Grafik".into();
+        let target_p = doc.push_paragraph("Hedef Paragraf Metni", ParagraphStyle::Normal);
+        doc.add_bookmark("bm_hedef".into(), target_p);
+        doc.record_tracked_change(
+            target_p,
+            "Yazar".into(),
+            anvilwrite_core::ChangeKind::Edit,
+            "Eski".into(),
+            "Hedef Paragraf Metni".into(),
+        );
+        let p_docx = dir.path().join("w2_meta_offset.docx");
+        save_document(&doc, &p_docx).unwrap();
+        let back = open_document(&p_docx).unwrap();
+        let bm_i = back.bookmarks[0].block_index;
+        let tc_i = back.tracked_changes[0].block_index;
+        assert_eq!(
+            back.blocks[bm_i].as_paragraph().unwrap().plain_text(),
+            "Hedef Paragraf Metni",
+            "Başlıklı tablo/görsel sonrası yer imi hâlâ hedef paragrafa bağlanmalı!"
+        );
+        assert_eq!(
+            back.blocks[tc_i].as_paragraph().unwrap().plain_text(),
+            "Hedef Paragraf Metni",
+            "Başlıklı tablo/görsel sonrası değişiklik izleme hâlâ hedef paragrafa bağlanmalı!"
+        );
+
+        // 2. DOCX satır içi <m:oMath> metinli paragrafta korunmalı!
+        let om_docx = dir.path().join("w2_inline_omath.docx");
+        {
+            let f = std::fs::File::create(&om_docx).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opt = zip::write::SimpleFileOptions::default();
+            z.start_file("word/document.xml", opt).unwrap();
+            let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+                <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                            xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+                  <w:body>
+                    <w:p>
+                      <w:r><w:t>Denklem:</w:t></w:r>
+                      <m:oMath><m:r><m:t>E=mc^2</m:t></m:r></m:oMath>
+                    </w:p>
+                  </w:body>
+                </w:document>"#;
+            std::io::Write::write_all(&mut z, xml.as_bytes()).unwrap();
+            z.finish().unwrap();
+        }
+        let om_doc = open_document(&om_docx).unwrap();
+        let om_txt = om_doc.blocks[0].as_paragraph().unwrap().plain_text();
+        assert!(om_txt.contains("Denklem:") && om_txt.contains("E=mc^2"), "Satır içi oMath kaybolmamalı: {}", om_txt);
+
+        // 3. ODT tam gidiş-dönüş (write_odt -> read_odt): kalın+köprü, sayfa sonu, görsel
+        let mut odt_d = Document::new_blank("W2 ODT RT", "Calibri", 11.0);
+        odt_d.blocks.clear();
+        let op = odt_d.push_paragraph("", ParagraphStyle::Normal);
+        if let Some(pm) = odt_d.blocks[op].as_paragraph_mut() {
+            let mut st = anvilwrite_core::TextStyle::default();
+            st.bold = true;
+            st.hyperlink = Some("https://anvilwrite.dev/w2".into());
+            pm.runs = vec![anvilwrite_core::TextRun::new("KalınLink", st)];
+        }
+        odt_d.blocks.push(Block::PageBreak);
+        odt_d.insert_image_after(1, "p1.png".into(), "image/png".into(), png_bytes, 90.0, 60.0);
+        let odt_p = dir.path().join("w2_rt.odt");
+        save_document(&odt_d, &odt_p).unwrap();
+        let odt_back = open_document(&odt_p).unwrap();
+        assert!(odt_back.blocks.iter().any(|b| matches!(b, Block::PageBreak)), "ODT sayfa sonu geri okunmalı!");
+        assert!(odt_back.blocks.iter().any(|b| b.as_image().is_some()), "ODT görsel geri okunmalı!");
+        let p_back = odt_back.blocks.iter().find_map(|b| b.as_paragraph()).unwrap();
+        assert!(
+            p_back.runs.iter().any(|r| r.style.bold && r.style.hyperlink.as_deref() == Some("https://anvilwrite.dev/w2")),
+            "ODT kalın + köprü stili geri okunmalı!"
+        );
+
+        // 4. PDF çok satırlı uzun denklem (2 sütunda taşmadan)
+        let mut eq_pdf = Document::new_blank("W2 EqPDF", "Calibri", 11.0);
+        eq_pdf.page_setup.columns = 2;
+        eq_pdf.insert_equation_after(
+            0,
+            r"\int_{0}^{\infty} e^{-x^2} dx + \sum_{k=1}^{n} \frac{a_k x^k}{k!} + \alpha + \beta + \gamma = \frac{\sqrt{\pi}}{2}",
+            "Uzun Denklem",
+        );
+        let eq_pdf_path = dir.path().join("w2_eq.pdf");
+        save_document(&eq_pdf, &eq_pdf_path).unwrap();
+        assert!(std::fs::metadata(&eq_pdf_path).unwrap().len() > 200);
     }
 }

@@ -93,16 +93,27 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
     let mut cur_col: usize = 0;
 
     let fn_max_chars = (full_content_w / 4.4).floor().max(24.0) as usize;
-    let calc_page_fn_reserve = |fns: &[(usize, String)]| -> f32 {
-        if fns.is_empty() {
-            return 0.0;
-        }
+    let count_fn_lines = |fns: &[(usize, String)]| -> usize {
         let mut lines = 0usize;
         for (num, txt) in fns {
-            let full_line = format!("[{}] {}", num, txt);
-            lines += wrap_text_words(&full_line, fn_max_chars).len().max(1);
+            if *num == 0 {
+                lines += 1;
+            } else {
+                let full_line = format!("[{}] {}", num, txt);
+                lines += wrap_text_words(&full_line, fn_max_chars).len().max(1);
+            }
+        }
+        lines
+    };
+    let calc_page_fn_reserve_with = |cur: &[(usize, String)], pending: &[(usize, String)]| -> f32 {
+        let lines = count_fn_lines(cur) + count_fn_lines(pending);
+        if lines == 0 {
+            return 0.0;
         }
         (16.0 + lines as f32 * 11.5).min((page_h - mt - mb) * 0.38)
+    };
+    let calc_page_fn_reserve = |fns: &[(usize, String)]| -> f32 {
+        calc_page_fn_reserve_with(fns, &[])
     };
     let flush_page_footnotes = |stream: &mut String, fns: &mut Vec<(usize, String)>| {
         if fns.is_empty() {
@@ -110,9 +121,13 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
         }
         let mut wrapped_lines: Vec<String> = Vec::new();
         for (num, txt) in fns.drain(..) {
-            let full_line = format!("[{}] {}", num, txt);
-            for wln in wrap_text_words(&full_line, fn_max_chars) {
-                wrapped_lines.push(wln);
+            if num == 0 {
+                wrapped_lines.push(txt);
+            } else {
+                let full_line = format!("[{}] {}", num, txt);
+                for wln in wrap_text_words(&full_line, fn_max_chars) {
+                    wrapped_lines.push(wln);
+                }
             }
         }
         let line_h = 11.5_f32;
@@ -134,6 +149,12 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                 ml, fy, enc
             ));
             fy -= line_h;
+        }
+        // Taşan dipnot satırlarını kesmek yerine sonraki sayfanın alt dipnot alanına aktar
+        if wrapped_lines.len() > drawn_lines {
+            for rem in wrapped_lines.into_iter().skip(drawn_lines) {
+                fns.push((0, rem));
+            }
         }
     };
 
@@ -422,11 +443,32 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                 let max_line_w = (content_w - indent - dc_pad).max(60.0);
                 let wrapped_lines = wrap_styled_runs(&styled_runs, max_line_w, &measure_seg_w);
 
+                // Bu paragrafa ait henüz yerleştirilmemiş dipnotları satır yerleşiminden ÖNCE hesapla
+                // ki dipnot alt bölgesi gövde metninin/önceki sütunun üzerine binmesin!
+                let para_fn_preview: Vec<(usize, String)> = doc
+                    .footnotes
+                    .iter()
+                    .enumerate()
+                    .filter(|(fi, f)| f.paragraph_id == p.id && !placed_footnotes[*fi])
+                    .map(|(fi, f)| {
+                        let fn_num = meta.footnote_numbers.get(fi).copied().unwrap_or(fi + 1);
+                        (fn_num, f.text.clone())
+                    })
+                    .collect();
+                if !para_fn_preview.is_empty() && num_cols > 1 && cur_col > 0 {
+                    let preview_eff_mb =
+                        mb + calc_page_fn_reserve_with(&cur_page_footnotes, &para_fn_preview);
+                    if min_y_on_page < preview_eff_mb {
+                        finish_and_new_page(&mut pages, &mut pages_links, &mut cur_page_links, &mut cur_page_footnotes, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
+                    }
+                }
+
                 y -= p.space_before_pt;
                 let mut drop_cap_floor: Option<(usize, usize, f32)> = None;
                 if let Some(ref dc_ch) = drop_cap_glyph {
                     let dc_sz = (font_sz * 2.25).clamp(18.0, 52.0);
-                    let cur_eff_mb = mb + calc_page_fn_reserve(&cur_page_footnotes);
+                    let cur_eff_mb =
+                        mb + calc_page_fn_reserve_with(&cur_page_footnotes, &para_fn_preview);
                     if y - dc_sz < cur_eff_mb {
                         advance_column_or_page(&mut pages, &mut pages_links, &mut cur_page_links, &mut cur_page_footnotes, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                     }
@@ -443,7 +485,8 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                     ));
                 }
                 for (li, line_segs) in wrapped_lines.iter().enumerate() {
-                    let cur_eff_mb = mb + calc_page_fn_reserve(&cur_page_footnotes);
+                    let cur_eff_mb =
+                        mb + calc_page_fn_reserve_with(&cur_page_footnotes, &para_fn_preview);
                     if y - line_h < cur_eff_mb {
                         advance_column_or_page(&mut pages, &mut pages_links, &mut cur_page_links, &mut cur_page_footnotes, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                     }
@@ -1108,7 +1151,14 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                 y -= 8.0;
             }
             Block::Equation(eq) => {
-                let box_h = 30.0;
+                let pretty = eq.pretty_unicode();
+                let safe_math = pdf_math_ascii_fallback(&pretty);
+                let num_reserve = if eq.display_centered { 34.0 } else { 14.0 };
+                let usable_w = (content_w - num_reserve - 12.0).max(40.0);
+                let max_eq_chars = (usable_w / 5.8).floor().max(8.0) as usize;
+                let eq_lines = wrap_text_words(&safe_math, max_eq_chars);
+                let line_step = 14.5_f32;
+                let box_h = (eq_lines.len().max(1) as f32 * line_step + 15.0).max(30.0);
                 if y - box_h < eff_mb {
                     advance_column_or_page(&mut pages, &mut pages_links, &mut cur_page_links, &mut cur_page_footnotes, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                 }
@@ -1123,22 +1173,24 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                     "q 0.6 w 0.84 0.88 0.93 RG {:.2} {:.2} {:.2} {:.2} re S Q\n",
                     col_left, bottom_y, content_w, box_h
                 ));
-                let pretty = eq.pretty_unicode();
-                let safe_math = pdf_math_ascii_fallback(&pretty);
-                let approx_w = (safe_math.chars().count() as f32) * 5.6;
-                let cx = col_left + ((content_w - approx_w) * 0.5).max(10.0);
-                cur_stream.push_str(&format!(
-                    "q 0.10 0.14 0.22 rg BT /F3 11.5 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
-                    cx,
-                    bottom_y + 10.0,
-                    encode_pdf_tr_bytes(&safe_math)
-                ));
+                let mut ey = y - 18.0;
+                for ln in &eq_lines {
+                    let approx_w = (ln.chars().count() as f32) * 5.6;
+                    let cx = col_left + 8.0 + ((usable_w - approx_w) * 0.5).max(0.0);
+                    cur_stream.push_str(&format!(
+                        "q 0.10 0.14 0.22 rg BT /F3 11.2 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                        cx,
+                        ey,
+                        encode_pdf_tr_bytes(ln)
+                    ));
+                    ey -= line_step;
+                }
                 if eq.display_centered {
                     let num_s = format!("({})", doc.equation_number(b_idx));
                     cur_stream.push_str(&format!(
                         "q 0.40 0.45 0.52 rg BT /F1 9.5 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
-                        col_right - 28.0,
-                        bottom_y + 10.5,
+                        (col_right - 28.0).max(col_left + 8.0),
+                        bottom_y + box_h * 0.5 - 3.5,
                         encode_pdf_tr_bytes(&num_s)
                     ));
                 }
@@ -1146,39 +1198,68 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
             }
             Block::Callout(cb) => {
                 let body_lines = wrap_text_words(&cb.body, ((content_w - 24.0) / 5.2).max(12.0) as usize);
-                let box_h = 24.0 + body_lines.len() as f32 * 13.5 + 10.0;
-                if y - box_h < eff_mb {
-                    advance_column_or_page(&mut pages, &mut pages_links, &mut cur_page_links, &mut cur_page_footnotes, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
-                }
-                let col_left = ml + cur_col as f32 * (content_w + eff_gap);
                 let bg = cb.kind.bg_color();
                 let acc = cb.kind.accent_color();
-                let bottom_y = y - box_h;
-                cur_stream.push_str(&format!(
-                    "q {:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} {:.2} re f Q\n",
-                    bg.r as f32 / 255.0, bg.g as f32 / 255.0, bg.b as f32 / 255.0,
-                    col_left, bottom_y, content_w, box_h
-                ));
-                cur_stream.push_str(&format!(
-                    "q {:.3} {:.3} {:.3} rg {:.2} {:.2} 3.5 {:.2} re f Q\n",
-                    acc.r as f32 / 255.0, acc.g as f32 / 255.0, acc.b as f32 / 255.0,
-                    col_left, bottom_y, box_h
-                ));
-                let title_str = if cb.title.trim().is_empty() { cb.kind.label_tr() } else { cb.title.trim() };
-                cur_stream.push_str(&format!(
-                    "q {:.3} {:.3} {:.3} rg BT /F2 10.5 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
-                    acc.r as f32 / 255.0, acc.g as f32 / 255.0, acc.b as f32 / 255.0,
-                    col_left + 10.0, y - 15.0, encode_pdf_tr_bytes(title_str)
-                ));
-                let mut ty = y - 30.0;
-                for ln in body_lines {
+                let title_str = if cb.title.trim().is_empty() {
+                    cb.kind.label_tr()
+                } else {
+                    cb.title.trim()
+                };
+                let line_step = 13.5_f32;
+                let mut line_pos = 0usize;
+                let mut first_chunk = true;
+                loop {
+                    let cur_eff_mb = mb + calc_page_fn_reserve(&cur_page_footnotes);
+                    let header_h = if first_chunk { 24.0_f32 } else { 8.0_f32 };
+                    let pad_bottom = 10.0_f32;
+                    let remaining = body_lines.len().saturating_sub(line_pos);
+                    let min_needed = header_h + if remaining > 0 { line_step } else { 0.0 } + pad_bottom;
+                    if y - min_needed < cur_eff_mb && y < page_h - mt - 1.0 {
+                        advance_column_or_page(&mut pages, &mut pages_links, &mut cur_page_links, &mut cur_page_footnotes, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
+                    }
+                    let cur_eff_mb = mb + calc_page_fn_reserve(&cur_page_footnotes);
+                    let avail_h = (y - cur_eff_mb - header_h - pad_bottom).max(line_step);
+                    let max_lines_here = (avail_h / line_step).floor().max(1.0) as usize;
+                    let take_n = remaining.min(max_lines_here);
+                    let chunk_h = header_h + take_n as f32 * line_step + pad_bottom;
+                    let col_left = ml + cur_col as f32 * (content_w + eff_gap);
+                    let bottom_y = y - chunk_h;
                     cur_stream.push_str(&format!(
-                        "q 0.12 0.14 0.18 rg BT /F1 9.8 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
-                        col_left + 10.0, ty, encode_pdf_tr_bytes(&ln)
+                        "q {:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} {:.2} re f Q\n",
+                        bg.r as f32 / 255.0, bg.g as f32 / 255.0, bg.b as f32 / 255.0,
+                        col_left, bottom_y, content_w, chunk_h
                     ));
-                    ty -= 13.5;
+                    cur_stream.push_str(&format!(
+                        "q {:.3} {:.3} {:.3} rg {:.2} {:.2} 3.5 {:.2} re f Q\n",
+                        acc.r as f32 / 255.0, acc.g as f32 / 255.0, acc.b as f32 / 255.0,
+                        col_left, bottom_y, chunk_h
+                    ));
+                    let mut ty = if first_chunk {
+                        cur_stream.push_str(&format!(
+                            "q {:.3} {:.3} {:.3} rg BT /F2 10.5 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                            acc.r as f32 / 255.0, acc.g as f32 / 255.0, acc.b as f32 / 255.0,
+                            col_left + 10.0, y - 15.0, encode_pdf_tr_bytes(title_str)
+                        ));
+                        y - 30.0
+                    } else {
+                        y - 16.0
+                    };
+                    for ln in &body_lines[line_pos..line_pos + take_n] {
+                        cur_stream.push_str(&format!(
+                            "q 0.12 0.14 0.18 rg BT /F1 9.8 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                            col_left + 10.0, ty, encode_pdf_tr_bytes(ln)
+                        ));
+                        ty -= line_step;
+                    }
+                    line_pos += take_n;
+                    first_chunk = false;
+                    y = bottom_y;
+                    if line_pos >= body_lines.len() {
+                        y -= 8.0;
+                        break;
+                    }
+                    advance_column_or_page(&mut pages, &mut pages_links, &mut cur_page_links, &mut cur_page_footnotes, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                 }
-                y = bottom_y - 8.0;
             }
             Block::Shape(sh) => {
                 let box_h = sh.height_pt.clamp(56.0, 220.0);
@@ -1425,6 +1506,17 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
     flush_page_footnotes(&mut cur_stream, &mut cur_page_footnotes);
     pages.push(cur_stream);
     pages_links.push(cur_page_links);
+    // Son sayfadan taşan dipnot satırları varsa devam sayfaları üret (hiçbir dipnot satırı silinmez!)
+    let mut overflow_guard = 0usize;
+    while !cur_page_footnotes.is_empty() && overflow_guard < 32 {
+        overflow_guard += 1;
+        let mut extra_stream = String::with_capacity(2048);
+        let next_idx = pages.len();
+        start_page(&mut extra_stream, doc, next_idx);
+        flush_page_footnotes(&mut extra_stream, &mut cur_page_footnotes);
+        pages.push(extra_stream);
+        pages_links.push(Vec::new());
+    }
 
     // Tüm sayfalara dinamik token çözümlü üstbilgi ve "Sayfa X / Y" altbilgisi ekle!
     let total_pages = pages.len();

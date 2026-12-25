@@ -142,20 +142,28 @@ fn draw_find_replace_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
             );
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
+                let max_block = app.doc.blocks.len().saturating_sub(1);
                 if fluent_secondary_btn(ui, &pal, "Önceki").clicked() && count > 0 {
                     app.active_match_idx = (app.active_match_idx + count - 1) % count;
-                    let b = app.search_matches[app.active_match_idx].block_index;
+                    let b = app.search_matches[app.active_match_idx]
+                        .block_index
+                        .min(max_block);
                     app.active_block = b;
                     app.scroll_to_block = Some(b);
                 }
                 if (fluent_secondary_btn(ui, &pal, "Sonraki").clicked() || trigger_next) && count > 0 {
                     app.active_match_idx = (app.active_match_idx + 1) % count;
-                    let b = app.search_matches[app.active_match_idx].block_index;
+                    let b = app.search_matches[app.active_match_idx]
+                        .block_index
+                        .min(max_block);
                     app.active_block = b;
                     app.scroll_to_block = Some(b);
                 }
                 ui.add_enabled_ui(!app.doc.read_only && count > 0, |ui| {
-                    if fluent_secondary_btn(ui, &pal, "Değiştir").clicked() && app.guard_editable() {
+                    if fluent_secondary_btn(ui, &pal, "Değiştir").clicked()
+                        && app.guard_editable()
+                        && app.active_match_idx < app.search_matches.len()
+                    {
                         let m = app.search_matches[app.active_match_idx];
                         app.snapshot_before_edit();
                         let rep = app.replace_query.clone();
@@ -262,17 +270,31 @@ fn draw_word_count_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
 
             ui.add_space(10.0);
 
-            // 2. Ateşman (1997) Türkçe Okunabilirlik Skoru + Gösterge Çubuğu
+            // 2. Ateşman (1997) Türkçe Okunabilirlik Skoru + Gösterge Çubuğu (WCAG AA >= 4.5:1)
             let gauge_col = if rep.words == 0 {
                 pal.text_muted
             } else if rep.atesman_score >= 70.0 {
-                Color32::from_rgb(16, 185, 129)
+                if pal.dark {
+                    Color32::from_rgb(52, 211, 153) // #34D399
+                } else {
+                    Color32::from_rgb(4, 120, 87) // #047857
+                }
             } else if rep.atesman_score >= 50.0 {
-                Color32::from_rgb(59, 130, 246)
+                if pal.dark {
+                    Color32::from_rgb(96, 165, 250) // #60A5FA
+                } else {
+                    Color32::from_rgb(29, 78, 216) // #1D4ED8
+                }
             } else if rep.atesman_score >= 30.0 {
-                Color32::from_rgb(245, 158, 11)
+                if pal.dark {
+                    Color32::from_rgb(251, 191, 36) // #FBBF24
+                } else {
+                    Color32::from_rgb(180, 83, 9) // #B45309
+                }
+            } else if pal.dark {
+                Color32::from_rgb(248, 113, 113) // #F87171
             } else {
-                Color32::from_rgb(239, 68, 68)
+                Color32::from_rgb(185, 28, 28) // #B91C1C
             };
 
             Frame::new()
@@ -1367,19 +1389,17 @@ fn draw_comment_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     && fluent_primary_btn(ui, &pal, "Yorum Ekle").clicked()
                     && !app.comment_draft.trim().is_empty()
                 {
-                    let pid = app
-                        .doc
-                        .blocks
-                        .get(app.active_block)
-                        .and_then(|b| b.as_paragraph())
-                        .map(|p| p.id)
-                        .unwrap_or(1);
-                    let txt = app.comment_draft.trim().to_string();
-                    let author = app.settings.author_name.clone();
-                    app.snapshot_before_edit();
-                    app.doc.add_comment(pid, author, crate::app::current_date_tr(), txt);
-                    app.show_review_panel = true;
-                    app.show_comment_modal = false;
+                    if let Some(pid) = app.nearest_paragraph_id_for_active() {
+                        let txt = app.comment_draft.trim().to_string();
+                        let author = app.settings.author_name.clone();
+                        app.snapshot_before_edit();
+                        app.doc.add_comment(pid, author, crate::app::current_date_tr(), txt);
+                        app.show_review_panel = true;
+                        app.show_comment_modal = false;
+                    } else {
+                        app.status_message =
+                            "Yorum eklemek için belgede en az bir paragraf bulunmalıdır.".to_string();
+                    }
                 }
                 if fluent_secondary_btn(ui, &pal, "İptal").clicked() {
                     app.show_comment_modal = false;
@@ -1416,18 +1436,16 @@ fn draw_footnote_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     && fluent_primary_btn(ui, &pal, "Ekle").clicked()
                     && !app.footnote_draft.trim().is_empty()
                 {
-                    let pid = app
-                        .doc
-                        .blocks
-                        .get(app.active_block)
-                        .and_then(|b| b.as_paragraph())
-                        .map(|p| p.id)
-                        .unwrap_or(1);
-                    let txt = app.footnote_draft.trim().to_string();
-                    app.snapshot_before_edit();
-                    let n = app.doc.add_footnote(pid, txt);
-                    app.status_message = format!("Dipnot [{}] eklendi.", n);
-                    app.show_footnote_modal = false;
+                    if let Some(pid) = app.nearest_paragraph_id_for_active() {
+                        let txt = app.footnote_draft.trim().to_string();
+                        app.snapshot_before_edit();
+                        let n = app.doc.add_footnote(pid, txt);
+                        app.status_message = format!("Dipnot [{}] eklendi.", n);
+                        app.show_footnote_modal = false;
+                    } else {
+                        app.status_message =
+                            "Dipnot eklemek için belgede en az bir paragraf bulunmalıdır.".to_string();
+                    }
                 }
                 if fluent_secondary_btn(ui, &pal, "İptal").clicked() {
                     app.show_footnote_modal = false;
@@ -1506,22 +1524,25 @@ fn draw_citation_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
 
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Atıf Biçimi:").font(bold_font(11.5)));
-                for &st in &[CitationStyle::Apa7, CitationStyle::Ieee] {
-                    if ui
-                        .selectable_label(app.doc.citation_style == st, st.label_tr())
-                        .clicked()
-                        && app.doc.citation_style != st
-                    {
-                        app.snapshot_before_edit();
-                        let (in_n, bib_n) = app.doc.set_citation_style_and_update(st);
-                        app.status_message = format!(
-                            "Atıf stili {} — {} metin içi atıf ve {} kaynakça güncellendi.",
-                            st.label_tr(),
-                            in_n,
-                            bib_n
-                        );
+                ui.add_enabled_ui(!app.doc.read_only, |ui| {
+                    for &st in &[CitationStyle::Apa7, CitationStyle::Ieee] {
+                        if ui
+                            .selectable_label(app.doc.citation_style == st, st.label_tr())
+                            .clicked()
+                            && app.doc.citation_style != st
+                            && app.guard_editable()
+                        {
+                            app.snapshot_before_edit();
+                            let (in_n, bib_n) = app.doc.set_citation_style_and_update(st);
+                            app.status_message = format!(
+                                "Atıf stili {} — {} metin içi atıf ve {} kaynakça güncellendi.",
+                                st.label_tr(),
+                                in_n,
+                                bib_n
+                            );
+                        }
                     }
-                }
+                });
             });
             ui.separator();
 
@@ -2279,9 +2300,11 @@ fn draw_spellcheck_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
         app.apply_spell_fix(idx, &rep);
     } else if let Some(w) = ignore_word {
         app.spell_checker.ignore_word(&w);
+        app.spell_span_cache.clear();
         app.spell_issues = app.spell_checker.check_document(&app.doc);
     } else if let Some(w) = add_word {
         app.spell_checker.add_user_word(&w);
+        app.spell_span_cache.clear();
         crate::settings::AppSettings::save_user_dictionary(&app.spell_checker.user_words());
         app.spell_issues = app.spell_checker.check_document(&app.doc);
         app.status_message = format!("'{}' kişisel sözlüğe eklendi.", w);
@@ -2425,6 +2448,10 @@ fn draw_mail_merge_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
         let merged = merge_all_rows_into_document(&app.doc, &app.mail_merge_data);
         app.open_new_tab();
         app.doc = merged;
+        app.doc.ensure_non_empty();
+        app.doc_session_id = app.alloc_doc_session_id();
+        app.reset_doc_transient_state();
+        app.active_block = 0;
         app.is_dirty = true;
         app.stats_dirty = true;
         app.show_mail_merge_modal = false;
@@ -2481,23 +2508,33 @@ fn draw_doc_info_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 app.doc.read_only,
             );
             let mut changed = false;
-            egui::Grid::new("anvilwrite_doc_info_grid")
-                .num_columns(2)
-                .spacing([10.0, 6.0])
-                .show(ui, |ui| {
-                    ui.label("Belge Başlığı:");
-                    changed |= ui.add(egui::TextEdit::singleline(&mut app.doc.title).desired_width(290.0)).changed();
-                    ui.end_row();
-                    ui.label("Yazar:");
-                    changed |= ui.add(egui::TextEdit::singleline(&mut app.doc.author).desired_width(290.0)).changed();
-                    ui.end_row();
-                    ui.label("Konu:");
-                    changed |= ui.add(egui::TextEdit::singleline(&mut app.doc.subject).desired_width(290.0)).changed();
-                    ui.end_row();
-                    ui.label("Anahtar Kelimeler:");
-                    changed |= ui.add(egui::TextEdit::singleline(&mut app.doc.keywords).desired_width(290.0)).changed();
-                    ui.end_row();
-                });
+            ui.add_enabled_ui(!app.doc.read_only, |ui| {
+                egui::Grid::new("anvilwrite_doc_info_grid")
+                    .num_columns(2)
+                    .spacing([10.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("Belge Başlığı:");
+                        changed |= ui
+                            .add(egui::TextEdit::singleline(&mut app.doc.title).desired_width(290.0))
+                            .changed();
+                        ui.end_row();
+                        ui.label("Yazar:");
+                        changed |= ui
+                            .add(egui::TextEdit::singleline(&mut app.doc.author).desired_width(290.0))
+                            .changed();
+                        ui.end_row();
+                        ui.label("Konu:");
+                        changed |= ui
+                            .add(egui::TextEdit::singleline(&mut app.doc.subject).desired_width(290.0))
+                            .changed();
+                        ui.end_row();
+                        ui.label("Anahtar Kelimeler:");
+                        changed |= ui
+                            .add(egui::TextEdit::singleline(&mut app.doc.keywords).desired_width(290.0))
+                            .changed();
+                        ui.end_row();
+                    });
+            });
             ui.add_space(6.0);
             changed |= ui
                 .checkbox(
@@ -3663,7 +3700,7 @@ fn draw_typography_cleaner_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             .font(bold_font(11.5))
                             .color(Color32::WHITE),
                     )
-                    .fill(pal.word_blue)
+                    .fill(pal.solid_accent_bg())
                     .corner_radius(CornerRadius::same(5))
                     .min_size(Vec2::new(156.0, 28.0)),
                 );
@@ -3694,7 +3731,9 @@ fn draw_settings_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     if !app.show_settings {
         return;
     }
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if !ctx.memory(|m| m.any_popup_open())
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
         app.show_settings = false;
         return;
     }
@@ -4232,9 +4271,15 @@ fn draw_settings_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                                 })
                                                 .font(regular_font(10.0))
                                                 .color(if valid {
-                                                    Color32::from_rgb(16, 185, 129)
+                                                    if pal.dark {
+                                                        Color32::from_rgb(52, 211, 153) // #34D399
+                                                    } else {
+                                                        Color32::from_rgb(4, 120, 87) // #047857
+                                                    }
+                                                } else if pal.dark {
+                                                    Color32::from_rgb(248, 113, 113) // #F87171
                                                 } else {
-                                                    Color32::from_rgb(239, 68, 68)
+                                                    Color32::from_rgb(185, 28, 28) // #B91C1C
                                                 }),
                                             );
                                             if is_custom && ui.small_button("Sıfırla").clicked() {
@@ -4731,6 +4776,10 @@ fn draw_autorecover_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
             modal_footer_row(ui, |ui| {
                 if fluent_primary_btn(ui, &pal, "Belgeyi Kurtar").clicked() {
                     app.doc = recovered;
+                    app.doc.ensure_non_empty();
+                    app.doc_session_id = app.alloc_doc_session_id();
+                    app.reset_doc_transient_state();
+                    app.active_block = 0;
                     app.is_dirty = true;
                     app.stats_dirty = true;
                     app.pending_recovery = None;
@@ -4929,7 +4978,7 @@ fn draw_print_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     if !app.show_print_modal {
         return;
     }
-    app.poll_async_printers();
+    app.poll_async_printers(ctx);
     let pal = app.palette();
     let mut open = app.show_print_modal;
     let page_slices = AnvilWriteApp::split_doc_into_print_pages(&app.doc);

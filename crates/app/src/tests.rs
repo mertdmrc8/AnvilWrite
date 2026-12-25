@@ -2517,7 +2517,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
         save_version_snapshot_to_dir, MAX_VERSION_SNAPSHOTS,
     };
 
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.2");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.3");
 
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -2718,7 +2718,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
 
 #[test]
 fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_and_spellcheck() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.2");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.3");
     let dir = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -3033,7 +3033,7 @@ fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_an
 
 #[test]
 fn test_v310_spellcheck_sentence_context_and_plain_export_warning() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.2");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.3");
     let dir = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -3517,7 +3517,7 @@ fn test_round7_undo_readonly_selection_cut_findbar_and_filtered_notes() {
 fn test_v311_obsidian_alabaster_bento_studio_and_geometric_fold_icon() {
     use crate::theme::WordPalette;
 
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.2");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.3");
 
     // 1. Obsidian Bento (Dark) exact palette tokens
     let dark = WordPalette::for_mode(ThemeMode::Dark);
@@ -3703,7 +3703,7 @@ fn test_round8_readonly_guards_ctrl_n_tab_safety_turkish_sort_wcag_contrast_and_
 
 #[test]
 fn test_v312_all_5_features_ui_multisel_rich_paste_table_drag_split_edit_and_f9_banner() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.2");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.3");
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
 
@@ -3813,7 +3813,7 @@ fn test_v312_all_5_features_ui_multisel_rich_paste_table_drag_split_edit_and_f9_
 
 #[test]
 fn test_v3121_round9_stability_delete_all_paras_20col_table_split_sync_and_undo() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.2");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.3");
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
 
@@ -3859,7 +3859,7 @@ fn test_v3121_round9_stability_delete_all_paras_20col_table_split_sync_and_undo(
 
 #[test]
 fn test_v3122_round10_keyboard_nav_autorecover_corrupt_cleanup_and_find_replace_ui() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.2");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.3");
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
 
@@ -3952,4 +3952,244 @@ fn test_v3122_round10_keyboard_nav_autorecover_corrupt_cleanup_and_find_replace_
         run_frame_at(&mut app, &ctx, Vec2::new(1120.0, 720.0));
     }
     app.doc.read_only = false;
+}
+
+#[test]
+fn test_round11_p0_typing_coalesce_and_p1_paste_selection_updater_settings_ui() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+    run_frame_at(&mut app, &ctx, Vec2::new(1280.0, 800.0));
+
+    // 1. P0-2: Sözcük bazlı yazım Undo birleştirme (aynı sözcük tek adım, boşluk sonrası yeni adım)
+    let u0 = app.history.undo_len();
+    app.snapshot_before_typing_edit(0, "", "m");
+    app.doc.blocks[0].as_paragraph_mut().unwrap().sync_plain_text_smart("m".into());
+    app.snapshot_before_typing_edit(0, "m", "me");
+    app.doc.blocks[0].as_paragraph_mut().unwrap().sync_plain_text_smart("me".into());
+    app.snapshot_before_typing_edit(0, "me", "mer");
+    app.doc.blocks[0].as_paragraph_mut().unwrap().sync_plain_text_smart("mer".into());
+    assert_eq!(app.history.undo_len(), u0 + 1, "Aynı sözcükteki ardışık tuşlar tek Undo adımında birleşmeli!");
+    app.snapshot_before_typing_edit(0, "mer", "mer ");
+    app.doc.blocks[0].as_paragraph_mut().unwrap().sync_plain_text_smart("mer ".into());
+    app.snapshot_before_typing_edit(0, "mer ", "mer d");
+    app.doc.blocks[0].as_paragraph_mut().unwrap().sync_plain_text_smart("mer d".into());
+    assert_eq!(app.history.undo_len(), u0 + 2, "Boşluk sonrası yeni sözcük yeni Undo adımı açmalı!");
+
+    // 2. P1: paste_text_into_active çoklu paragraf seçimini temizlemeli ve inline run stilini korumalı
+    app.new_document();
+    app.doc.blocks.clear();
+    let p0 = app.doc.push_paragraph("", ParagraphStyle::Normal);
+    if let Some(pm) = app.doc.blocks[p0].as_paragraph_mut() {
+        let mut bold_st = anvilwrite_core::TextStyle::default();
+        bold_st.bold = true;
+        pm.runs = vec![
+            anvilwrite_core::TextRun::new("Kalın ", bold_st),
+            anvilwrite_core::TextRun::new("Normal", anvilwrite_core::TextStyle::default()),
+        ];
+    }
+    let _p1 = app.doc.push_paragraph("İkinci paragraf", ParagraphStyle::Normal);
+    app.active_block = 0;
+    app.active_cursor_char = 6;
+    app.paste_text_into_active("EK ");
+    let p0_runs = &app.doc.blocks[0].as_paragraph().unwrap().runs;
+    assert!(p0_runs[0].style.bold, "paste_text_into_active inline kalın run stilini korumalı!");
+
+    // Çoklu paragraf seçimi üzerine düz metin yapıştırma -> seçili aralık silinmeli!
+    app.multi_para_selection = Some(((0, 0), (1, 15)));
+    app.paste_text_into_active("TekYerine");
+    assert_eq!(app.doc.blocks.len(), 1);
+    assert_eq!(app.doc.blocks[0].as_paragraph().unwrap().plain_text(), "TekYerine");
+
+    // 3. P1: paste_rich_paragraphs çoklu paragraf seçimi üzerinde TEK Undo adımı almalı!
+    app.new_document();
+    app.doc.blocks.clear();
+    app.doc.push_paragraph("Birinci", ParagraphStyle::Normal);
+    app.doc.push_paragraph("İkinci", ParagraphStyle::Normal);
+    app.multi_para_selection = Some(((0, 0), (1, 6)));
+    let before_u = app.history.undo_len();
+    assert!(app.paste_rich_html("<p><b>Zengin</b></p>"));
+    assert_eq!(
+        app.history.undo_len(),
+        before_u + 1,
+        "Çoklu seçim üzerine zengin yapıştırma tek Ctrl+Z ile geri alınabilmeli!"
+    );
+    app.undo();
+    assert_eq!(app.doc.blocks.len(), 2);
+    assert_eq!(app.doc.blocks[1].as_paragraph().unwrap().plain_text(), "İkinci");
+
+    // 4. P1: Tek paragrafta Ctrl+Shift+Home / Ctrl+Shift+End seçimi render karesinden sonra korunmalı!
+    app.new_document();
+    app.doc.blocks[0]
+        .as_paragraph_mut()
+        .unwrap()
+        .sync_plain_text_smart("Merhaba AnvilWrite".into());
+    app.active_block = 0;
+    app.active_cursor_char = 7;
+    app.navigate_document_home(true);
+    assert_eq!(app.active_selection, Some((0, 7)));
+    run_frame_at(&mut app, &ctx, Vec2::new(1280.0, 800.0));
+    run_frame_at(&mut app, &ctx, Vec2::new(1280.0, 800.0));
+    assert_eq!(
+        app.active_selection,
+        Some((0, 7)),
+        "Tek paragrafta Ctrl+Shift+Home seçimi bir sonraki karede silinmemeli!"
+    );
+
+    // 5. P1: sort_paragraphs out-of-bounds active_block güvenliği + cached_page_map/outline
+    app.doc.push_paragraph("Zeytin", ParagraphStyle::Normal);
+    app.doc.push_paragraph("Armut", ParagraphStyle::Normal);
+    app.active_block = 99;
+    app.sort_paragraphs(true);
+    assert!(app.active_block < app.doc.blocks.len());
+    let (pm, total_p) = app.cached_page_map();
+    assert_eq!(pm.len(), app.doc.blocks.len());
+    assert!(total_p >= 1);
+
+    // 6. P1: pending_recovery engelleyici modal sayılmalı ve Escape ile kapanabilmeli
+    app.pending_recovery = Some(anvilwrite_core::Document::new_blank("Kurtarma", "Calibri", 11.0));
+    assert!(app.any_blocking_modal_open());
+    let mut raw_esc = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+        events: vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    let _ = ctx.run(raw_esc.take(), |c| app.render_frame(c));
+    assert!(app.pending_recovery.is_none(), "Esc tuşu pending_recovery modalını kapatmalı!");
+
+    // 7. P1: Updater URL path-traversal + Content-Length sınırları + Settings UTF-8 BOM
+    assert!(!crate::updater::is_allowed_download_url(
+        "https://github.com/mertdmrc8/AnvilWrite/releases/download/v3.12.2/../../evil.exe"
+    ));
+    assert!(!crate::updater::is_allowed_download_url(
+        "https://github.com/mertdmrc8/AnvilWrite/releases/download/v3.12.2/%2e%2e/evil.exe"
+    ));
+    assert!(crate::updater::is_allowed_download_url(
+        "https://github.com/mertdmrc8/AnvilWrite/releases/download/v3.12.2/AnvilWrite-Setup-v3.12.2.exe"
+    ));
+    assert!(crate::updater::is_allowed_final_host(
+        "https://github-releases.githubusercontent.com/12345/AnvilWrite-Setup.exe"
+    ));
+    let mut sink = Vec::new();
+    let payload = vec![b'X'; 64];
+    assert!(crate::updater::copy_bounded_installer(&payload[..], &mut sink, Some(64), 128).is_ok());
+    sink.clear();
+    assert!(crate::updater::copy_bounded_installer(&payload[..], &mut sink, Some(100), 128).is_err());
+    sink.clear();
+    assert!(crate::updater::copy_bounded_installer(&payload[..], &mut sink, None, 32).is_err());
+
+    let bom_json = "\u{FEFF}{\"default_font_size\": 14.0, \"auto_recover_minutes\": 7}";
+    let parsed_settings = crate::settings::AppSettings::parse_json_str(bom_json)
+        .expect("UTF-8 BOM içeren settings.json temiz yüklenmeli!");
+    assert_eq!(parsed_settings.default_font_size, 14.0);
+    assert_eq!(parsed_settings.auto_recover_minutes, 7);
+
+    // 8. Global interact_cursor == PointingHand + Dark/Light tema sıfır hata
+    for tm in [ThemeMode::Dark, ThemeMode::Light] {
+        app.settings.theme = tm;
+        run_frame_at(&mut app, &ctx, Vec2::new(1280.0, 800.0));
+        assert_eq!(ctx.style().visuals.interact_cursor, Some(egui::CursorIcon::PointingHand));
+    }
+}
+
+#[test]
+fn test_wave2_p0_f9_clamp_paste_behind_modal_esc_registry_themes_spell_cache() {
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+    run_frame_at(&mut app, &ctx, Vec2::new(1280.0, 800.0));
+
+    // 1. P0 (#195 #1): F9 sonrası blok sayısı azaldığında Shift+Yukarı (extend_multi_selection_vertical) paniklememeli!
+    app.doc.blocks.clear();
+    let h1 = app.doc.push_paragraph("Bölüm 1", ParagraphStyle::Heading1);
+    let h2 = app.doc.push_paragraph("Bölüm 2", ParagraphStyle::Heading1);
+    let h3 = app.doc.push_paragraph("Bölüm 3", ParagraphStyle::Heading1);
+    let _ = (h1, h2, h3);
+    app.doc.insert_or_update_toc();
+    // 2 başlığı Normal'e indir ki F9 TOC'u küçültsün!
+    for b in &mut app.doc.blocks {
+        if let Some(p) = b.as_paragraph_mut() {
+            if p.plain_text() == "Bölüm 2" || p.plain_text() == "Bölüm 3" {
+                p.style = ParagraphStyle::Normal;
+            }
+        }
+    }
+    app.active_block = app.doc.blocks.len() - 1;
+    app.update_all_fields_action();
+    assert!(app.active_block < app.doc.blocks.len(), "F9 sonrası active_block sıkıştırılmalı!");
+    let _ = app.extend_multi_selection_vertical(-1);
+    assert!(app.active_block < app.doc.blocks.len());
+
+    // 2. P1 (#190 #1): Engelleyici modal açıkken Event::Paste arka plan belgesine yapıştırmamalı!
+    app.new_document();
+    app.doc.blocks[0]
+        .as_paragraph_mut()
+        .unwrap()
+        .sync_plain_text_smart("Dokunulmamali".into());
+    app.show_word_count = true;
+    let mut raw_paste = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+        events: vec![egui::Event::Paste("SIZAN_METIN".to_string())],
+        ..Default::default()
+    };
+    let _ = ctx.run(raw_paste.take(), |c| app.render_frame(c));
+    assert_eq!(
+        app.doc.blocks[0].as_paragraph().unwrap().plain_text(),
+        "Dokunulmamali",
+        "Engelleyici modal açıkken Paste arka plan belgesini değiştirmemeli!"
+    );
+    app.show_word_count = false;
+
+    // 3. P1 (#190 #2): Çoklu modal açıkken tek Esc yalnızca en üstteki modalı kapatmalı!
+    app.show_settings = true;
+    app.show_close_confirm = true;
+    let mut raw_esc = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+        events: vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    let _ = ctx.run(raw_esc.take(), |c| app.render_frame(c));
+    assert!(!app.show_close_confirm, "Üstteki kapatma onayı modalı kapanmalı");
+    assert!(app.show_settings, "Alttaki Ayarlar modalı tek Esc ile kapanmamalı!");
+    app.show_settings = false;
+
+    // 4. P1 (#189 #4): default_app_registry_entries \\?\ temizliği ve RegisteredApplications en sonda
+    let entries = crate::settings::default_app_registry_entries(std::path::Path::new(
+        r"\\?\C:\Program Files\AnvilWrite\AnvilWrite.exe",
+    ));
+    assert!(
+        entries.iter().all(|e| !e.value_data.contains(r"\\?\")),
+        "Kayıt defteri değerlerinde \\\\?\\ öneki kalmamalı!"
+    );
+    assert_eq!(
+        entries.last().unwrap().key,
+        r"HKCU\Software\RegisteredApplications",
+        "RegisteredApplications girdisi en son yazılmalı!"
+    );
+
+    // 5. P2 (#191 #6): Tablo seçiliyken nearest_paragraph_id_for_active gerçek paragraf ID bulmalı
+    app.new_document();
+    let tidx = app.doc.insert_table_after(0, 2, 2);
+    let p0_id = app.doc.blocks[0].as_paragraph().unwrap().id;
+    app.active_block = tidx;
+    assert_eq!(app.nearest_paragraph_id_for_active(), Some(p0_id));
+
+    // 6. P2 (#190 #8): 5 tema adı hizalanması + serde geriye uyumluluğu
+    assert_eq!(ThemeMode::Dark.label_tr(), "Koyu");
+    assert_eq!(ThemeMode::DarkGray.label_tr(), "Koyu Gri");
+    assert_eq!(ThemeMode::Light.label_tr(), "Açık");
+    assert_eq!(ThemeMode::White.label_tr(), "Beyaz");
+    assert_eq!(ThemeMode::Midnight.label_tr(), "Renkli");
+    let parsed_c: ThemeMode = serde_json::from_str("\"Colorful\"").unwrap();
+    assert_eq!(parsed_c, ThemeMode::Midnight);
 }

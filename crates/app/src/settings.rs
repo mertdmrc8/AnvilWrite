@@ -67,7 +67,11 @@ pub struct RegistryEntry {
 
 /// Kullanıcı bazlı (UAC gerektirmeyen) belgeli Windows HKCU varsayılan uygulama kayıt girdilerini üretir.
 pub fn default_app_registry_entries(exe_path: &Path) -> Vec<RegistryEntry> {
-    let exe_str = exe_path.display().to_string();
+    let raw_exe = exe_path.display().to_string();
+    let exe_str = raw_exe
+        .strip_prefix(r"\\?\UNC\")
+        .map(|u| format!(r"\\{}", u))
+        .unwrap_or_else(|| raw_exe.strip_prefix(r"\\?\").unwrap_or(&raw_exe).to_string());
     let command = format!("\"{}\" \"%1\"", exe_str);
     let icon = format!("\"{}\",0", exe_str);
 
@@ -97,11 +101,6 @@ pub fn default_app_registry_entries(exe_path: &Path) -> Vec<RegistryEntry> {
             value_name: "ApplicationDescription".to_string(),
             value_data: "AnvilWrite — Yüksek Performanslı Yerel Kelime İşlemci".to_string(),
         },
-        RegistryEntry {
-            key: r"HKCU\Software\RegisteredApplications".to_string(),
-            value_name: "AnvilWrite".to_string(),
-            value_data: r"Software\AnvilWrite\Capabilities".to_string(),
-        },
     ];
 
     for &ext in DEFAULT_APP_EXTENSIONS {
@@ -117,6 +116,13 @@ pub fn default_app_registry_entries(exe_path: &Path) -> Vec<RegistryEntry> {
         });
     }
 
+    // RegisteredApplications en son yazılır ki kısmi hata halinde yarım uygulama kaydı oluşmasın!
+    entries.push(RegistryEntry {
+        key: r"HKCU\Software\RegisteredApplications".to_string(),
+        value_name: "AnvilWrite".to_string(),
+        value_data: r"Software\AnvilWrite\Capabilities".to_string(),
+    });
+
     entries
 }
 
@@ -124,30 +130,117 @@ pub fn default_app_registry_entries(exe_path: &Path) -> Vec<RegistryEntry> {
 pub fn register_as_default_app() -> Result<String, String> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        use std::ffi::{c_void, OsStr};
+        use std::os::windows::ffi::OsStrExt;
+
+        const HKEY_CURRENT_USER: isize = -2147483647; // 0x80000001
+        const KEY_WRITE: u32 = 0x0002_0006;
+        const REG_SZ: u32 = 1;
+        const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
+        const SHCNF_IDLIST: u32 = 0x0000;
+
+        #[link(name = "advapi32")]
+        extern "system" {
+            fn RegCreateKeyExW(
+                hkey: isize,
+                lp_sub_key: *const u16,
+                reserved: u32,
+                lp_class: *const u16,
+                dw_options: u32,
+                sam_desired: u32,
+                lp_security_attributes: *const c_void,
+                phk_result: *mut isize,
+                lpdw_disposition: *mut u32,
+            ) -> i32;
+            fn RegSetValueExW(
+                hkey: isize,
+                lp_value_name: *const u16,
+                reserved: u32,
+                dw_type: u32,
+                lp_data: *const u8,
+                cb_data: u32,
+            ) -> i32;
+            fn RegCloseKey(hkey: isize) -> i32;
+        }
+
+        #[link(name = "shell32")]
+        extern "system" {
+            fn SHChangeNotify(
+                w_event_id: i32,
+                u_flags: u32,
+                dw_item1: *const c_void,
+                dw_item2: *const c_void,
+            );
+        }
+
+        let to_wide = |s: &str| -> Vec<u16> {
+            OsStr::new(s)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        };
 
         let exe = std::env::current_exe()
             .map_err(|e| format!("Uygulama yolu alınamadı: {}", e))?;
         let entries = default_app_registry_entries(&exe);
         for entry in &entries {
-            let mut cmd = std::process::Command::new("reg.exe");
-            cmd.creation_flags(CREATE_NO_WINDOW);
-            cmd.arg("add").arg(&entry.key);
-            if entry.value_name.is_empty() {
-                cmd.arg("/ve");
-            } else {
-                cmd.arg("/v").arg(&entry.value_name);
+            let subkey = entry.key.strip_prefix(r"HKCU\").unwrap_or(&entry.key);
+            let subkey_w = to_wide(subkey);
+            let mut hkey: isize = 0;
+            let mut disp: u32 = 0;
+            let rc = unsafe {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    subkey_w.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    KEY_WRITE,
+                    std::ptr::null(),
+                    &mut hkey,
+                    &mut disp,
+                )
+            };
+            if rc != 0 {
+                return Err(format!("Kayıt anahtarı açılamadı ({}, hata: {})", entry.key, rc));
             }
-            cmd.args(["/t", "REG_SZ", "/d", &entry.value_data, "/f"]);
-            let status = cmd
-                .status()
-                .map_err(|e| format!("Kayıt defteri aracı çalıştırılamadı: {}", e))?;
-            if !status.success() {
-                return Err(format!("Kayıt girdisi yazılamadı: {}", entry.key));
+            let val_name_w = to_wide(&entry.value_name);
+            let val_data_w = to_wide(&entry.value_data);
+            let val_name_ptr = if entry.value_name.is_empty() {
+                std::ptr::null()
+            } else {
+                val_name_w.as_ptr()
+            };
+            let byte_len = (val_data_w.len() * std::mem::size_of::<u16>()) as u32;
+            let set_rc = unsafe {
+                RegSetValueExW(
+                    hkey,
+                    val_name_ptr,
+                    0,
+                    REG_SZ,
+                    val_data_w.as_ptr() as *const u8,
+                    byte_len,
+                )
+            };
+            unsafe {
+                RegCloseKey(hkey);
+            }
+            if set_rc != 0 {
+                return Err(format!(
+                    "Kayıt değeri yazılamadı ({}, hata: {})",
+                    entry.key, set_rc
+                ));
             }
         }
-        crate::app::open_path_or_uri_win32(std::ffi::OsStr::new("ms-settings:defaultapps"));
+        unsafe {
+            SHChangeNotify(
+                SHCNE_ASSOCCHANGED,
+                SHCNF_IDLIST,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+        }
+        crate::app::open_path_or_uri_win32(OsStr::new("ms-settings:defaultapps"));
         Ok("AnvilWrite HKCU kaydı tamamlandı; Windows Varsayılan Uygulamalar penceresi açıldı.".to_string())
     }
     #[cfg(not(windows))]
@@ -322,6 +415,9 @@ impl AppSettings {
     }
 
     pub fn save_user_dictionary(words: &[String]) {
+        if cfg!(test) {
+            return;
+        }
         let path = Self::user_dict_path();
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
@@ -335,12 +431,28 @@ impl AppSettings {
         base.join("AnvilWrite").join("settings.json")
     }
 
+    pub fn parse_json_str(raw: &str) -> Option<Self> {
+        const MAX_SETTINGS_BYTES: usize = 4 * 1024 * 1024;
+        if raw.len() > MAX_SETTINGS_BYTES {
+            return None;
+        }
+        let clean = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
+        let mut parsed = serde_json::from_str::<Self>(clean).ok()?;
+        parsed.default_font_size = parsed.default_font_size.clamp(8.0, 36.0);
+        parsed.auto_recover_minutes = parsed.auto_recover_minutes.clamp(1, 60);
+        Some(parsed)
+    }
+
     pub fn load() -> Self {
+        const MAX_SETTINGS_BYTES: u64 = 4 * 1024 * 1024;
         let path = Self::config_path();
+        if let Ok(meta) = fs::metadata(&path) {
+            if meta.len() > MAX_SETTINGS_BYTES {
+                return Self::default();
+            }
+        }
         if let Ok(raw) = fs::read_to_string(&path) {
-            if let Ok(mut parsed) = serde_json::from_str::<Self>(&raw) {
-                parsed.default_font_size = parsed.default_font_size.clamp(8.0, 36.0);
-                parsed.auto_recover_minutes = parsed.auto_recover_minutes.clamp(1, 60);
+            if let Some(parsed) = Self::parse_json_str(&raw) {
                 return parsed;
             }
         }
@@ -348,6 +460,9 @@ impl AppSettings {
     }
 
     pub fn save(&self) {
+        if cfg!(test) {
+            return;
+        }
         let path = Self::config_path();
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);

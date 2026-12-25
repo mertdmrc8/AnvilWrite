@@ -75,7 +75,14 @@ fn decode_bytes_smart(raw: &[u8]) -> String {
     WINDOWS_1254.decode(raw).0.into_owned()
 }
 
+const MAX_PLAIN_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
 pub fn read_txt(path: &Path) -> Result<Document, IoError> {
+    if fs::metadata(path)?.len() > MAX_PLAIN_FILE_BYTES {
+        return Err(IoError::InvalidFormat(
+            "Metin dosyası 64 MB güvenlik sınırını aşıyor.".to_string(),
+        ));
+    }
     let raw = fs::read(path)?;
     let text = decode_bytes_smart(&raw);
     let title = path
@@ -99,6 +106,11 @@ pub fn write_txt(doc: &Document, path: &Path) -> Result<(), IoError> {
 }
 
 pub fn read_markdown(path: &Path) -> Result<Document, IoError> {
+    if fs::metadata(path)?.len() > MAX_PLAIN_FILE_BYTES {
+        return Err(IoError::InvalidFormat(
+            "Markdown dosyası 64 MB güvenlik sınırını aşıyor.".to_string(),
+        ));
+    }
     let raw = fs::read(path)?;
     let text = decode_bytes_smart(&raw).replace("\r\n", "\n");
     let title = path

@@ -448,12 +448,15 @@ pub fn subset_truetype_glyf(raw: &[u8], initial_gids: &BTreeSet<u16>) -> Option<
     new_head[8..12].copy_from_slice(&[0u8; 4]);
     new_head[50..52].copy_from_slice(&1i16.to_be_bytes());
 
-    // PDF TrueType gömme için gerekli temel SFNT tablolarını derle
+    // PDF TrueType gömme için gerekli temel SFNT tablolarını (+ ipucu tabloları cvt/fpgm/prep/gasp) derle
     let mut out_tables: BTreeMap<[u8; 4], Vec<u8>> = BTreeMap::new();
     out_tables.insert(*b"head", new_head);
     out_tables.insert(*b"glyf", new_glyf);
     out_tables.insert(*b"loca", new_loca);
-    for tag in [b"OS/2", b"cmap", b"hhea", b"hmtx", b"maxp", b"name", b"post"] {
+    for tag in [
+        b"OS/2", b"cmap", b"cvt ", b"fpgm", b"gasp", b"hhea", b"hmtx", b"maxp", b"name", b"post",
+        b"prep",
+    ] {
         if let Some(data) = tables.get(tag) {
             out_tables.insert(*tag, data.to_vec());
         }

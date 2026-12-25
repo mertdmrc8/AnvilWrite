@@ -264,6 +264,7 @@ pub fn parse_rich_html_fragment(
                     if !is_self_closing && style_stack.len() < MAX_STYLE_STACK_DEPTH {
                         style_stack.push((tag, cur_style.clone()));
                         cur_style.bold = true;
+                        apply_inline_css_style(attrs_raw, &mut cur_style);
                     }
                 }
                 "i" | "em" => {
@@ -271,6 +272,7 @@ pub fn parse_rich_html_fragment(
                     if !is_self_closing && style_stack.len() < MAX_STYLE_STACK_DEPTH {
                         style_stack.push((tag, cur_style.clone()));
                         cur_style.italic = true;
+                        apply_inline_css_style(attrs_raw, &mut cur_style);
                     }
                 }
                 "u" | "ins" => {
@@ -278,6 +280,7 @@ pub fn parse_rich_html_fragment(
                     if !is_self_closing && style_stack.len() < MAX_STYLE_STACK_DEPTH {
                         style_stack.push((tag, cur_style.clone()));
                         cur_style.underline = true;
+                        apply_inline_css_style(attrs_raw, &mut cur_style);
                     }
                 }
                 "s" | "del" | "strike" => {
@@ -285,6 +288,7 @@ pub fn parse_rich_html_fragment(
                     if !is_self_closing && style_stack.len() < MAX_STYLE_STACK_DEPTH {
                         style_stack.push((tag, cur_style.clone()));
                         cur_style.strikethrough = true;
+                        apply_inline_css_style(attrs_raw, &mut cur_style);
                     }
                 }
                 "sup" => {
@@ -610,7 +614,15 @@ fn apply_inline_css_style(attrs: &str, st: &mut TextStyle) {
         let val = v.trim().to_ascii_lowercase();
         match key.as_str() {
             "font-weight" => {
-                if val.contains("bold")
+                if val.contains("normal")
+                    || val.contains("lighter")
+                    || val
+                        .parse::<u32>()
+                        .map(|n| n <= 400)
+                        .unwrap_or(false)
+                {
+                    st.bold = false;
+                } else if val.contains("bold")
                     || val
                         .parse::<u32>()
                         .map(|n| n >= 600)
@@ -620,11 +632,17 @@ fn apply_inline_css_style(attrs: &str, st: &mut TextStyle) {
                 }
             }
             "font-style" => {
-                if val.contains("italic") || val.contains("oblique") {
+                if val.contains("normal") {
+                    st.italic = false;
+                } else if val.contains("italic") || val.contains("oblique") {
                     st.italic = true;
                 }
             }
             "text-decoration" | "text-decoration-line" => {
+                if val == "none" || val.split_whitespace().any(|tok| tok == "none") {
+                    st.underline = false;
+                    st.strikethrough = false;
+                }
                 if val.contains("underline") {
                     st.underline = true;
                 }
