@@ -48,16 +48,20 @@ Name: "desktopicon"; Description: "Masaüstünde kısayol oluştur"; GroupDescri
 Name: "contextmenu"; Description: "Sağ tık menüsüne 'AnvilWrite ile Aç' ekle (.docx, .rtf, .md, .txt)"; GroupDescription: "Windows entegrasyonu:"
 Name: "assoc_docx"; Description: ".docx, .rtf ve .md dosyalarını varsayılan olarak AnvilWrite ile ilişkilendir"; GroupDescription: "Dosya ilişkilendirmeleri (İsteğe bağlı):"; Flags: unchecked
 
+[InstallDelete]
+Type: files; Name: "{app}\icons\*.ico"
+
 [Files]
 Source: "..\target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "anvilwrite.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "anvilwrite.ico"; DestDir: "{app}\icons"; DestName: "anvilwrite_v{#MyAppVersion}.ico"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\icons\anvilwrite_v{#MyAppVersion}.ico"
 Name: "{group}\AnvilWrite Kaldır"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\icons\anvilwrite_v{#MyAppVersion}.ico"; Tasks: desktopicon
 
 [Registry]
 Root: HKLM; Subkey: "Software\Classes\SystemFileAssociations\.docx\shell\AnvilWrite"; ValueType: string; ValueData: "AnvilWrite ile Aç"; Tasks: contextmenu; Flags: uninsdeletekey

@@ -2517,7 +2517,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
         save_version_snapshot_to_dir, MAX_VERSION_SNAPSHOTS,
     };
 
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.11.0");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.11.1");
 
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -2718,7 +2718,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
 
 #[test]
 fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_and_spellcheck() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.11.0");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.11.1");
     let dir = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -3033,7 +3033,7 @@ fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_an
 
 #[test]
 fn test_v310_spellcheck_sentence_context_and_plain_export_warning() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.11.0");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.11.1");
     let dir = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -3517,7 +3517,7 @@ fn test_round7_undo_readonly_selection_cut_findbar_and_filtered_notes() {
 fn test_v311_obsidian_alabaster_bento_studio_and_geometric_fold_icon() {
     use crate::theme::WordPalette;
 
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.11.0");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.11.1");
 
     // 1. Obsidian Bento (Dark) exact palette tokens
     let dark = WordPalette::for_mode(ThemeMode::Dark);
