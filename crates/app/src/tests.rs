@@ -2517,7 +2517,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
         save_version_snapshot_to_dir, MAX_VERSION_SNAPSHOTS,
     };
 
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.3");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.11.0");
 
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -2718,7 +2718,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
 
 #[test]
 fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_and_spellcheck() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.3");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.11.0");
     let dir = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -3033,7 +3033,7 @@ fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_an
 
 #[test]
 fn test_v310_spellcheck_sentence_context_and_plain_export_warning() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.10.3");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.11.0");
     let dir = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -3511,4 +3511,65 @@ fn test_round7_undo_readonly_selection_cut_findbar_and_filtered_notes() {
     let pdf_s = String::from_utf8_lossy(&std::fs::read(&pdf_p2).unwrap()).into_owned();
     assert!(pdf_s.contains("[2]"), "Sayfa 2 baskısında orijinal [2] dipnot numarası korunmalı!");
     assert!(!pdf_s.contains("Birinci sonnot"), "Sayfa 1 sonnotu Sayfa 2 baskısına sızmamalı!");
+}
+
+#[test]
+fn test_v311_obsidian_alabaster_bento_studio_and_geometric_fold_icon() {
+    use crate::theme::WordPalette;
+
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.11.0");
+
+    // 1. Obsidian Bento (Dark) exact palette tokens
+    let dark = WordPalette::for_mode(ThemeMode::Dark);
+    assert_eq!(dark.canvas_bg, egui::Color32::from_rgb(14, 17, 23));
+    assert_eq!(dark.title_bg, egui::Color32::from_rgb(18, 22, 32));
+    assert_eq!(dark.status_bg, egui::Color32::from_rgb(18, 22, 32));
+    assert_eq!(dark.ribbon_card_bg, egui::Color32::from_rgb(21, 26, 37));
+    assert_eq!(dark.nav_bg, egui::Color32::from_rgb(21, 26, 37));
+    assert_eq!(dark.input_bg, egui::Color32::from_rgb(26, 32, 46));
+    assert_eq!(dark.btn_hover_bg, egui::Color32::from_rgb(34, 41, 58));
+    assert_eq!(dark.ribbon_border, egui::Color32::from_rgb(38, 48, 68));
+    assert_eq!(dark.text_primary, egui::Color32::from_rgb(241, 245, 249));
+    assert_eq!(dark.text_muted, egui::Color32::from_rgb(139, 149, 167));
+    assert_eq!(dark.icon_stroke, egui::Color32::from_rgb(154, 164, 184));
+    assert_eq!(dark.word_blue, egui::Color32::from_rgb(59, 130, 246));
+
+    // 2. Alabaster Bento (Light) exact palette tokens
+    let light = WordPalette::for_mode(ThemeMode::Light);
+    assert_eq!(light.canvas_bg, egui::Color32::from_rgb(237, 241, 247));
+    assert_eq!(light.title_bg, egui::Color32::from_rgb(248, 250, 252));
+    assert_eq!(light.status_bg, egui::Color32::from_rgb(248, 250, 252));
+    assert_eq!(light.ribbon_card_bg, egui::Color32::WHITE);
+    assert_eq!(light.nav_bg, egui::Color32::WHITE);
+    assert_eq!(light.input_bg, egui::Color32::from_rgb(244, 247, 251));
+    assert_eq!(light.btn_hover_bg, egui::Color32::from_rgb(233, 239, 247));
+    assert_eq!(light.ribbon_border, egui::Color32::from_rgb(216, 224, 236));
+    assert_eq!(light.text_primary, egui::Color32::from_rgb(15, 23, 42));
+    assert_eq!(light.text_muted, egui::Color32::from_rgb(71, 85, 105));
+    assert_eq!(light.icon_stroke, egui::Color32::from_rgb(71, 85, 105));
+    assert_eq!(light.word_blue, egui::Color32::from_rgb(37, 99, 235));
+    assert!(ThemeMode::Light.has_light_title_bar());
+
+    // 3. Geometric Fold Anvil app icon loads cleanly as GPU texture + Outline/Review/Balloons render cleanly
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+    assert!(
+        app.app_icon_texture.is_some(),
+        "assets/anvilwrite_icon.png must load into app_icon_texture"
+    );
+    app.doc.push_paragraph("Bölüm 1: Bento Arayüz", ParagraphStyle::Heading1);
+    app.doc.push_paragraph("İnceleme paragrafı.", ParagraphStyle::Normal);
+    let pid = app.doc.blocks[1].as_paragraph().unwrap().id;
+    app.doc.add_comment(pid, "Denetçi".into(), "25.12.2026".into(), "Kenar yorumu testi".into());
+    app.settings.show_navigation_pane = true;
+    app.show_review_panel = true;
+
+    for tm in [ThemeMode::Dark, ThemeMode::Light] {
+        app.settings.theme = tm;
+        for vp in [Vec2::new(920.0, 560.0), Vec2::new(1440.0, 860.0)] {
+            run_frame_at(&mut app, &ctx, vp);
+            assert!(app.telemetry.top_bar_left_end_x <= app.telemetry.top_bar_right_start_x + 1.0);
+            assert!(app.telemetry.status_left_end_x <= app.telemetry.status_right_start_x + 1.0);
+        }
+    }
 }

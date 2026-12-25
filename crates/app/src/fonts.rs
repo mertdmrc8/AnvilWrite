@@ -1,4 +1,4 @@
-//! Sistem ve MS Office (`CloudFonts`) tembel (lazy-load) font yöneticisi — sıfır başlangıç RAM şişmesi.
+//! Sistem ve bulut (`CloudFonts`) tembel (lazy-load) font yöneticisi — sıfır başlangıç RAM şişmesi.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs::File;
@@ -14,6 +14,7 @@ fn fluent_flag_id() -> Id {
     Id::new("anvilwrite_fluent_icons_loaded")
 }
 
+#[allow(dead_code)]
 pub fn has_fluent_icons(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(fluent_flag_id()).unwrap_or(false))
 }

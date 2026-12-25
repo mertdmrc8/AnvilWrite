@@ -53,21 +53,30 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     Color32::from_rgb(198, 224, 255)
                 };
 
-                // Mini AnvilWrite marka rozeti
+                // Mini Geometric Fold Anvil uygulama simgesi
                 let (badge_r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-                let badge_bg = if pal.dark || light_top {
-                    pal.word_blue
+                if let Some(ref tex) = app.app_icon_texture {
+                    ui.painter().image(
+                        tex.id(),
+                        badge_r,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
                 } else {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 36)
-                };
-                ui.painter().rect_filled(badge_r, CornerRadius::same(5), badge_bg);
-                ui.painter().text(
-                    badge_r.center(),
-                    Align2::CENTER_CENTER,
-                    "W",
-                    bold_font(11.5),
-                    Color32::WHITE,
-                );
+                    let badge_bg = if pal.dark || light_top {
+                        pal.word_blue
+                    } else {
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 36)
+                    };
+                    ui.painter().rect_filled(badge_r, CornerRadius::same(5), badge_bg);
+                    ui.painter().text(
+                        badge_r.center(),
+                        Align2::CENTER_CENTER,
+                        "W",
+                        bold_font(11.5),
+                        Color32::WHITE,
+                    );
+                }
                 ui.add_space(4.0);
 
                 // Hızlı Erişim: Kaydet, Geri Al, Yinele
@@ -256,16 +265,12 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         } else {
                             Color32::WHITE
                         };
-                        let bg_col = if pal.dark {
-                            Color32::from_rgb(44, 49, 57)
-                        } else if light_top {
-                            Color32::from_rgb(232, 236, 242)
+                        let bg_col = if pal.dark || light_top {
+                            pal.input_bg
                         } else {
                             Color32::from_rgb(18, 70, 152)
                         };
-                        let border_col = if pal.dark {
-                            Color32::from_rgb(66, 73, 84)
-                        } else if light_top {
+                        let border_col = if pal.dark || light_top {
                             pal.ribbon_border
                         } else {
                             Color32::from_rgba_unmultiplied(255, 255, 255, 42)
@@ -298,14 +303,12 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         }
                     }
 
-                    // RAM kapsülü (AnvilGrid'deki gibi durum noktalı modern kapsül)
+                    // RAM kapsülü (Bento safir durum kapsülü)
                     let rem_for_ram = right_min_x - left_end_x - 10.0;
                     if rem_for_ram >= 104.0 {
                         ui.add_space(8.0);
-                        let ram_pill_bg = if pal.dark {
-                            Color32::from_rgb(22, 42, 74)
-                        } else if light_top {
-                            Color32::from_rgb(228, 239, 253)
+                        let ram_pill_bg = if pal.dark || light_top {
+                            pal.accent_pill_fill()
                         } else {
                             Color32::from_rgba_unmultiplied(255, 255, 255, 28)
                         };
@@ -318,10 +321,8 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             .fill(ram_pill_bg)
                             .stroke(Stroke::new(
                                 1.0_f32,
-                                if pal.dark {
-                                    Color32::from_rgb(42, 76, 128)
-                                } else if light_top {
-                                    Color32::from_rgb(164, 198, 240)
+                                if pal.dark || light_top {
+                                    pal.accent_pill_border()
                                 } else {
                                     Color32::from_rgba_unmultiplied(255, 255, 255, 36)
                                 },
@@ -410,7 +411,7 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
             });
         });
 
-    // 2. Yükseltilmiş MS Office 365 Şerit (Ribbon) Kartı — AnvilGrid ile birebir 92px + yumuşak gölge!
+    // 2. Yükseltilmiş Obsidian/Alabaster Bento Şerit (Ribbon) Kartı — 92px + 1px saç kılı kenarlık!
     app.telemetry.ribbon_group_rects.clear();
     egui::TopBottomPanel::top("anvilwrite_ribbon")
         .exact_height(RIBBON_CARD_HEIGHT + 8.0)
@@ -424,12 +425,12 @@ pub fn draw_top_and_ribbon(app: &mut AnvilWriteApp, ctx: &egui::Context) {
             Frame::new()
                 .fill(pal.ribbon_card_bg)
                 .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
-                .corner_radius(CornerRadius::same(8))
+                .corner_radius(CornerRadius::same(9))
                 .shadow(egui::Shadow {
                     offset: [0, 3],
-                    blur: 10,
+                    blur: 12,
                     spread: 0,
-                    color: Color32::from_black_alpha(if pal.dark { 75 } else { 18 }),
+                    color: Color32::from_black_alpha(if pal.dark { 70 } else { 14 }),
                 })
                 .inner_margin(Margin::symmetric(8, 4))
                 .show(ui, |ui| {
@@ -627,30 +628,22 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                 app.paste_from_clipboard();
             }
             let opt_active = app.active_popup == ActivePopup::PasteOptions;
-            let opt_resp = ui
-                .add(
-                    egui::Button::new(
-                        egui::RichText::new("▾")
-                            .font(bold_font(10.0))
-                            .color(pal.text_muted),
-                    )
-                    .fill(if opt_active {
-                        pal.btn_active_bg
-                    } else {
-                        Color32::TRANSPARENT
-                    })
-                    .stroke(if opt_active {
-                        Stroke::new(1.0_f32, pal.word_blue_bright)
-                    } else {
-                        Stroke::NONE
-                    })
-                    .corner_radius(CornerRadius::same(4))
-                    .min_size(Vec2::new(14.0, 62.0)),
-                )
-                .on_hover_text("Yapıştırma Seçenekleri (Satırları paragraf yap / Satır sonlarını koru)");
+            let (opt_rect, opt_resp) = ui.allocate_exact_size(Vec2::new(14.0, 62.0), Sense::click());
             if opt_resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
+            if opt_active {
+                paint_active_plate(ui.painter(), opt_rect, pal, 6);
+            } else if opt_resp.hovered() {
+                paint_hover_plate(ui.painter(), opt_rect, pal, 6);
+            }
+            paint_chevron_down(
+                ui.painter(),
+                opt_rect.center(),
+                if opt_active { pal.word_blue_bright } else { pal.icon_stroke },
+            );
+            let opt_resp = opt_resp
+                .on_hover_text("Yapıştırma Seçenekleri (Satırları paragraf yap / Satır sonlarını koru)");
             if opt_resp.clicked() || paste_resp.secondary_clicked() {
                 toggle_popup(app, ActivePopup::PasteOptions, paste_resp.rect);
             }
@@ -812,24 +805,26 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                     app.mutate_active_paragraph_style(|st| st.italic = v);
                 }
                 let u_btn = fmt_toggle_btn(ui, pal, "A", cur_style.underline, "Altı Çizili (Ctrl+U)");
+                let u_col = if cur_style.underline { pal.word_blue_bright } else { pal.text_primary };
                 ui.painter().line_segment(
                     [
                         Pos2::new(u_btn.rect.center().x - 5.0, u_btn.rect.max.y - 4.0),
                         Pos2::new(u_btn.rect.center().x + 5.0, u_btn.rect.max.y - 4.0),
                     ],
-                    Stroke::new(1.2_f32, pal.text_primary),
+                    Stroke::new(1.35_f32, u_col),
                 );
                 if u_btn.clicked() {
                     let v = !cur_style.underline;
                     app.mutate_active_paragraph_style(|st| st.underline = v);
                 }
                 let s_btn = fmt_toggle_btn(ui, pal, "ab", cur_style.strikethrough, "Üstü Çizili");
+                let s_col = if cur_style.strikethrough { pal.word_blue_bright } else { pal.text_primary };
                 ui.painter().line_segment(
                     [
                         Pos2::new(s_btn.rect.center().x - 6.5, s_btn.rect.center().y),
                         Pos2::new(s_btn.rect.center().x + 6.5, s_btn.rect.center().y),
                     ],
-                    Stroke::new(1.2_f32, pal.text_primary),
+                    Stroke::new(1.35_f32, s_col),
                 );
                 if s_btn.clicked() {
                     let v = !cur_style.strikethrough;
@@ -1003,7 +998,7 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
         });
     });
 
-    // Stiller grubu (MS Word 365 canlı AaBbCc önizleme kartları + 16 Stilli Galeri + Sağ Tıkla Düzenle!)
+    // Stiller grubu (Canlı AaBbCc Bento önizleme kartları + 16 Stilli Galeri + Sağ Tıkla Düzenle!)
     ribbon_group(ui, pal, "Stiller", &mut rec, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(4.0, 0.0);
@@ -1025,7 +1020,7 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                     &def,
                     cur_p_style == ps,
                     customized,
-                    Vec2::new(72.0, 50.0),
+                    Vec2::new(72.0, 58.0),
                 );
                 if resp.clicked() {
                     apply_style = Some(ps);
@@ -1481,13 +1476,12 @@ fn draw_layout_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             .map(|p| p.column_break_before)
             .unwrap_or(false);
         ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(2.0, 3.0);
-            ui.add_space(2.0);
+            ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 for (lbl, cols) in [("1", 1u8), ("2", 2u8), ("3", 3u8)] {
                     let active = app.doc.page_setup.columns == cols;
-                    let (r, resp) = ui.allocate_exact_size(Vec2::new(30.0, 22.0), Sense::click());
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(30.0, 20.0), Sense::click());
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
@@ -2334,6 +2328,9 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             for &(name, col) in HIGHLIGHT_PALETTE {
                                 let (r, resp) =
                                     ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+                                if resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
                                 ui.painter().rect_filled(r, CornerRadius::same(4), rgb_to_c32(col));
                                 ui.painter().rect_stroke(
                                     r,
@@ -3170,13 +3167,13 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
     }
 }
 
-// ======================= ANVILGRID İLE BİREBİR FLUENT RIBBON BİLEŞENLERİ =======================
+// ======================= OBSIDIAN / ALABASTER BENTO RIBBON BİLEŞENLERİ =======================
 
 fn hover_border_color(pal: &WordPalette) -> Color32 {
     if pal.dark {
-        Color32::from_rgb(82, 92, 108)
+        Color32::from_rgb(52, 65, 92)
     } else {
-        Color32::from_rgb(176, 198, 226)
+        Color32::from_rgb(196, 208, 226)
     }
 }
 
@@ -3191,11 +3188,11 @@ fn paint_hover_plate(painter: &egui::Painter, rect: Rect, pal: &WordPalette, rad
 }
 
 fn paint_active_plate(painter: &egui::Painter, rect: Rect, pal: &WordPalette, radius: u8) {
-    painter.rect_filled(rect, CornerRadius::same(radius), pal.btn_active_bg);
+    painter.rect_filled(rect, CornerRadius::same(radius), pal.accent_pill_fill());
     painter.rect_stroke(
         rect,
         CornerRadius::same(radius),
-        Stroke::new(1.0_f32, pal.word_blue_bright),
+        Stroke::new(1.0_f32, pal.accent_pill_border()),
         egui::StrokeKind::Inside,
     );
 }
@@ -3226,7 +3223,7 @@ fn draw_tab_button(
     selected: bool,
     label: &str,
 ) -> Response {
-    let font = if selected {
+    let font = if selected || is_file {
         bold_font(12.0)
     } else {
         regular_font(12.0)
@@ -3238,32 +3235,62 @@ fn draw_tab_button(
     }
     let painter = ui.painter();
 
-    if is_file && selected {
-        painter.rect_filled(rect, CornerRadius::same(5), pal.word_blue);
-    } else if resp.hovered() && !selected {
-        let hover_bg = if pal.dark {
-            Color32::from_rgb(44, 49, 57)
-        } else if light_top {
+    if is_file {
+        // "Dosya" sekmesi her zaman keskin safir kapsül ("sapphire pill")
+        let pill_rect = rect.shrink2(Vec2::new(1.0, 2.0));
+        let fill = if selected {
+            pal.word_blue
+        } else if resp.hovered() {
+            if pal.dark {
+                Color32::from_rgb(79, 146, 250)
+            } else {
+                Color32::from_rgb(29, 78, 216)
+            }
+        } else {
+            pal.word_blue
+        };
+        painter.rect_filled(pill_rect, CornerRadius::same(6), fill);
+        if selected {
+            painter.rect_stroke(
+                pill_rect,
+                CornerRadius::same(6),
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 90)),
+                egui::StrokeKind::Inside,
+            );
+        }
+    } else if selected {
+        // Aktif sekme: yükseltilmiş Bento sekme kartı + 2px safir alt gösterge çubuğu
+        let tab_r = rect.shrink2(Vec2::new(0.0, 1.0));
+        painter.rect_filled(tab_r, CornerRadius::same(7), pal.ribbon_card_bg);
+        painter.rect_stroke(
+            tab_r,
+            CornerRadius::same(7),
+            Stroke::new(1.0_f32, pal.ribbon_border),
+            egui::StrokeKind::Inside,
+        );
+        let pill = Rect::from_min_max(
+            Pos2::new(tab_r.min.x + 9.0, tab_r.max.y - 2.5),
+            Pos2::new(tab_r.max.x - 9.0, tab_r.max.y - 0.5),
+        );
+        painter.rect_filled(pill, CornerRadius::same(1), pal.word_blue_bright);
+    } else if resp.hovered() {
+        let hover_bg = if pal.dark || light_top {
             pal.btn_hover_bg
         } else {
             Color32::from_rgba_unmultiplied(255, 255, 255, 34)
         };
-        painter.rect_filled(rect, CornerRadius::same(5), hover_bg);
+        painter.rect_filled(rect.shrink2(Vec2::new(0.0, 2.0)), CornerRadius::same(6), hover_bg);
     }
 
-    let text_col = if is_file && selected {
+    let text_col = if is_file {
         Color32::WHITE
-    } else if light_top {
-        if selected {
-            pal.word_blue
-        } else {
+    } else if selected {
+        pal.text_primary
+    } else if pal.dark || light_top {
+        if resp.hovered() {
             pal.text_primary
-        }
-    } else if pal.dark {
-        if selected {
-            Color32::WHITE
         } else {
-            Color32::from_rgb(206, 212, 222)
+            pal.text_muted
         }
     } else {
         Color32::WHITE
@@ -3276,19 +3303,6 @@ fn draw_tab_button(
         font,
         text_col,
     );
-
-    if selected && !is_file {
-        let line_col = if pal.dark || light_top {
-            pal.word_blue_bright
-        } else {
-            Color32::WHITE
-        };
-        let pill = Rect::from_min_max(
-            Pos2::new(rect.min.x + 10.0, rect.max.y - 3.0),
-            Pos2::new(rect.max.x - 10.0, rect.max.y - 0.5),
-        );
-        painter.rect_filled(pill, CornerRadius::same(2), line_col);
-    }
     resp
 }
 
@@ -3368,7 +3382,7 @@ fn ribbon_group(
     );
 }
 
-/// AnvilGrid ile birebir 64px büyük dikey şerit düğmesi (24px simge + dinamik ölçülmüş 1/2 satır yazı).
+/// 64px büyük dikey şerit düğmesi (Linear/SF 1.35–1.45px saç kılı simge + şeffaf boş durum + safir aktif kapsül).
 fn big_btn(
     ui: &mut Ui,
     pal: &WordPalette,
@@ -3389,10 +3403,20 @@ fn big_btn(
     }
     let painter = ui.painter();
     if active {
-        paint_active_plate(painter, rect, pal, 4);
+        paint_active_plate(painter, rect, pal, 6);
     } else if resp.hovered() {
-        paint_hover_plate(painter, rect, pal, 4);
+        paint_hover_plate(painter, rect, pal, 6);
     }
+
+    let icon_col = if active {
+        pal.word_blue_bright
+    } else if resp.hovered() {
+        pal.text_primary
+    } else {
+        pal.icon_stroke
+    };
+    let icon_acc = if active { pal.word_blue_bright } else { pal.word_blue_bright };
+    let text_col = if active { pal.word_blue_bright } else { pal.text_primary };
 
     let icon_center_y = if line2.is_empty() {
         rect.min.y + 22.0
@@ -3400,8 +3424,8 @@ fn big_btn(
         rect.min.y + 19.0
     };
     let icon_rect =
-        Rect::from_center_size(Pos2::new(rect.center().x, icon_center_y), Vec2::splat(24.0));
-    paint_icon(painter, icon_rect, kind, pal.icon_stroke, pal.word_blue_bright);
+        Rect::from_center_size(Pos2::new(rect.center().x, icon_center_y), Vec2::splat(22.0));
+    paint_icon(painter, icon_rect, kind, icon_col, icon_acc);
 
     let clip_p = painter.with_clip_rect(rect.shrink2(Vec2::new(3.0, 0.0)).intersect(painter.clip_rect()));
     if line2.is_empty() {
@@ -3410,7 +3434,7 @@ fn big_btn(
             Align2::CENTER_CENTER,
             line1,
             f,
-            pal.text_primary,
+            text_col,
         );
     } else {
         clip_p.text(
@@ -3418,20 +3442,20 @@ fn big_btn(
             Align2::CENTER_CENTER,
             line1,
             f.clone(),
-            pal.text_primary,
+            text_col,
         );
         clip_p.text(
             Pos2::new(rect.center().x.round(), (rect.max.y - 8.0).round()),
             Align2::CENTER_CENTER,
             line2,
             f,
-            pal.text_primary,
+            text_col,
         );
     }
     resp.on_hover_text(tooltip)
 }
 
-/// AnvilGrid ile birebir 20px yatay kompakt simge+yazı satır düğmesi (3 × 20px + 4px = 64px).
+/// 20px yatay kompakt simge+yazı satır düğmesi (3 × 20px + 4px = 64px).
 fn small_row_btn(
     ui: &mut Ui,
     pal: &WordPalette,
@@ -3452,21 +3476,29 @@ fn small_row_btn(
     }
     let painter = ui.painter();
     if active {
-        paint_active_plate(painter, rect, pal, 4);
+        paint_active_plate(painter, rect, pal, 5);
     } else if resp.hovered() {
-        paint_hover_plate(painter, rect, pal, 4);
+        paint_hover_plate(painter, rect, pal, 5);
     }
+    let icon_col = if active {
+        pal.word_blue_bright
+    } else if resp.hovered() {
+        pal.text_primary
+    } else {
+        pal.icon_stroke
+    };
+    let text_col = if active { pal.word_blue_bright } else { pal.text_primary };
     let icon_rect = Rect::from_center_size(
         Pos2::new((rect.min.x + 11.0).round(), rect.center().y.round()),
-        Vec2::splat(15.0),
+        Vec2::splat(14.5),
     );
-    paint_icon(painter, icon_rect, kind, pal.icon_stroke, pal.word_blue_bright);
+    paint_icon(painter, icon_rect, kind, icon_col, pal.word_blue_bright);
     painter.text(
         Pos2::new((rect.min.x + 22.0).round(), rect.center().y.round()),
         Align2::LEFT_CENTER,
         label,
         regular_font(11.0),
-        pal.text_primary,
+        text_col,
     );
     resp.on_hover_text(tooltip)
 }
@@ -3484,11 +3516,18 @@ fn mini_icon_btn(
     }
     let painter = ui.painter();
     if active {
-        paint_active_plate(painter, rect, pal, 4);
+        paint_active_plate(painter, rect, pal, 6);
     } else if resp.hovered() {
-        paint_hover_plate(painter, rect, pal, 4);
+        paint_hover_plate(painter, rect, pal, 6);
     }
-    paint_icon(painter, rect.shrink(3.5), kind, pal.icon_stroke, pal.word_blue_bright);
+    let icon_col = if active {
+        pal.word_blue_bright
+    } else if resp.hovered() {
+        pal.text_primary
+    } else {
+        pal.icon_stroke
+    };
+    paint_icon(painter, rect.shrink(3.5), kind, icon_col, pal.word_blue_bright);
     resp.on_hover_text(tooltip)
 }
 
@@ -3505,21 +3544,22 @@ fn fmt_toggle_btn(
     }
     let painter = ui.painter();
     if active {
-        paint_active_plate(painter, rect, pal, 4);
+        paint_active_plate(painter, rect, pal, 6);
     } else if resp.hovered() {
-        paint_hover_plate(painter, rect, pal, 4);
+        paint_hover_plate(painter, rect, pal, 6);
     }
     let font = if label == "K" {
         bold_font(12.0)
     } else {
         regular_font(11.5)
     };
+    let txt_col = if active { pal.word_blue_bright } else { pal.text_primary };
     painter.text(
         Pos2::new(rect.center().x.round(), rect.center().y.round()),
         Align2::CENTER_CENTER,
         label,
         font,
-        pal.text_primary,
+        txt_col,
     );
     resp.on_hover_text(tooltip)
 }
@@ -3587,16 +3627,16 @@ fn color_swatch_btn(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if active {
-        paint_active_plate(ui.painter(), rect, pal, 4);
+        paint_active_plate(ui.painter(), rect, pal, 6);
     } else if resp.hovered() {
-        paint_hover_plate(ui.painter(), rect, pal, 4);
+        paint_hover_plate(ui.painter(), rect, pal, 6);
     }
     ui.painter().text(
         Pos2::new(rect.center().x.round(), (rect.min.y + 9.0).round()),
         Align2::CENTER_CENTER,
         label,
         bold_font(11.0),
-        pal.text_primary,
+        if active { pal.word_blue_bright } else { pal.text_primary },
     );
     let bar = Rect::from_min_max(
         Pos2::new(rect.min.x + 4.0, rect.max.y - 5.0),
@@ -3606,7 +3646,7 @@ fn color_swatch_btn(
     resp.on_hover_text(tooltip)
 }
 
-/// MS Word 365 tarzı canlı `AaBbCc` görsel stil önizleme kartı (Sol tık: Uygula, Sağ tık: Stili Değiştir).
+/// Canlı `AaBbCc` Bento stil önizleme kartı (Sol tık: Uygula, Sağ tık: Stili Değiştir).
 fn style_preview_card(
     ui: &mut Ui,
     pal: &WordPalette,
@@ -3622,12 +3662,12 @@ fn style_preview_card(
     }
     let painter = ui.painter();
 
-    // Kart arka planı: MS Word'deki gibi açık/koyu tema uyumlu temiz önizleme yüzeyi
+    // Bento mikro kart arka planı (koyu/açık tema uyumlu)
     let card_bg = if let Some(shd) = def.shading {
         if pal.dark {
             Color32::from_rgb(
-                (shd.r as u16 / 6 + 22) as u8,
-                (shd.g as u16 / 6 + 26) as u8,
+                (shd.r as u16 / 6 + 20) as u8,
+                (shd.g as u16 / 6 + 24) as u8,
                 (shd.b as u16 / 6 + 34) as u8,
             )
         } else {
@@ -3641,12 +3681,12 @@ fn style_preview_card(
         pal.input_bg
     };
 
-    painter.rect_filled(rect, CornerRadius::same(5), card_bg);
+    painter.rect_filled(rect, CornerRadius::same(7), card_bg);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(5),
+        CornerRadius::same(7),
         Stroke::new(
-            if active { 1.6_f32 } else { 1.0_f32 },
+            if active { 1.4_f32 } else { 1.0_f32 },
             if active {
                 pal.word_blue_bright
             } else if resp.hovered() {
@@ -3679,13 +3719,14 @@ fn style_preview_card(
     };
     let preview_col = if let Some(c) = def.color {
         let c32 = rgb_to_c32(c);
-        // Koyu temada koyu renkli yazı görünmez olmasın diye okunabilir tona yükselt
-        if pal.dark && (c.r as u16 + c.g as u16 + c.b as u16) < 260 {
-            Color32::from_rgb(
-                c.r.saturating_add(75),
-                c.g.saturating_add(95),
-                c.b.saturating_add(115),
-            )
+        // Koyu temada düşük algılanan parlaklıktaki (luminance < 135) renkleri >= 5.5:1 kontrast için açık buz-maviye karıştır
+        let luma = 0.299 * c.r as f32 + 0.587 * c.g as f32 + 0.114 * c.b as f32;
+        if pal.dark && luma < 135.0 {
+            let t = 0.60_f32;
+            let lift = |ch: u8, target: f32| -> u8 {
+                (ch as f32 * (1.0 - t) + target * t).round().clamp(0.0, 255.0) as u8
+            };
+            Color32::from_rgb(lift(c.r, 230.0), lift(c.g, 240.0), lift(c.b, 255.0))
         } else {
             c32
         }
@@ -3701,11 +3742,14 @@ fn style_preview_card(
     );
     let sample_w = sample_g.size().x;
     let sample_h = sample_g.size().y;
-    painter.galley(sample_pos, sample_g, preview_col);
+    let clip_painter = painter.with_clip_rect(
+        rect.shrink2(Vec2::new(3.0, 2.0)).intersect(painter.clip_rect()),
+    );
+    clip_painter.galley(sample_pos, sample_g, preview_col);
 
     if def.underline {
         let uy = (sample_pos.y + sample_h - 1.0).round();
-        painter.line_segment(
+        clip_painter.line_segment(
             [Pos2::new(sample_pos.x, uy), Pos2::new(sample_pos.x + sample_w, uy)],
             Stroke::new(1.0_f32, preview_col),
         );
@@ -3777,12 +3821,12 @@ fn style_set_preview_card(
     } else {
         pal.input_bg
     };
-    painter.rect_filled(rect, CornerRadius::same(5), card_bg);
+    painter.rect_filled(rect, CornerRadius::same(7), card_bg);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(5),
+        CornerRadius::same(7),
         Stroke::new(
-            if active { 1.6_f32 } else { 1.0_f32 },
+            if active { 1.4_f32 } else { 1.0_f32 },
             if active {
                 pal.word_blue_bright
             } else if resp.hovered() {
@@ -3802,8 +3846,8 @@ fn style_set_preview_card(
     painter.rect_filled(
         bar_r,
         CornerRadius {
-            nw: 4,
-            ne: 4,
+            nw: 6,
+            ne: 6,
             sw: 0,
             se: 0,
         },
@@ -3877,28 +3921,29 @@ fn style_strip_icon_btn(
     active: bool,
     tooltip: &str,
 ) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(26.0, 23.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(26.0, 27.0), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let painter = ui.painter();
     if active {
-        paint_active_plate(painter, rect, pal, 4);
+        paint_active_plate(painter, rect, pal, 6);
     } else if resp.hovered() {
-        paint_hover_plate(painter, rect, pal, 4);
+        paint_hover_plate(painter, rect, pal, 6);
     } else {
-        painter.rect_filled(rect, CornerRadius::same(4), pal.input_bg);
+        painter.rect_filled(rect, CornerRadius::same(6), pal.input_bg);
         painter.rect_stroke(
             rect,
-            CornerRadius::same(4),
+            CornerRadius::same(6),
             Stroke::new(1.0_f32, pal.ribbon_border),
             egui::StrokeKind::Inside,
         );
     }
+    let ic = if active { pal.word_blue_bright } else { pal.icon_stroke };
     if is_edit_pencil {
-        paint_edit_pencil(painter, rect.center(), 11.5, pal.text_primary, pal.word_blue_bright);
+        paint_edit_pencil(painter, rect.center(), 11.5, ic, pal.word_blue_bright);
     } else {
-        paint_chevron_down(painter, rect.center(), pal.text_primary);
+        paint_chevron_down(painter, rect.center(), ic);
     }
     resp.on_hover_text(tooltip)
 }
@@ -3923,6 +3968,9 @@ fn draw_color_grid(ui: &mut Ui) -> Option<anvilwrite_core::ColorRgb> {
             ui.spacing_mut().item_spacing.x = 3.0;
             for &col in *row {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::splat(19.0), Sense::click());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
                 ui.painter()
                     .rect_filled(rect, CornerRadius::same(3), rgb_to_c32(col));
                 ui.painter().rect_stroke(

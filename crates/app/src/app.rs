@@ -373,6 +373,7 @@ pub struct AnvilWriteApp {
     pub doc_session_id: u64,
     pub next_doc_session_id: u64,
     pub image_textures: HashMap<(u64, bool, bool, u16), egui::TextureHandle>,
+    pub app_icon_texture: Option<egui::TextureHandle>,
 
     pub show_settings: bool,
     pub settings_cat: SettingsCategory,
@@ -441,6 +442,14 @@ impl AnvilWriteApp {
         doc.page_setup.size = settings.default_page_size;
 
         let stats = doc.compute_stats();
+        let app_icon_texture = image::load_from_memory(include_bytes!("../assets/anvilwrite_icon.png"))
+            .ok()
+            .map(|img| {
+                let rgba = img.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                let color_img = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                ctx.load_texture("anvilwrite_app_icon", color_img, egui::TextureOptions::LINEAR)
+            });
         let mut spell_checker = SpellChecker::new();
         if !cfg!(test) {
             spell_checker.load_user_words(AppSettings::load_user_dictionary());
@@ -561,6 +570,7 @@ impl AnvilWriteApp {
             doc_session_id: 1,
             next_doc_session_id: 2,
             image_textures: HashMap::new(),
+            app_icon_texture,
             show_settings: false,
             settings_cat: SettingsCategory::General,
             show_close_confirm: false,
@@ -4057,11 +4067,12 @@ impl AnvilWriteApp {
                 Color32::from_rgba_unmultiplied(15, 23, 42, 130),
             );
             let box_r = Rect::from_center_size(screen.center(), Vec2::new(420.0, 96.0));
-            painter.rect_filled(box_r, CornerRadius::same(10), Color32::from_rgb(24, 90, 189));
+            let drop_pal = self.palette();
+            painter.rect_filled(box_r, CornerRadius::same(10), drop_pal.word_blue);
             painter.rect_stroke(
                 box_r,
                 CornerRadius::same(10),
-                Stroke::new(2.0_f32, Color32::WHITE),
+                Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 180)),
                 egui::StrokeKind::Inside,
             );
             painter.text(
@@ -4183,7 +4194,7 @@ impl AnvilWriteApp {
             .exact_height(28.0)
             .frame(
                 egui::Frame::new()
-                    .fill(pal.ribbon_outer_bg)
+                    .fill(pal.title_bg)
                     .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
                     .inner_margin(egui::Margin::symmetric(8, 2)),
             )
@@ -4218,16 +4229,16 @@ impl AnvilWriteApp {
                                     Color32::TRANSPARENT
                                 };
                                 let border = if is_cur {
-                                    pal.word_blue_bright
+                                    pal.accent_pill_border()
                                 } else {
                                     pal.ribbon_border
                                 };
                                 let frame = egui::Frame::new()
                                     .fill(bg)
                                     .stroke(Stroke::new(1.0_f32, border))
-                                    .corner_radius(CornerRadius::same(5))
+                                    .corner_radius(CornerRadius::same(6))
                                     .inner_margin(egui::Margin::symmetric(8, 2));
-                                frame.show(ui, |ui| {
+                                let tab_res = frame.show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 6.0;
                                         let lbl_resp = ui.add(
@@ -4272,12 +4283,27 @@ impl AnvilWriteApp {
                                         }
                                     });
                                 });
+                                if is_cur {
+                                    let tr = tab_res.response.rect;
+                                    let bar = Rect::from_min_max(
+                                        Pos2::new(tr.min.x + 8.0, tr.max.y - 2.0),
+                                        Pos2::new(tr.max.x - 8.0, tr.max.y),
+                                    );
+                                    ui.painter().rect_filled(bar, CornerRadius::same(1), pal.word_blue_bright);
+                                }
                             }
 
                             let plus_resp = ui
                                 .add(
-                                    egui::Button::new(egui::RichText::new("+").font(bold_font(12.0)))
-                                        .min_size(Vec2::new(24.0, 20.0)),
+                                    egui::Button::new(
+                                        egui::RichText::new("+")
+                                            .font(bold_font(12.0))
+                                            .color(pal.text_muted),
+                                    )
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::new(1.0_f32, pal.ribbon_border))
+                                    .corner_radius(CornerRadius::same(6))
+                                    .min_size(Vec2::new(24.0, 20.0)),
                                 )
                                 .on_hover_text("Yeni Belge Sekmesi (Ctrl+T)");
                             if plus_resp.hovered() {
@@ -4472,12 +4498,9 @@ impl AnvilWriteApp {
                         // RAM göstergesi
                         if avail_right - used > 105.0 {
                             let badge = egui::Frame::new()
-                                .fill(if pal.dark {
-                                    Color32::from_rgb(26, 46, 78)
-                                } else {
-                                    Color32::from_rgb(225, 237, 252)
-                                })
-                                .corner_radius(CornerRadius::same(4))
+                                .fill(pal.accent_pill_fill())
+                                .stroke(Stroke::new(1.0_f32, pal.accent_pill_border()))
+                                .corner_radius(CornerRadius::same(6))
                                 .inner_margin(egui::Margin::symmetric(6, 1));
                             badge.show(ui, |ui| {
                                 ui.label(

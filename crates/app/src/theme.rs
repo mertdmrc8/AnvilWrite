@@ -1,4 +1,4 @@
-//! AnvilWrite — Kraliyet Mavisi aksanlı 5 Anvil Forge teması ve Fluent Design düğmeleri.
+//! AnvilWrite — Obsidian & Alabaster Bento Studio temaları ve hassas yüzey bileşenleri.
 
 use anvilwrite_core::ColorRgb;
 use egui::{
@@ -7,7 +7,7 @@ use egui::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Anvil Forge ortak 5 tema seçeneği (AnvilGrid ile birebir uyumlu).
+/// Anvil Forge ortak 5 tema seçeneği (Obsidian & Alabaster Bento Studio).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThemeMode {
     #[default]
@@ -29,29 +29,29 @@ impl ThemeMode {
 
     pub fn label_tr(self) -> &'static str {
         match self {
-            Self::Dark => "Koyu (Siyah)",
-            Self::DarkGray => "Koyu Gri",
-            Self::Light => "Renkli (Anvil Mavisi)",
-            Self::White => "Beyaz (Minimal)",
+            Self::Dark => "Obsidian Bento (Koyu)",
+            Self::DarkGray => "Koyu Gri (Grafit)",
+            Self::Light => "Alabaster Bento (Açık)",
+            Self::White => "Saf Beyaz (Minimal)",
             Self::Midnight => "Gece Mavisi",
         }
     }
 
     pub fn desc_tr(self) -> &'static str {
         match self {
-            Self::Dark => "Yüksek kontrastlı modern koyu AnvilWrite görünümü",
-            Self::DarkGray => "Koyu Gri — göz yormayan nötr grafit tonlar",
-            Self::Light => "İmza Anvil kraliyet mavisi üst bar ve aydınlık çalışma alanı",
-            Self::White => "Beyaz — ultra sade ve minimalist açık tema",
-            Self::Midnight => "Derin lacivert-slate arka plan ve buz mavisi vurgular",
+            Self::Dark => "Derin obsidyen yüzeyler, safir vurgular ve net A4 kağıt kontrastı",
+            Self::DarkGray => "Göz yormayan dengeli grafit bento yüzeyler",
+            Self::Light => "Ferah alabaster yüzeyler, ince çizgiler ve safir vurgular",
+            Self::White => "Ultra sade ve minimalist açık çalışma alanı",
+            Self::Midnight => "Derin lacivert-slate arka plan ve safir vurgular",
         }
     }
 
     pub fn short_label_tr(self) -> &'static str {
         match self {
-            Self::Dark => "Koyu",
+            Self::Dark => "Obsidian",
             Self::DarkGray => "Koyu Gri",
-            Self::Light => "Renkli",
+            Self::Light => "Alabaster",
             Self::White => "Beyaz",
             Self::Midnight => "Gece",
         }
@@ -68,7 +68,7 @@ impl ThemeMode {
     }
 
     pub fn has_light_title_bar(self) -> bool {
-        matches!(self, Self::White)
+        matches!(self, Self::Light | Self::White)
     }
 
     /// Windows 10/11 DWM üst başlık çubuğu renkleri: `(caption_rgb, text_rgb, border_rgb, dark_caption)`.
@@ -198,154 +198,176 @@ impl WordPalette {
         }
     }
 
+    /// Obsidian Bento (Koyu)
     pub fn dark() -> Self {
         Self {
             dark: true,
-            word_blue: Color32::from_rgb(24, 90, 189),
-            word_blue_bright: Color32::from_rgb(96, 165, 250),
+            word_blue: Color32::from_rgb(59, 130, 246),        // #3B82F6 Sapphire Accent
+            word_blue_bright: Color32::from_rgb(59, 130, 246), // #3B82F6
 
-            title_bg: Color32::from_rgb(22, 25, 30),
-            ribbon_outer_bg: Color32::from_rgb(24, 27, 32),
-            ribbon_card_bg: Color32::from_rgb(35, 39, 46),
-            ribbon_border: Color32::from_rgb(56, 63, 73),
-            ribbon_divider: Color32::from_rgb(60, 67, 78),
-            ribbon_group_label: Color32::from_rgb(154, 164, 178),
-            btn_hover_bg: Color32::from_rgb(50, 58, 69),
-            btn_active_bg: Color32::from_rgb(30, 62, 112),
+            title_bg: Color32::from_rgb(18, 22, 32),           // #121620
+            ribbon_outer_bg: Color32::from_rgb(18, 22, 32),    // #121620
+            ribbon_card_bg: Color32::from_rgb(21, 26, 37),     // #151A25
+            ribbon_border: Color32::from_rgb(38, 48, 68),      // #263044 1px hairline
+            ribbon_divider: Color32::from_rgb(38, 48, 68),     // #263044
+            ribbon_group_label: Color32::from_rgb(139, 149, 167), // #8B95A7
+            btn_hover_bg: Color32::from_rgb(34, 41, 58),       // #22293A
+            btn_active_bg: Color32::from_rgb(27, 42, 69),      // ~15% sapphire over #151A25
 
-            canvas_bg: Color32::from_rgb(28, 31, 37),
-            ruler_bg: Color32::from_rgb(36, 40, 48),
-            ruler_margin_bg: Color32::from_rgb(26, 29, 35),
-            nav_bg: Color32::from_rgb(24, 27, 33),
-            page_shadow: Color32::from_black_alpha(120),
+            canvas_bg: Color32::from_rgb(14, 17, 23),          // #0E1117 document surround
+            ruler_bg: Color32::from_rgb(21, 26, 37),           // #151A25
+            ruler_margin_bg: Color32::from_rgb(18, 22, 32),    // #121620
+            nav_bg: Color32::from_rgb(21, 26, 37),             // #151A25
+            page_shadow: Color32::from_black_alpha(135),
 
-            input_bg: Color32::from_rgb(22, 25, 30),
-            input_border: Color32::from_rgb(62, 69, 80),
-            text_primary: Color32::from_rgb(240, 243, 248),
-            text_muted: Color32::from_rgb(158, 168, 182),
-            icon_stroke: Color32::from_rgb(218, 226, 236),
-            status_bg: Color32::from_rgb(21, 24, 29),
+            input_bg: Color32::from_rgb(26, 32, 46),           // #1A202E
+            input_border: Color32::from_rgb(38, 48, 68),       // #263044
+            text_primary: Color32::from_rgb(241, 245, 249),    // #F1F5F9
+            text_muted: Color32::from_rgb(139, 149, 167),      // #8B95A7
+            icon_stroke: Color32::from_rgb(154, 164, 184),     // #9AA4B8 calm neutral idle
+            status_bg: Color32::from_rgb(18, 22, 32),          // #121620
         }
     }
 
     pub fn dark_gray() -> Self {
         Self {
             dark: true,
-            word_blue: Color32::from_rgb(32, 102, 204),
-            word_blue_bright: Color32::from_rgb(112, 176, 255),
+            word_blue: Color32::from_rgb(59, 130, 246),
+            word_blue_bright: Color32::from_rgb(96, 165, 250),
 
-            title_bg: Color32::from_rgb(48, 52, 58),
-            ribbon_outer_bg: Color32::from_rgb(56, 60, 68),
-            ribbon_card_bg: Color32::from_rgb(68, 73, 82),
-            ribbon_border: Color32::from_rgb(88, 95, 106),
-            ribbon_divider: Color32::from_rgb(94, 101, 112),
-            ribbon_group_label: Color32::from_rgb(186, 194, 206),
-            btn_hover_bg: Color32::from_rgb(82, 90, 102),
-            btn_active_bg: Color32::from_rgb(42, 78, 134),
+            title_bg: Color32::from_rgb(36, 40, 48),
+            ribbon_outer_bg: Color32::from_rgb(36, 40, 48),
+            ribbon_card_bg: Color32::from_rgb(44, 49, 58),
+            ribbon_border: Color32::from_rgb(64, 72, 86),
+            ribbon_divider: Color32::from_rgb(64, 72, 86),
+            ribbon_group_label: Color32::from_rgb(156, 166, 182),
+            btn_hover_bg: Color32::from_rgb(56, 63, 76),
+            btn_active_bg: Color32::from_rgb(44, 62, 92),
 
-            canvas_bg: Color32::from_rgb(50, 54, 62),
-            ruler_bg: Color32::from_rgb(64, 69, 78),
-            ruler_margin_bg: Color32::from_rgb(52, 56, 64),
-            nav_bg: Color32::from_rgb(54, 58, 66),
-            page_shadow: Color32::from_black_alpha(95),
+            canvas_bg: Color32::from_rgb(30, 34, 41),
+            ruler_bg: Color32::from_rgb(44, 49, 58),
+            ruler_margin_bg: Color32::from_rgb(36, 40, 48),
+            nav_bg: Color32::from_rgb(44, 49, 58),
+            page_shadow: Color32::from_black_alpha(105),
 
-            input_bg: Color32::from_rgb(46, 50, 58),
-            input_border: Color32::from_rgb(94, 101, 112),
-            text_primary: Color32::from_rgb(242, 245, 249),
-            text_muted: Color32::from_rgb(186, 194, 206),
-            icon_stroke: Color32::from_rgb(228, 234, 242),
-            status_bg: Color32::from_rgb(46, 50, 58),
+            input_bg: Color32::from_rgb(51, 57, 68),
+            input_border: Color32::from_rgb(68, 76, 90),
+            text_primary: Color32::from_rgb(241, 245, 249),
+            text_muted: Color32::from_rgb(158, 168, 184),
+            icon_stroke: Color32::from_rgb(172, 182, 198),
+            status_bg: Color32::from_rgb(36, 40, 48),
         }
     }
 
+    /// Alabaster Bento (Açık)
     pub fn light() -> Self {
         Self {
             dark: false,
-            word_blue: Color32::from_rgb(24, 90, 189),
-            word_blue_bright: Color32::from_rgb(24, 90, 189),
+            word_blue: Color32::from_rgb(37, 99, 235),         // #2563EB Sapphire Accent
+            word_blue_bright: Color32::from_rgb(37, 99, 235),  // #2563EB
 
-            title_bg: Color32::from_rgb(24, 90, 189),
-            ribbon_outer_bg: Color32::from_rgb(242, 245, 249),
-            ribbon_card_bg: Color32::WHITE,
-            ribbon_border: Color32::from_rgb(214, 222, 232),
-            ribbon_divider: Color32::from_rgb(224, 230, 238),
-            ribbon_group_label: Color32::from_rgb(96, 108, 124),
-            btn_hover_bg: Color32::from_rgb(232, 241, 253),
-            btn_active_bg: Color32::from_rgb(206, 226, 250),
+            title_bg: Color32::from_rgb(248, 250, 252),        // #F8FAFC
+            ribbon_outer_bg: Color32::from_rgb(248, 250, 252), // #F8FAFC
+            ribbon_card_bg: Color32::WHITE,                    // #FFFFFF
+            ribbon_border: Color32::from_rgb(216, 224, 236),   // #D8E0EC 1px hairline
+            ribbon_divider: Color32::from_rgb(216, 224, 236),  // #D8E0EC
+            ribbon_group_label: Color32::from_rgb(71, 85, 105), // #475569
+            btn_hover_bg: Color32::from_rgb(233, 239, 247),    // #E9EFF7
+            btn_active_bg: Color32::from_rgb(222, 234, 253),   // ~15% sapphire over white
 
-            canvas_bg: Color32::from_rgb(232, 236, 242),
-            ruler_bg: Color32::from_rgb(247, 249, 252),
-            ruler_margin_bg: Color32::from_rgb(224, 230, 238),
-            nav_bg: Color32::from_rgb(245, 247, 250),
-            page_shadow: Color32::from_black_alpha(38),
+            canvas_bg: Color32::from_rgb(237, 241, 247),       // #EDF1F7 crisp contrast behind A4
+            ruler_bg: Color32::WHITE,                          // #FFFFFF
+            ruler_margin_bg: Color32::from_rgb(244, 247, 251), // #F4F7FB
+            nav_bg: Color32::WHITE,                            // #FFFFFF
+            page_shadow: Color32::from_black_alpha(26),
 
-            input_bg: Color32::WHITE,
-            input_border: Color32::from_rgb(204, 213, 224),
-            text_primary: Color32::from_rgb(27, 33, 42),
-            text_muted: Color32::from_rgb(96, 108, 122),
-            icon_stroke: Color32::from_rgb(48, 58, 72),
-            status_bg: Color32::from_rgb(243, 246, 250),
+            input_bg: Color32::from_rgb(244, 247, 251),        // #F4F7FB
+            input_border: Color32::from_rgb(216, 224, 236),    // #D8E0EC
+            text_primary: Color32::from_rgb(15, 23, 42),       // #0F172A
+            text_muted: Color32::from_rgb(71, 85, 105),        // #475569
+            icon_stroke: Color32::from_rgb(71, 85, 105),       // #475569 calm neutral idle
+            status_bg: Color32::from_rgb(248, 250, 252),       // #F8FAFC
         }
     }
 
     pub fn white() -> Self {
         Self {
             dark: false,
-            word_blue: Color32::from_rgb(24, 90, 189),
-            word_blue_bright: Color32::from_rgb(24, 90, 189),
+            word_blue: Color32::from_rgb(37, 99, 235),
+            word_blue_bright: Color32::from_rgb(37, 99, 235),
 
-            title_bg: Color32::from_rgb(246, 248, 250),
-            ribbon_outer_bg: Color32::from_rgb(250, 251, 253),
+            title_bg: Color32::from_rgb(252, 253, 255),
+            ribbon_outer_bg: Color32::from_rgb(252, 253, 255),
             ribbon_card_bg: Color32::WHITE,
-            ribbon_border: Color32::from_rgb(224, 229, 236),
-            ribbon_divider: Color32::from_rgb(232, 236, 242),
-            ribbon_group_label: Color32::from_rgb(108, 118, 130),
-            btn_hover_bg: Color32::from_rgb(236, 243, 252),
-            btn_active_bg: Color32::from_rgb(212, 229, 250),
+            ribbon_border: Color32::from_rgb(226, 232, 240),
+            ribbon_divider: Color32::from_rgb(226, 232, 240),
+            ribbon_group_label: Color32::from_rgb(71, 85, 105),
+            btn_hover_bg: Color32::from_rgb(238, 242, 248),
+            btn_active_bg: Color32::from_rgb(224, 236, 253),
 
-            canvas_bg: Color32::from_rgb(240, 243, 247),
+            canvas_bg: Color32::from_rgb(241, 245, 249),
             ruler_bg: Color32::WHITE,
-            ruler_margin_bg: Color32::from_rgb(235, 239, 244),
-            nav_bg: Color32::from_rgb(250, 251, 253),
-            page_shadow: Color32::from_black_alpha(30),
+            ruler_margin_bg: Color32::from_rgb(248, 250, 252),
+            nav_bg: Color32::WHITE,
+            page_shadow: Color32::from_black_alpha(22),
 
-            input_bg: Color32::WHITE,
-            input_border: Color32::from_rgb(214, 220, 228),
-            text_primary: Color32::from_rgb(24, 28, 35),
-            text_muted: Color32::from_rgb(102, 112, 124),
-            icon_stroke: Color32::from_rgb(46, 56, 68),
-            status_bg: Color32::from_rgb(248, 250, 252),
+            input_bg: Color32::from_rgb(248, 250, 252),
+            input_border: Color32::from_rgb(220, 227, 236),
+            text_primary: Color32::from_rgb(15, 23, 42),
+            text_muted: Color32::from_rgb(71, 85, 105),
+            icon_stroke: Color32::from_rgb(71, 85, 105),
+            status_bg: Color32::from_rgb(252, 253, 255),
         }
     }
 
     pub fn midnight() -> Self {
         Self {
             dark: true,
-            word_blue: Color32::from_rgb(37, 99, 235),
+            word_blue: Color32::from_rgb(59, 130, 246),
             word_blue_bright: Color32::from_rgb(96, 165, 250),
 
-            title_bg: Color32::from_rgb(15, 23, 42),
-            ribbon_outer_bg: Color32::from_rgb(15, 23, 42),
-            ribbon_card_bg: Color32::from_rgb(24, 36, 60),
-            ribbon_border: Color32::from_rgb(45, 64, 96),
-            ribbon_divider: Color32::from_rgb(51, 71, 106),
-            ribbon_group_label: Color32::from_rgb(148, 165, 190),
-            btn_hover_bg: Color32::from_rgb(36, 54, 88),
-            btn_active_bg: Color32::from_rgb(28, 66, 134),
+            title_bg: Color32::from_rgb(13, 20, 36),
+            ribbon_outer_bg: Color32::from_rgb(13, 20, 36),
+            ribbon_card_bg: Color32::from_rgb(19, 29, 50),
+            ribbon_border: Color32::from_rgb(38, 55, 86),
+            ribbon_divider: Color32::from_rgb(38, 55, 86),
+            ribbon_group_label: Color32::from_rgb(142, 159, 186),
+            btn_hover_bg: Color32::from_rgb(30, 44, 74),
+            btn_active_bg: Color32::from_rgb(26, 52, 96),
 
-            canvas_bg: Color32::from_rgb(18, 28, 49),
-            ruler_bg: Color32::from_rgb(22, 34, 58),
-            ruler_margin_bg: Color32::from_rgb(14, 22, 40),
-            nav_bg: Color32::from_rgb(16, 25, 45),
-            page_shadow: Color32::from_black_alpha(135),
+            canvas_bg: Color32::from_rgb(10, 15, 28),
+            ruler_bg: Color32::from_rgb(19, 29, 50),
+            ruler_margin_bg: Color32::from_rgb(13, 20, 36),
+            nav_bg: Color32::from_rgb(19, 29, 50),
+            page_shadow: Color32::from_black_alpha(145),
 
-            input_bg: Color32::from_rgb(12, 19, 36),
-            input_border: Color32::from_rgb(51, 71, 106),
+            input_bg: Color32::from_rgb(24, 36, 62),
+            input_border: Color32::from_rgb(42, 60, 94),
             text_primary: Color32::from_rgb(241, 245, 249),
-            text_muted: Color32::from_rgb(148, 165, 190),
-            icon_stroke: Color32::from_rgb(203, 215, 232),
-            status_bg: Color32::from_rgb(13, 20, 38),
+            text_muted: Color32::from_rgb(142, 159, 186),
+            icon_stroke: Color32::from_rgb(154, 170, 198),
+            status_bg: Color32::from_rgb(13, 20, 36),
         }
+    }
+
+    /// Sapphire-tinted active pill fill (~15% accent).
+    pub fn accent_pill_fill(self) -> Color32 {
+        Color32::from_rgba_unmultiplied(
+            self.word_blue_bright.r(),
+            self.word_blue_bright.g(),
+            self.word_blue_bright.b(),
+            38,
+        )
+    }
+
+    /// Sapphire-tinted active pill 1px border (~52% accent).
+    pub fn accent_pill_border(self) -> Color32 {
+        Color32::from_rgba_unmultiplied(
+            self.word_blue_bright.r(),
+            self.word_blue_bright.g(),
+            self.word_blue_bright.b(),
+            133,
+        )
     }
 }
 
@@ -388,19 +410,19 @@ pub fn apply_word_theme(ctx: &egui::Context, mode: ThemeMode) {
 
     let (btn_idle, btn_border, btn_hover, btn_hover_border, btn_active) = if pal.dark {
         (
-            pal.ribbon_outer_bg,
+            pal.input_bg,
             pal.ribbon_border,
             pal.btn_hover_bg,
-            pal.input_border,
+            pal.accent_pill_border(),
             pal.btn_active_bg,
         )
     } else {
         (
-            Color32::from_rgb(252, 253, 254),
-            Color32::from_rgb(206, 212, 220),
-            Color32::from_rgb(238, 244, 252),
-            Color32::from_rgb(160, 188, 226),
-            Color32::from_rgb(220, 234, 250),
+            pal.input_bg,
+            pal.ribbon_border,
+            pal.btn_hover_bg,
+            pal.accent_pill_border(),
+            pal.btn_active_bg,
         )
     };
 
@@ -515,9 +537,19 @@ fn draw_fluent_button(
     } else {
         match kind {
             FluentBtnKind::Primary => {
-                let idle = Color32::from_rgb(24, 90, 189);
-                let hover = Color32::from_rgb(36, 108, 214);
-                let active = Color32::from_rgb(18, 70, 152);
+                let (idle, hover, active) = if pal.dark {
+                    (
+                        Color32::from_rgb(59, 130, 246),
+                        Color32::from_rgb(79, 146, 250),
+                        Color32::from_rgb(37, 99, 235),
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(37, 99, 235),
+                        Color32::from_rgb(29, 78, 216),
+                        Color32::from_rgb(30, 64, 175),
+                    )
+                };
                 let f = if resp.is_pointer_button_down_on() {
                     active
                 } else if resp.hovered() {
@@ -533,8 +565,8 @@ fn draw_fluent_button(
                         255,
                         if resp.hovered() { 44 } else { 22 },
                     ),
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 36),
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 58),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 34),
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 48),
                 )
             }
             FluentBtnKind::Danger => {
@@ -561,23 +593,13 @@ fn draw_fluent_button(
                 )
             }
             FluentBtnKind::Secondary => {
-                let (idle, hover, active, stroke_idle, stroke_hover) = if pal.dark {
-                    (
-                        pal.ribbon_outer_bg,
-                        pal.btn_hover_bg,
-                        pal.btn_active_bg,
-                        pal.ribbon_border,
-                        pal.input_border,
-                    )
-                } else {
-                    (
-                        Color32::from_rgb(252, 253, 254),
-                        Color32::from_rgb(240, 245, 252),
-                        Color32::from_rgb(226, 236, 248),
-                        Color32::from_rgb(204, 212, 222),
-                        Color32::from_rgb(156, 174, 198),
-                    )
-                };
+                let (idle, hover, active, stroke_idle, stroke_hover) = (
+                    pal.input_bg,
+                    pal.btn_hover_bg,
+                    pal.btn_active_bg,
+                    pal.ribbon_border,
+                    pal.accent_pill_border(),
+                );
                 let (f, b) = if resp.is_pointer_button_down_on() {
                     (active, stroke_hover)
                 } else if resp.hovered() {
@@ -588,8 +610,8 @@ fn draw_fluent_button(
                 (
                     f,
                     b,
-                    Color32::from_rgba_unmultiplied(255, 255, 255, if pal.dark { 18 } else { 180 }),
-                    Color32::from_rgba_unmultiplied(0, 0, 0, if pal.dark { 40 } else { 24 }),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, if pal.dark { 14 } else { 180 }),
+                    Color32::from_rgba_unmultiplied(0, 0, 0, if pal.dark { 34 } else { 18 }),
                 )
             }
         }
