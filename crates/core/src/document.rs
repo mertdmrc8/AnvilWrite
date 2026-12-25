@@ -4380,7 +4380,7 @@ impl Document {
         results
     }
 
-    /// Tek bir eşleşmeyi yeni metinle değiştirir.
+    /// Tek bir eşleşmeyi yeni metinle değiştirir (paragraf içi kalın/italik/renk/köprü stillerini korur!).
     pub fn replace_match(&mut self, m: SearchMatch, replacement: &str) -> bool {
         let Some(p) = self.blocks.get_mut(m.block_index).and_then(|b| b.as_paragraph_mut()) else {
             return false;
@@ -4396,26 +4396,107 @@ impl Document {
         updated.push_str(&text[..m.byte_start]);
         updated.push_str(replacement);
         updated.push_str(&text[m.byte_end..]);
-        p.set_plain_text_preserving_style(updated);
+        p.sync_plain_text_smart(updated);
         true
     }
 
-    /// Belgedeki tüm eşleşmeleri değiştirir ve kaç değişiklik yapıldığını döndürür.
+    /// Paragraf, tablo hücresi, dipnot, sonnot ve üst/altbilgi dahil tüm belgedeki toplam eşleşme sayısını döndürür.
+    pub fn count_all_matches(&self, query: &str, opts: &FindReplaceOptions) -> usize {
+        if query.is_empty() {
+            return 0;
+        }
+        let mut count = self.find_all(query, opts).len();
+        for b in &self.blocks {
+            if let Block::Table(t) = b {
+                for row in &t.rows {
+                    for cell in row {
+                        if !cell.merged_hidden && !cell.text.is_empty() {
+                            count += count_matches_in_str_tr(&cell.text, query, opts);
+                        }
+                    }
+                }
+            }
+        }
+        for f in &self.footnotes {
+            count += count_matches_in_str_tr(&f.text, query, opts);
+        }
+        for e in &self.endnotes {
+            count += count_matches_in_str_tr(&e.text, query, opts);
+        }
+        if !self.page_setup.header_text.is_empty() {
+            count += count_matches_in_str_tr(&self.page_setup.header_text, query, opts);
+        }
+        if !self.page_setup.footer_text.is_empty() {
+            count += count_matches_in_str_tr(&self.page_setup.footer_text, query, opts);
+        }
+        count
+    }
+
+    /// Belgedeki tüm eşleşmeleri (paragraflar, tablolar, dipnotlar, sonnotlar, üst/altbilgi)
+    /// Türkçe `İ/i` ve `I/ı` duyarlılığıyla ve run biçimlerini koruyarak değiştirir.
     pub fn replace_all(
         &mut self,
         query: &str,
         replacement: &str,
         opts: &FindReplaceOptions,
     ) -> usize {
-        let matches = self.find_all(query, opts);
-        if matches.is_empty() {
+        if query.is_empty() {
             return 0;
         }
-        // Sondan başa değiştir ki bayt indeksleri kaymasın
+        let matches = self.find_all(query, opts);
+        // 1. Paragraflarda sondan başa değiştir ki bayt indeksleri kaymasın ve run stilleri korunsun
         let mut count = 0usize;
         for m in matches.into_iter().rev() {
             if self.replace_match(m, replacement) {
                 count += 1;
+            }
+        }
+        // 2. Tablo hücreleri
+        for b in &mut self.blocks {
+            if let Block::Table(t) = b {
+                for row in &mut t.rows {
+                    for cell in row {
+                        if !cell.merged_hidden && !cell.text.is_empty() {
+                            let (next, n) = replace_in_str_tr(&cell.text, query, replacement, opts);
+                            if n > 0 {
+                                cell.text = next;
+                                count += n;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // 3. Dipnotlar ve Sonnotlar
+        for f in &mut self.footnotes {
+            let (next, n) = replace_in_str_tr(&f.text, query, replacement, opts);
+            if n > 0 {
+                f.text = next;
+                count += n;
+            }
+        }
+        for e in &mut self.endnotes {
+            let (next, n) = replace_in_str_tr(&e.text, query, replacement, opts);
+            if n > 0 {
+                e.text = next;
+                count += n;
+            }
+        }
+        // 4. Üstbilgi ve Altbilgi
+        if !self.page_setup.header_text.is_empty() {
+            let (next, n) =
+                replace_in_str_tr(&self.page_setup.header_text, query, replacement, opts);
+            if n > 0 {
+                self.page_setup.header_text = next;
+                count += n;
+            }
+        }
+        if !self.page_setup.footer_text.is_empty() {
+            let (next, n) =
+                replace_in_str_tr(&self.page_setup.footer_text, query, replacement, opts);
+            if n > 0 {
+                self.page_setup.footer_text = next;
+                count += n;
             }
         }
         count
@@ -4836,6 +4917,87 @@ fn is_whole_word(text: &str, byte_start: usize, byte_end: usize) -> bool {
             .unwrap_or(true)
     };
     before_ok && after_ok
+}
+
+fn find_ranges_in_str_tr(
+    text: &str,
+    query: &str,
+    opts: &FindReplaceOptions,
+) -> Vec<(usize, usize)> {
+    if text.is_empty() || query.is_empty() {
+        return Vec::new();
+    }
+    let mut ranges = Vec::new();
+    if opts.match_case {
+        let mut offset = 0usize;
+        while let Some(pos) = text[offset..].find(query) {
+            let start = offset + pos;
+            let end = start + query.len();
+            if !opts.whole_word || is_whole_word(text, start, end) {
+                ranges.push((start, end));
+            }
+            offset = end.max(start + 1);
+        }
+    } else {
+        let lower_tr = |c: char| -> char {
+            if c == 'İ' {
+                'i'
+            } else if c == 'I' {
+                'ı'
+            } else {
+                c.to_lowercase().next().unwrap_or(c)
+            }
+        };
+        let q_chars: Vec<char> = query.chars().map(lower_tr).collect();
+        let chars: Vec<(usize, char)> = text.char_indices().collect();
+        if q_chars.is_empty() || chars.len() < q_chars.len() {
+            return ranges;
+        }
+        let lower_chars: Vec<char> = chars.iter().map(|(_, c)| lower_tr(*c)).collect();
+        let mut ci = 0usize;
+        while ci + q_chars.len() <= lower_chars.len() {
+            if lower_chars[ci..ci + q_chars.len()] == q_chars[..] {
+                let start = chars[ci].0;
+                let end = if ci + q_chars.len() < chars.len() {
+                    chars[ci + q_chars.len()].0
+                } else {
+                    text.len()
+                };
+                if !opts.whole_word || is_whole_word(text, start, end) {
+                    ranges.push((start, end));
+                }
+                ci += q_chars.len();
+            } else {
+                ci += 1;
+            }
+        }
+    }
+    ranges
+}
+
+fn count_matches_in_str_tr(text: &str, query: &str, opts: &FindReplaceOptions) -> usize {
+    find_ranges_in_str_tr(text, query, opts).len()
+}
+
+fn replace_in_str_tr(
+    text: &str,
+    query: &str,
+    replacement: &str,
+    opts: &FindReplaceOptions,
+) -> (String, usize) {
+    let ranges = find_ranges_in_str_tr(text, query, opts);
+    if ranges.is_empty() {
+        return (text.to_string(), 0);
+    }
+    let mut out = String::with_capacity(text.len() + ranges.len() * replacement.len());
+    let mut last = 0usize;
+    for &(s, e) in &ranges {
+        out.push_str(&text[last..s]);
+        out.push_str(replacement);
+        last = e;
+    }
+    out.push_str(&text[last..]);
+    (out, ranges.len())
 }
 
 /// Hafif, yüksek kapasiteli belge Geri Al / Yinele (Undo / Redo) yığını.

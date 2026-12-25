@@ -2517,7 +2517,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
         save_version_snapshot_to_dir, MAX_VERSION_SNAPSHOTS,
     };
 
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.1");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.2");
 
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -2718,7 +2718,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
 
 #[test]
 fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_and_spellcheck() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.1");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.2");
     let dir = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -3033,7 +3033,7 @@ fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_an
 
 #[test]
 fn test_v310_spellcheck_sentence_context_and_plain_export_warning() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.1");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.2");
     let dir = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -3517,7 +3517,7 @@ fn test_round7_undo_readonly_selection_cut_findbar_and_filtered_notes() {
 fn test_v311_obsidian_alabaster_bento_studio_and_geometric_fold_icon() {
     use crate::theme::WordPalette;
 
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.1");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.2");
 
     // 1. Obsidian Bento (Dark) exact palette tokens
     let dark = WordPalette::for_mode(ThemeMode::Dark);
@@ -3703,7 +3703,7 @@ fn test_round8_readonly_guards_ctrl_n_tab_safety_turkish_sort_wcag_contrast_and_
 
 #[test]
 fn test_v312_all_5_features_ui_multisel_rich_paste_table_drag_split_edit_and_f9_banner() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.1");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.2");
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
 
@@ -3813,7 +3813,7 @@ fn test_v312_all_5_features_ui_multisel_rich_paste_table_drag_split_edit_and_f9_
 
 #[test]
 fn test_v3121_round9_stability_delete_all_paras_20col_table_split_sync_and_undo() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.1");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.2");
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
 
@@ -3855,4 +3855,101 @@ fn test_v3121_round9_stability_delete_all_paras_20col_table_split_sync_and_undo(
     // 3. Boş belgede F9 eskimiş alan tespiti paniksiz `false` dönmeli!
     app.new_document();
     assert!(!app.doc.detect_stale_fields().any());
+}
+
+#[test]
+fn test_v3122_round10_keyboard_nav_autorecover_corrupt_cleanup_and_find_replace_ui() {
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.2");
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    // 1. Ctrl+Home / Ctrl+End / Ctrl+Shift+End / PageDown / PageUp belge gezinmesi
+    app.doc.blocks.clear();
+    let p1_idx = app.doc.push_paragraph("Sayfa 1 Başlangıcı", ParagraphStyle::Heading1);
+    app.doc.blocks.push(anvilwrite_core::Block::PageBreak);
+    let p2_idx = app.doc.push_paragraph("Sayfa 2 Orta", ParagraphStyle::Normal);
+    app.doc.blocks.push(anvilwrite_core::Block::PageBreak);
+    let p3_idx = app.doc.push_paragraph("Sayfa 3 Bitişi", ParagraphStyle::Normal);
+    app.active_block = p1_idx;
+
+    app.navigate_page_step(1);
+    assert_eq!(app.active_block, p2_idx, "PageDown 2. sayfaya atlamalı!");
+    app.navigate_page_step(1);
+    assert_eq!(app.active_block, p3_idx, "PageDown 3. sayfaya atlamalı!");
+    app.navigate_page_step(-1);
+    assert_eq!(app.active_block, p2_idx, "PageUp 2. sayfaya geri dönmeli!");
+    app.navigate_document_home(false);
+    assert_eq!(app.active_block, p1_idx);
+    assert_eq!(app.active_cursor_char, 0);
+    app.navigate_document_end(true);
+    assert_eq!(app.active_block, p3_idx);
+    let ms = app.normalized_multi_selection().expect("Ctrl+Shift+End belge sonuna kadar seçmeli!");
+    assert_eq!(ms.0.0, p1_idx);
+    assert_eq!(ms.1.0, p3_idx);
+
+    // 2. Ctrl+W kirli sekme koruma onayı
+    app.snapshot_before_edit();
+    app.doc.blocks[0]
+        .as_paragraph_mut()
+        .unwrap()
+        .set_plain_text_preserving_style("Kaydedilmemiş R10 içeriği".into());
+    assert!(app.active_tab_is_dirty());
+    let mut raw_w = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+        modifiers: egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        },
+        events: vec![egui::Event::Key {
+            key: egui::Key::W,
+            physical_key: Some(egui::Key::W),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            },
+        }],
+        ..Default::default()
+    };
+    let _ = ctx.run(raw_w.take(), |c| app.render_frame(c));
+    assert_eq!(
+        app.pending_tab_close,
+        Some(0),
+        "Ctrl+W kirli sekmeyi sessizce kapatmak yerine onay modalı açmalı!"
+    );
+    app.pending_tab_close = None;
+
+    // 3. AutoRecover: geçerli anlık görüntü kurtarma + bozuk/0-bayt dosya otomatik temizliği!
+    let dir = tempfile::tempdir().unwrap();
+    let ok_rec = dir.path().join("ok_autorecover.json");
+    let json = serde_json::to_string(&app.doc).unwrap();
+    std::fs::write(&ok_rec, json).unwrap();
+    let loaded = crate::app::load_autorecover_snapshot_from(&ok_rec).expect("Geçerli kurtarma yüklenmeli");
+    assert_eq!(loaded.blocks.len(), app.doc.blocks.len());
+
+    let corrupt_rec = dir.path().join("corrupt_autorecover.json");
+    std::fs::write(&corrupt_rec, "{bozuk json!!!").unwrap();
+    assert!(crate::app::load_autorecover_snapshot_from(&corrupt_rec).is_none());
+    assert!(!corrupt_rec.exists(), "Bozuk autorecover dosyası otomatik temizlenmeli!");
+
+    let empty_rec = dir.path().join("empty_autorecover.json");
+    std::fs::write(&empty_rec, "").unwrap();
+    assert!(crate::app::load_autorecover_snapshot_from(&empty_rec).is_none());
+    assert!(!empty_rec.exists(), "0-bayt autorecover dosyası otomatik temizlenmeli!");
+
+    // 4. Bul & Değiştir modalı Açık/Koyu temada ve Salt Okunur modda güvenli çizilmeli
+    app.show_find_replace = true;
+    app.find_replace_mode = true;
+    app.find_query = "sayfa".into();
+    app.replace_query = "bölüm".into();
+    app.refresh_search();
+    app.doc.read_only = true;
+    for tm in [ThemeMode::Dark, ThemeMode::Light] {
+        app.settings.theme = tm;
+        run_frame_at(&mut app, &ctx, Vec2::new(1120.0, 720.0));
+    }
+    app.doc.read_only = false;
 }

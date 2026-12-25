@@ -669,4 +669,97 @@ mod round7_tests {
             "PDF Türkçe/boşluklu URI yüzde-kodlanmalı!"
         );
     }
+
+    #[test]
+    fn test_v3122_round10_complex_combined_io_and_markdown_table_link_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Tüm zengin öğeleri aynı anda içeren birleşik belge -> DOCX / RTF / ODT / MD / TXT / PDF dışa aktarım ve okuma!
+        let mut doc = Document::new_blank("Birleşik R10 Belgesi ĞğİıŞş", "Calibri", 11.0);
+        doc.blocks.clear();
+        doc.page_setup.header_text = "Üstbilgi — {{SAYFA}}/{{TOPLAM_SAYFA}} ĞğİıŞş".into();
+        doc.page_setup.footer_text = "Altbilgi — ÇçÖöÜü".into();
+        let h0 = doc.push_paragraph("Giriş Bölümü ĞğİıŞş", ParagraphStyle::Heading1);
+        let p1 = doc.push_paragraph("", ParagraphStyle::Normal);
+        if let Some(pm) = doc.blocks[p1].as_paragraph_mut() {
+            pm.runs.clear();
+            let base = anvilwrite_core::TextStyle::with_defaults("Calibri", 11.0);
+            let mut b = base.clone();
+            b.bold = true;
+            pm.runs.push(anvilwrite_core::TextRun::new("Kalın Türkçe ", b));
+            let mut l = base.clone();
+            l.hyperlink = Some("https://anvilwrite.dev/rehber".into());
+            pm.runs.push(anvilwrite_core::TextRun::new("Anvil Rehberi", l));
+        }
+        let p1_id = doc.blocks[p1].as_paragraph().unwrap().id;
+        doc.add_footnote(p1_id, "Birleşik dipnot ĞğİıŞş".into());
+        doc.add_endnote(p1, "Birleşik sonnot ÇçÖöÜü".into());
+        doc.add_comment(p1_id, "Denetçi".into(), "25.12.2026 10:00".into(), "İnceleme notu".into());
+        doc.track_changes_enabled = true;
+        doc.record_tracked_change(p1, "Yazar".into(), anvilwrite_core::ChangeKind::Edit, "Eski".into(), "Yeni metin".into());
+
+        let tidx = doc.insert_table_after(p1, 2, 2);
+        {
+            let t = doc.blocks[tidx].as_table_mut().unwrap();
+            t.rows[0][0].text = "Ölçüt".into();
+            t.rows[0][1].text = "Değer | %".into();
+            t.rows[1][0].text = "İstanbul".into();
+            t.rows[1][1].text = "Satır1\nSatır2".into();
+            t.adjust_col_divider(0, 0.12);
+        }
+        doc.insert_equation_after(tidx, "E = mc^2 + \\alpha", "Enerji");
+        // 1x1 geçerli PNG gömülü görsel
+        let mut png_bytes = Vec::new();
+        {
+            let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([37, 99, 235, 255]));
+            img.write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png).unwrap();
+        }
+        doc.insert_image_after(tidx + 1, "ornek.png".into(), "image/png".into(), png_bytes, 60.0, 60.0);
+        let _ = h0;
+
+        for ext in ["docx", "rtf", "odt", "md", "txt", "pdf"] {
+            let p = dir.path().join(format!("combined_r10.{}", ext));
+            save_document(&doc, &p).unwrap_or_else(|e| panic!("{} kaydı başarısız: {}", ext, e));
+            assert!(std::fs::metadata(&p).unwrap().len() > 20);
+        }
+
+        // DOCX tam gidiş-dönüş kontrolü
+        let re_docx = open_document(&dir.path().join("combined_r10.docx")).unwrap();
+        assert_eq!(re_docx.footnotes.len(), 1);
+        assert_eq!(re_docx.endnotes.len(), 1);
+        assert_eq!(re_docx.comments.len(), 1);
+        assert!(re_docx.blocks.iter().any(|b| b.as_table().is_some()));
+        assert!(re_docx.blocks.iter().any(|b| b.as_image().is_some()));
+
+        // 2. Markdown GFM Tablo (`| ... |` + kaçışlı `\|` + `<br>`) ve `[etiket](url)` köprü gidiş-dönüşü + XSS engeli!
+        let re_md = open_document(&dir.path().join("combined_r10.md")).unwrap();
+        let md_tbl = re_md
+            .blocks
+            .iter()
+            .find_map(|b| b.as_table())
+            .expect("Markdown tablosu gerçek Block::Table olarak geri okunmalı!");
+        assert_eq!(md_tbl.rows[0][0].text, "Ölçüt");
+        assert_eq!(md_tbl.rows[0][1].text, "Değer | %");
+        assert_eq!(md_tbl.rows[1][1].text, "Satır1\nSatır2");
+        assert!(
+            re_md.blocks.iter().any(|b| {
+                b.as_paragraph()
+                    .map(|p| {
+                        p.runs.iter().any(|r| {
+                            r.text.contains("Anvil Rehberi")
+                                && r.style.hyperlink.as_deref() == Some("https://anvilwrite.dev/rehber")
+                        })
+                    })
+                    .unwrap_or(false)
+            }),
+            "Markdown [etiket](url) köprüsü geri okunmalı!"
+        );
+
+        let xss_md = dir.path().join("xss_link.md");
+        std::fs::write(&xss_md, "Zararlı [tıkla](javascript:alert(1)) ve [güvenli](https://anvilwrite.dev)").unwrap();
+        let xss_doc = open_document(&xss_md).unwrap();
+        let p_xss = xss_doc.blocks[0].as_paragraph().unwrap();
+        assert!(!p_xss.runs.iter().any(|r| r.style.hyperlink.as_deref().map(|u| u.starts_with("javascript")).unwrap_or(false)));
+        assert!(p_xss.runs.iter().any(|r| r.style.hyperlink.as_deref() == Some("https://anvilwrite.dev")));
+    }
 }

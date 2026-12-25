@@ -972,4 +972,54 @@ mod tests {
         doc.remove_block(tidx);
         assert!(doc.cross_refs.is_empty(), "Silinen tabloya ait çapraz başvuru temizlenmeli!");
     }
+
+    #[test]
+    fn test_v3122_round10_turkish_find_replace_all_scopes_and_run_style_preservation() {
+        let mut doc = Document::new_blank("R10 FindReplace", "Calibri", 11.0);
+        doc.blocks.clear();
+
+        // 1. Çoklu-run paragraf içinde Türkçe İ/i ve I/ı eşleştirme + run stilini koruyan replace_match!
+        let p0 = doc.push_paragraph("", ParagraphStyle::Normal);
+        if let Some(pm) = doc.blocks[p0].as_paragraph_mut() {
+            pm.runs.clear();
+            let base = TextStyle::with_defaults("Calibri", 11.0);
+            let mut bold_red = base.clone();
+            bold_red.bold = true;
+            bold_red.color = Some(ColorRgb::new(220, 38, 38));
+            pm.runs.push(TextRun::new("İstanbul ", bold_red));
+            pm.runs.push(TextRun::new("ışık ve Işıklandırma", base));
+        }
+        let p0_id = doc.blocks[p0].as_paragraph().unwrap().id;
+        // Tablo, dipnot, sonnot, üstbilgi ve altbilgiye aynı kelimeyi yerleştir
+        let tidx = doc.insert_table_after(p0, 2, 2);
+        doc.blocks[tidx].as_table_mut().unwrap().rows[0][0].text = "IŞIK tablosu".into();
+        doc.add_footnote(p0_id, "Dipnotta ışık notu".into());
+        doc.add_endnote(p0, "Sonnotta Işık kaydı".into());
+        doc.page_setup.header_text = "Işık Üstbilgi".into();
+        doc.page_setup.footer_text = "ışık Altbilgi".into();
+
+        // whole_word = true iken "ışık" yalnızca tam sözcük olanları eşleştirmeli ("Işıklandırma" hariç!)
+        let opts_ww = FindReplaceOptions {
+            match_case: false,
+            whole_word: true,
+        };
+        assert_eq!(doc.count_all_matches("ışık", &opts_ww), 6);
+        let replaced = doc.replace_all("ışık", "nur", &opts_ww);
+        assert_eq!(replaced, 6);
+
+        let p0_after = doc.blocks[0].as_paragraph().unwrap();
+        assert_eq!(p0_after.plain_text(), "İstanbul nur ve Işıklandırma[1][i]");
+        // Paragrafın ilk run'ındaki Kalın+Kırmızı stil korunmuş olmalı!
+        assert!(p0_after.runs[0].style.bold);
+        assert_eq!(p0_after.runs[0].style.color, Some(ColorRgb::new(220, 38, 38)));
+        assert_eq!(doc.blocks[tidx].as_table().unwrap().rows[0][0].text, "nur tablosu");
+        assert_eq!(doc.footnotes[0].text, "Dipnotta nur notu");
+        assert_eq!(doc.endnotes[0].text, "Sonnotta nur kaydı");
+        assert_eq!(doc.page_setup.header_text, "nur Üstbilgi");
+        assert_eq!(doc.page_setup.footer_text, "nur Altbilgi");
+
+        // İ/i büyük-küçük harf duyarsız eşleştirme ("istanbul" -> "İstanbul")
+        let m_ist = doc.find_all("istanbul", &opts_ww);
+        assert_eq!(m_ist.len(), 1);
+    }
 }

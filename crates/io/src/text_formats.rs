@@ -4,8 +4,8 @@ use std::fs;
 use std::path::Path;
 
 use anvilwrite_core::{
-    Alignment, Block, Document, ListKind, Paragraph, ParagraphStyle, TextRun,
-    TextStyle,
+    Alignment, Block, ColorRgb, Document, ListKind, Paragraph, ParagraphStyle, TableBlock,
+    TableCell, TextRun, TextStyle,
 };
 use encoding_rs::{UTF_16BE, UTF_16LE, WINDOWS_1254};
 
@@ -110,22 +110,84 @@ pub fn read_markdown(path: &Path) -> Result<Document, IoError> {
     let mut doc = Document::new_blank(&title, "Calibri", 11.0);
     doc.blocks.clear();
 
+    let lines: Vec<&str> = text.lines().collect();
     let mut in_code_fence = false;
-    for line in text.lines() {
+    let mut li = 0usize;
+    while li < lines.len() {
+        let line = lines[li];
         let trimmed = line.trim();
         if trimmed.starts_with("```") {
             in_code_fence = !in_code_fence;
+            li += 1;
             continue;
         }
         if in_code_fence {
             doc.push_paragraph(line, ParagraphStyle::Code);
+            li += 1;
             continue;
         }
         if trimmed.is_empty() {
+            li += 1;
             continue;
         }
         if trimmed == "---" || trimmed == "***" || trimmed == "___" {
             doc.blocks.push(Block::HorizontalRule);
+            li += 1;
+            continue;
+        }
+
+        // GFM Markdown Tablo blokları (`| col1 | col2 |` + `| --- | --- |`) -> gerçek `Block::Table`!
+        if trimmed.starts_with('|')
+            && trimmed.ends_with('|')
+            && li + 1 < lines.len()
+            && is_md_table_separator(lines[li + 1].trim())
+        {
+            let header_cells = split_md_table_row(trimmed);
+            let mut rows: Vec<Vec<TableCell>> = Vec::new();
+            let mut hdr_row: Vec<TableCell> = header_cells
+                .into_iter()
+                .map(|c| {
+                    let mut cell = TableCell {
+                        text: c,
+                        ..TableCell::default()
+                    };
+                    cell.bold = true;
+                    cell.shading = Some(ColorRgb::new(235, 241, 250));
+                    cell
+                })
+                .collect();
+            if hdr_row.is_empty() {
+                hdr_row.push(TableCell::default());
+            }
+            rows.push(hdr_row);
+            li += 2; // başlık + ayırıcı satırı geç
+            while li < lines.len() && rows.len() < 2000 {
+                let row_t = lines[li].trim();
+                if !row_t.starts_with('|') || !row_t.contains('|') {
+                    break;
+                }
+                let cells = split_md_table_row(row_t)
+                    .into_iter()
+                    .map(|c| TableCell {
+                        text: c,
+                        ..TableCell::default()
+                    })
+                    .collect();
+                rows.push(cells);
+                li += 1;
+            }
+            let tid = doc.alloc_id();
+            let mut tbl = TableBlock {
+                id: tid,
+                rows,
+                header_row: true,
+                show_borders: true,
+                caption: String::new(),
+                linked_grid_source: None,
+                col_widths_pct: Vec::new(),
+            };
+            tbl.sanitize_merges();
+            doc.blocks.push(Block::Table(tbl));
             continue;
         }
 
@@ -164,10 +226,46 @@ pub fn read_markdown(path: &Path) -> Result<Document, IoError> {
         p.runs = parse_md_inline(content, &base_style);
         p.merge_adjacent_runs();
         doc.blocks.push(Block::Paragraph(p));
+        li += 1;
     }
 
     doc.ensure_non_empty();
     Ok(doc)
+}
+
+fn is_md_table_separator(line: &str) -> bool {
+    if !line.starts_with('|') || !line.contains('-') {
+        return false;
+    }
+    let trimmed = line.trim_matches('|');
+    if trimmed.is_empty() {
+        return false;
+    }
+    trimmed.split('|').all(|seg| {
+        let s = seg.trim();
+        !s.is_empty() && s.chars().all(|c| c == '-' || c == ':') && s.contains('-')
+    })
+}
+
+fn split_md_table_row(line: &str) -> Vec<String> {
+    let inner = line.strip_prefix('|').unwrap_or(line);
+    let inner = inner.strip_suffix('|').unwrap_or(inner);
+    let mut cells = Vec::new();
+    let mut cur = String::new();
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek() == Some(&'|') {
+            chars.next();
+            cur.push('|');
+        } else if c == '|' {
+            cells.push(cur.trim().replace("<br>", "\n").replace("<br/>", "\n"));
+            cur.clear();
+        } else {
+            cur.push(c);
+        }
+    }
+    cells.push(cur.trim().replace("<br>", "\n").replace("<br/>", "\n"));
+    cells
 }
 
 fn strip_md_numbered(s: &str) -> Option<&str> {
@@ -199,6 +297,30 @@ fn parse_md_inline(input: &str, base: &TextStyle) -> Vec<TextRun> {
     };
 
     while i < chars.len() {
+        // Markdown köprü sözdizimi: `[etiket](https://...)` (yalnızca güvenli URL şemaları!)
+        if chars[i] == '[' {
+            if let Some(close_b) = (i + 1..chars.len()).find(|&k| chars[k] == ']') {
+                if close_b + 1 < chars.len() && chars[close_b + 1] == '(' {
+                    if let Some(close_p) = (close_b + 2..chars.len()).find(|&k| chars[k] == ')') {
+                        let lbl: String = chars[i + 1..close_b].iter().collect();
+                        let url_raw: String = chars[close_b + 2..close_p].iter().collect();
+                        if let Some(safe_url) = sanitize_hyperlink_url(&url_raw) {
+                            flush(&mut buf, &mut runs, bold, italic, strike);
+                            let mut l_st = base.clone();
+                            l_st.bold = bold;
+                            l_st.italic = italic;
+                            l_st.strikethrough = strike;
+                            l_st.underline = true;
+                            l_st.color = Some(ColorRgb::WORD_BLUE);
+                            l_st.hyperlink = Some(safe_url.to_string());
+                            runs.push(TextRun::new(lbl, l_st));
+                            i = close_p + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
         if i + 1 < chars.len() && chars[i] == '*' && chars[i + 1] == '*' {
             flush(&mut buf, &mut runs, bold, italic, strike);
             bold = !bold;

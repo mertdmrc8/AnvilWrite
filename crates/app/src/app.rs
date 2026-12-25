@@ -1675,6 +1675,113 @@ impl AnvilWriteApp {
         true
     }
 
+    /// Belge başına (`Ctrl+Home`) atlar; `extend_sel == true` ise seçimi başa kadar genişletir.
+    pub fn navigate_document_home(&mut self, extend_sel: bool) {
+        let Some(first_p) = self
+            .doc
+            .blocks
+            .iter()
+            .position(|b| matches!(b, Block::Paragraph(_)))
+            .or_else(|| (!self.doc.blocks.is_empty()).then_some(0))
+        else {
+            return;
+        };
+        if extend_sel {
+            let anchor = self
+                .multi_para_selection
+                .map(|(a, _)| a)
+                .unwrap_or((self.active_block, self.active_cursor_char));
+            if anchor.0 != first_p {
+                self.multi_para_selection = Some((anchor, (first_p, 0)));
+            } else {
+                self.multi_para_selection = None;
+                self.active_selection = Some((0, anchor.1));
+            }
+        } else {
+            self.clear_multi_selection();
+            self.active_selection = None;
+        }
+        self.active_block = first_p;
+        self.active_cursor_char = 0;
+        self.scroll_to_block = Some(first_p);
+        self.focus_block = Some(first_p);
+    }
+
+    /// Belge sonuna (`Ctrl+End`) atlar; `extend_sel == true` ise seçimi sona kadar genişletir.
+    pub fn navigate_document_end(&mut self, extend_sel: bool) {
+        let Some(last_p) = self
+            .doc
+            .blocks
+            .iter()
+            .rposition(|b| matches!(b, Block::Paragraph(_)))
+            .or_else(|| self.doc.blocks.len().checked_sub(1))
+        else {
+            return;
+        };
+        let end_c = self
+            .doc
+            .blocks
+            .get(last_p)
+            .and_then(|b| b.as_paragraph())
+            .map(|p| p.plain_text().chars().count())
+            .unwrap_or(0);
+        if extend_sel {
+            let anchor = self
+                .multi_para_selection
+                .map(|(a, _)| a)
+                .unwrap_or((self.active_block, self.active_cursor_char));
+            if anchor.0 != last_p {
+                self.multi_para_selection = Some((anchor, (last_p, end_c)));
+            } else {
+                self.multi_para_selection = None;
+                self.active_selection = Some((anchor.1, end_c));
+            }
+        } else {
+            self.clear_multi_selection();
+            self.active_selection = None;
+        }
+        self.active_block = last_p;
+        self.active_cursor_char = end_c;
+        self.scroll_to_block = Some(last_p);
+        self.focus_block = Some(last_p);
+    }
+
+    /// `PageUp` / `PageDown` ile mantıksal bir sayfa ileri/geri (veya çok bloklu sayfada blok adımı) atlar.
+    pub fn navigate_page_step(&mut self, dir: isize) {
+        if self.doc.blocks.is_empty() {
+            return;
+        }
+        let (page_map, total_pages) = self.doc.compute_block_page_map();
+        let cur_page = page_map.get(self.active_block).copied().unwrap_or(1);
+        let target_block = if total_pages > 1 {
+            let want_page = if dir > 0 {
+                (cur_page + 1).min(total_pages)
+            } else {
+                cur_page.saturating_sub(1).max(1)
+            };
+            page_map
+                .iter()
+                .position(|&pg| pg == want_page)
+                .unwrap_or_else(|| {
+                    if dir > 0 {
+                        self.doc.blocks.len() - 1
+                    } else {
+                        0
+                    }
+                })
+        } else if dir > 0 {
+            (self.active_block + 6).min(self.doc.blocks.len() - 1)
+        } else {
+            self.active_block.saturating_sub(6)
+        };
+        self.clear_multi_selection();
+        self.active_selection = None;
+        self.active_block = target_block;
+        self.active_cursor_char = 0;
+        self.scroll_to_block = Some(target_block);
+        self.focus_block = Some(target_block);
+    }
+
     /// Belgedeki tüm dinamik alanları (İçindekiler, Şekiller/Tablolar Dizini, Çapraz Başvurular, Kaynakça) günceller (F9).
     pub fn update_all_fields_action(&mut self) -> usize {
         if !self.guard_editable() {
@@ -4186,6 +4293,10 @@ impl AnvilWriteApp {
                 && ctx.input(|i| i.key_pressed(Key::Backspace) || i.key_pressed(Key::Delete))
             {
                 let _ = self.delete_multi_selection();
+            } else if !in_other_input && !shift && ctx.input(|i| i.key_pressed(Key::PageDown)) {
+                self.navigate_page_step(1);
+            } else if !in_other_input && !shift && ctx.input(|i| i.key_pressed(Key::PageUp)) {
+                self.navigate_page_step(-1);
             } else if !in_other_input && shift && ctx.input(|i| i.key_pressed(Key::F3)) {
                 // Shift+F3: Türkçe küçük → Başlık → BÜYÜK harf döngüsü
                 if let Some(p) = self.doc.blocks.get(self.active_block).and_then(|b| b.as_paragraph()) {
@@ -4397,6 +4508,10 @@ impl AnvilWriteApp {
         } else if !in_other_input && shift && ctx.input(|i| i.key_pressed(Key::C)) {
             self.format_painter = Some(self.active_paragraph_style());
             self.status_message = "Biçim kopyalandı (Ctrl+Shift+C) — yapıştırmak için Ctrl+Shift+V".to_string();
+        } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::Home)) {
+            self.navigate_document_home(shift);
+        } else if !in_other_input && ctx.input(|i| i.key_pressed(Key::End)) {
+            self.navigate_document_end(shift);
         } else if !in_other_input && shift && ctx.input(|i| i.key_pressed(Key::Period)) {
             let next = (self.active_paragraph_style().font_size + 1.0).min(72.0);
             self.mutate_active_paragraph_style(|st| st.font_size = next);
@@ -5106,8 +5221,34 @@ pub fn save_autorecover_snapshot(doc: &Document) {
 
 pub fn load_autorecover_snapshot() -> Option<Document> {
     let path = autorecover_path();
-    let raw = std::fs::read_to_string(&path).ok()?;
-    serde_json::from_str::<Document>(&raw).ok()
+    load_autorecover_snapshot_from(&path)
+}
+
+/// AutoRecover anlık görüntüsünü 32 MiB güvenlik sınırı ve değişmez onarımıyla yükler;
+/// bozuk/kesik dosyaları birikmemesi için temizler.
+pub fn load_autorecover_snapshot_from(path: &std::path::Path) -> Option<Document> {
+    const MAX_AUTORECOVER_BYTES: u64 = 32 * 1024 * 1024;
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() == 0 || meta.len() > MAX_AUTORECOVER_BYTES {
+        let _ = std::fs::remove_file(path);
+        return None;
+    }
+    let raw = std::fs::read_to_string(path).ok()?;
+    match serde_json::from_str::<Document>(&raw) {
+        Ok(mut doc) => {
+            doc.ensure_non_empty();
+            for b in &mut doc.blocks {
+                if let Block::Table(t) = b {
+                    t.sanitize_merges();
+                }
+            }
+            Some(doc)
+        }
+        Err(_) => {
+            let _ = std::fs::remove_file(path);
+            None
+        }
+    }
 }
 
 pub fn clear_autorecover_snapshot() {

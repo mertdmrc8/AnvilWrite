@@ -114,10 +114,24 @@ fn draw_find_replace_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
             }
 
             let count = app.search_matches.len();
+            let total_matches = if app.find_query.is_empty() {
+                0
+            } else {
+                app.doc.count_all_matches(&app.find_query, &app.find_opts)
+            };
             let info = if app.find_query.is_empty() {
                 "Aramak istediğiniz metni yazın.".to_string()
-            } else if count == 0 {
+            } else if total_matches == 0 {
                 "Eşleşme bulunamadı.".to_string()
+            } else if count == 0 {
+                format!("Tablo / dipnot / üst-altbilgide {} eşleşme bulundu.", total_matches)
+            } else if total_matches > count {
+                format!(
+                    "Eşleşme: {} / {} (tablo & notlar dahil toplam {})",
+                    app.active_match_idx + 1,
+                    count,
+                    total_matches
+                )
             } else {
                 format!("Eşleşme: {} / {}", app.active_match_idx + 1, count)
             };
@@ -141,21 +155,27 @@ fn draw_find_replace_modal(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                     app.scroll_to_block = Some(b);
                 }
                 ui.add_enabled_ui(!app.doc.read_only && count > 0, |ui| {
-                    if fluent_secondary_btn(ui, &pal, "Değiştir").clicked() {
+                    if fluent_secondary_btn(ui, &pal, "Değiştir").clicked() && app.guard_editable() {
                         let m = app.search_matches[app.active_match_idx];
                         app.snapshot_before_edit();
                         let rep = app.replace_query.clone();
                         app.doc.replace_match(m, &rep);
                         app.refresh_search();
                     }
-                    if fluent_primary_btn(ui, &pal, "Tümünü Değiştir").clicked() {
-                        app.snapshot_before_edit();
+                });
+                ui.add_enabled_ui(!app.doc.read_only && total_matches > 0, |ui| {
+                    if fluent_primary_btn(ui, &pal, "Tümünü Değiştir").clicked()
+                        && app.guard_editable()
+                    {
                         let q = app.find_query.clone();
                         let r = app.replace_query.clone();
                         let opts = app.find_opts.clone();
-                        let n = app.doc.replace_all(&q, &r, &opts);
-                        app.refresh_search();
-                        app.status_message = format!("{} eşleşme değiştirildi.", n);
+                        if app.doc.count_all_matches(&q, &opts) > 0 {
+                            app.snapshot_before_edit();
+                            let n = app.doc.replace_all(&q, &r, &opts);
+                            app.refresh_search();
+                            app.status_message = format!("{} eşleşme değiştirildi.", n);
+                        }
                     }
                 });
             });
