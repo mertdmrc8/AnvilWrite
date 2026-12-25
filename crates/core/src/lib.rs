@@ -12,12 +12,12 @@ pub mod templates;
 
 pub use autoformat::{apply_smart_typography, evaluate_autoformat, is_horizontal_rule_trigger, AutoFormatAction};
 pub use document::{
-    current_date_dd_mm_yyyy_tr, format_roman_lower, Block, CalloutBlock, CalloutKind, ChartBlock,
-    ChartKind, CrossRef, CrossRefKind, Document, DocumentStats, DocumentStyleSet,
-    FindReplaceOptions, HeadingOutlineItem, ImageBlock, ImageBorderStyle, ImagePositionMode,
-    LinkedGridSource, Paragraph, ReadabilityReport, SearchMatch, ShapeBlock, ShapeKind, TableBlock,
-    TableCell, TableStylePreset, TextRun, TypographyAuditReport, TypographyCleanOptions,
-    UndoHistory,
+    current_date_dd_mm_yyyy_tr, format_roman_lower, turkish_sort_key, Block, CalloutBlock,
+    CalloutKind, ChartBlock, ChartKind, CrossRef, CrossRefKind, Document, DocumentStats,
+    DocumentStyleSet, FindReplaceOptions, HeadingOutlineItem, ImageBlock, ImageBorderStyle,
+    ImagePositionMode, LinkedGridSource, Paragraph, ReadabilityReport, SearchMatch, ShapeBlock,
+    ShapeKind, StaleFieldsReport, TableBlock, TableCell, TableStylePreset, TextRun,
+    TypographyAuditReport, TypographyCleanOptions, UndoHistory,
 };
 pub use equation::{format_latex_to_unicode, EquationBlock, EQUATION_PRESETS};
 pub use mail_merge::{merge_all_rows_into_document, merge_document_for_row, MailMergeData};
@@ -803,5 +803,150 @@ mod tests {
 
         let stats = doc.compute_stats();
         assert!(stats.words > 15);
+    }
+
+    #[test]
+    fn test_round8_undo_dirty_after_saved_dup_bookmark_remap_and_turkish_bib_sort() {
+        // 1. UndoHistory: kaydetme sonrası aynı anlık görüntüyle yeni düzenleme yapıldığında
+        // `is_at_saved_state()` false olmalı ve redo yığını temizlenmeli!
+        let mut doc = Document::new_blank("UndoGuard", "Calibri", 11.0);
+        let mut hist = UndoHistory::default();
+        hist.push(doc.clone()); // no-op simülasyonu (cur_rev=1, undo_stack=[A])
+        hist.mark_saved(); // saved_rev=Some(1)
+        assert!(hist.is_at_saved_state());
+        hist.push(doc.clone()); // A -> B gerçek düzenleme öncesi push(A)
+        doc.push_paragraph("Yeni paragraf", ParagraphStyle::Normal);
+        assert!(
+            !hist.is_at_saved_state(),
+            "Kaydedilmiş durumdan sonra yapılan gerçek düzenleme kirli işaretlenmeli!"
+        );
+        let restored = hist.undo(&doc).expect("Undo geri dönebilmeli");
+        assert!(
+            hist.is_at_saved_state(),
+            "Geri alma sonrası tekrar kaydedilmiş duruma dönülmeli!"
+        );
+        assert_eq!(restored.blocks.len(), 1);
+
+        // 2. Bookmark ve TrackedChange indeksleri ekleme/bölme/birleştirme/tipografi temizliğinde kaymamalı!
+        let mut bdoc = Document::new_blank("IndexRemap", "Calibri", 11.0);
+        bdoc.blocks.clear();
+        let i0 = bdoc.push_paragraph("Birinci", ParagraphStyle::Normal);
+        let i1 = bdoc.push_paragraph("İkinci", ParagraphStyle::Normal);
+        let i2 = bdoc.push_paragraph("Üçüncü", ParagraphStyle::Normal);
+        bdoc.add_bookmark("hedef".into(), i2);
+        bdoc.track_changes_enabled = true;
+        bdoc.record_tracked_change(
+            i2,
+            "Test".into(),
+            ChangeKind::Edit,
+            "Eski".into(),
+            "Üçüncü".into(),
+        );
+        let ins = bdoc.insert_paragraph_after(i0, false);
+        assert_eq!(ins, 1);
+        assert_eq!(bdoc.bookmarks[0].block_index, 3);
+        assert_eq!(bdoc.tracked_changes[0].block_index, 3);
+
+        // Paragraf birleştirme (1 -> 0) sonrası indeks tekrar 2 olmalı
+        assert_eq!(bdoc.merge_paragraph_with_previous(1), Some(0));
+        assert_eq!(bdoc.bookmarks[0].block_index, 2);
+        assert_eq!(bdoc.tracked_changes[0].block_index, 2);
+
+        // Boş paragrafta yorum varsa `clean_typography` onu silmemeli; yorumsız ardışık boşu silerken bookmark güncellenmeli!
+        let e1 = bdoc.push_paragraph("", ParagraphStyle::Normal);
+        let e2 = bdoc.push_paragraph("", ParagraphStyle::Normal);
+        let e3 = bdoc.push_paragraph("", ParagraphStyle::Normal);
+        let e2_pid = bdoc.blocks[e2].as_paragraph().unwrap().id;
+        bdoc.add_comment(e2_pid, "Test".into(), "25.12.2026".into(), "Boş satır yorumu".into());
+        let tail = bdoc.push_paragraph("Son paragraf", ParagraphStyle::Normal);
+        bdoc.add_bookmark("son".into(), tail);
+        let _ = (i1, e1, e3);
+        let before_audit = bdoc.audit_typography();
+        let cleaned = bdoc.clean_typography(&TypographyCleanOptions::default());
+        assert_eq!(cleaned, before_audit.total_issues());
+        assert!(
+            bdoc.blocks
+                .iter()
+                .any(|b| b.as_paragraph().map(|p| p.id == e2_pid).unwrap_or(false)),
+            "Yorum bağlı boş paragraf tipografi temizliğinde silinmemeli!"
+        );
+        let son_bm = bdoc.bookmarks.iter().find(|b| b.name == "son").unwrap();
+        assert_eq!(
+            bdoc.blocks[son_bm.block_index].as_paragraph().unwrap().plain_text(),
+            "Son paragraf"
+        );
+
+        // 3. APA 7 Kaynakça Türkçe alfabe sırasına göre sıralanmalı (Ç < D, I < İ, Ş < T)
+        let mut adoc = Document::new_blank("TR Bib", "Times New Roman", 12.0);
+        adoc.citation_style = CitationStyle::Apa7;
+        adoc.add_source("Turan, A.", "2024", "T", "Yay", "");
+        adoc.add_source("Şahin, B.", "2024", "S", "Yay", "");
+        adoc.add_source("İnan, C.", "2024", "I2", "Yay", "");
+        adoc.add_source("Işık, D.", "2024", "I1", "Yay", "");
+        adoc.add_source("Çelik, E.", "2024", "C", "Yay", "");
+        adoc.add_source("Demir, F.", "2024", "D", "Yay", "");
+        assert_eq!(adoc.insert_or_update_bibliography(), 6);
+        let plain = adoc.to_plain_text();
+        let pos_celik = plain.find("Çelik, E.").unwrap();
+        let pos_demir = plain.find("Demir, F.").unwrap();
+        let pos_isik = plain.find("Işık, D.").unwrap();
+        let pos_inan = plain.find("İnan, C.").unwrap();
+        let pos_sahin = plain.find("Şahin, B.").unwrap();
+        let pos_turan = plain.find("Turan, A.").unwrap();
+        assert!(pos_celik < pos_demir && pos_demir < pos_isik && pos_isik < pos_inan && pos_inan < pos_sahin && pos_sahin < pos_turan);
+    }
+
+    #[test]
+    fn test_v312_table_col_widths_and_stale_fields_detection_update_all() {
+        // 1. Tablo sütun genişlik yüzdeleri sürükleme + sütun ekleme/silme değişmezleri
+        let mut tbl = TableBlock::new(1, 3, 3);
+        let eq = tbl.normalized_col_widths();
+        assert_eq!(eq.len(), 3);
+        assert!((eq.iter().sum::<f32>() - 1.0).abs() < 1e-4);
+        assert!(tbl.adjust_col_divider(0, 0.15));
+        let after = tbl.normalized_col_widths();
+        assert!(after[0] > after[1] + 0.20, "0. sütun genişlemeli: {:?}", after);
+        assert!((after.iter().sum::<f32>() - 1.0).abs() < 1e-4);
+        // Aşırı sürükleme sütunu sıfıra indiremez (min %8 koruması)
+        assert!(tbl.adjust_col_divider(0, -0.95));
+        assert!(tbl.normalized_col_widths()[0] >= 0.079);
+        tbl.add_col();
+        assert_eq!(tbl.normalized_col_widths().len(), 4);
+        assert!((tbl.normalized_col_widths().iter().sum::<f32>() - 1.0).abs() < 1e-4);
+        tbl.remove_col_at(1);
+        assert_eq!(tbl.normalized_col_widths().len(), 3);
+        assert!((tbl.normalized_col_widths().iter().sum::<f32>() - 1.0).abs() < 1e-4);
+
+        // 2. Akıllı F9 eskimiş alan tespiti ve tek komutta `update_all_fields()`
+        let mut doc = Document::new_blank("F9 Testi", "Calibri", 11.0);
+        doc.blocks.clear();
+        doc.push_paragraph("Giriş", ParagraphStyle::Heading1);
+        let t_idx = doc.insert_table_after(0, 2, 2);
+        doc.blocks[t_idx].as_table_mut().unwrap().caption = "Tablo 1: İlk Veriler".into();
+        let t_id = doc.blocks[t_idx].as_table().unwrap().id;
+        let p_ref = doc.push_paragraph("Ayrıntılar için bkz. ", ParagraphStyle::Normal);
+        let ref_txt = doc.insert_cross_reference(p_ref, t_id, CrossRefKind::Table).unwrap();
+        assert!(ref_txt.contains("Tablo 1"));
+        assert!(doc.generate_table_of_figures(doc.blocks.len()) >= 1);
+        assert!(doc.insert_or_update_toc() >= 1);
+        assert!(!doc.detect_stale_fields().any(), "Yeni üretilen alanlar güncel olmalı: {:?}", doc.detect_stale_fields());
+
+        // Yeni başlık + tablo önüne başka tablo eklenince TOC, Dizin ve Çapraz Başvuru eskimeli!
+        doc.push_paragraph("Sonuç ve Tartışma", ParagraphStyle::Heading1);
+        let t0_idx = doc.insert_table_after(0, 2, 2);
+        doc.blocks[t0_idx].as_table_mut().unwrap().caption = "Tablo 0: Öncül".into();
+        let stale = doc.detect_stale_fields();
+        assert!(stale.stale_toc, "Yeni başlık sonrası TOC eskimeli!");
+        assert!(stale.stale_tof, "Yeni tablo sonrası Şekiller/Tablolar Dizini eskimeli!");
+        assert!(stale.stale_cross_refs >= 1, "Tablo sırası kayınca çapraz başvuru eskimeli!");
+        assert!(stale.summary_tr().contains("İçindekiler"));
+
+        let updated = doc.update_all_fields();
+        assert!(updated >= 2);
+        assert!(
+            !doc.detect_stale_fields().any(),
+            "update_all_fields sonrası tüm alanlar güncel olmalı: {:?}",
+            doc.detect_stale_fields()
+        );
     }
 }

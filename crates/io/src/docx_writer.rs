@@ -55,6 +55,7 @@ fn write_docx_to_writer<W: Write + Seek>(
         !doc.page_setup.footer_text.trim().is_empty() || doc.page_setup.show_page_numbers;
     let has_comments = !doc.comments.is_empty();
     let has_footnotes = !doc.footnotes.is_empty();
+    let has_endnotes = !doc.endnotes.is_empty();
     let has_ooxml_sources = !doc.sources.is_empty();
     let has_bibliography_part =
         has_ooxml_sources || doc.citation_style != CitationStyle::Apa7;
@@ -106,6 +107,7 @@ fn write_docx_to_writer<W: Write + Seek>(
             !images.is_empty(),
             has_comments,
             has_footnotes,
+            has_endnotes,
             has_bibliography_part,
             has_ooxml_sources,
         )
@@ -148,6 +150,7 @@ fn write_docx_to_writer<W: Write + Seek>(
             has_footer,
             has_comments,
             has_footnotes,
+            has_endnotes,
             has_ooxml_sources,
             &hyperlinks,
             &images,
@@ -211,6 +214,10 @@ fn write_docx_to_writer<W: Write + Seek>(
         zip.start_file("word/footnotes.xml", opts)?;
         zip.write_all(build_footnotes_xml(doc).as_bytes())?;
     }
+    if has_endnotes {
+        zip.start_file("word/endnotes.xml", opts)?;
+        zip.write_all(build_endnotes_xml(doc).as_bytes())?;
+    }
 
     // 8. `word/document.xml` (doğrudan akış halinde yaz — büyük belgelerde RAM sıfıra yakın!)
     zip.start_file("word/document.xml", opts)?;
@@ -220,12 +227,14 @@ fn write_docx_to_writer<W: Write + Seek>(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_content_types(
     has_header: bool,
     has_footer: bool,
     has_images: bool,
     has_comments: bool,
     has_footnotes: bool,
+    has_endnotes: bool,
     has_bibliography_part: bool,
     has_ooxml_sources: bool,
 ) -> String {
@@ -258,6 +267,9 @@ fn build_content_types(
     }
     if has_footnotes {
         s.push_str(r#"<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>"#);
+    }
+    if has_endnotes {
+        s.push_str(r#"<Override PartName="/word/endnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml"/>"#);
     }
     if has_ooxml_sources {
         s.push_str(r#"<Override PartName="/customXml/itemProps1.xml" ContentType="application/vnd.openxmlformats-officedocument.customXmlProperties+xml"/>"#);
@@ -375,11 +387,13 @@ fn build_ooxml_bibliography_sources_xml(doc: &Document) -> String {
     s
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_document_rels(
     has_header: bool,
     has_footer: bool,
     has_comments: bool,
     has_footnotes: bool,
+    has_endnotes: bool,
     has_ooxml_sources: bool,
     hyperlinks: &[(String, String)],
     images: &[(String, String, usize, Option<Vec<u8>>)],
@@ -403,6 +417,9 @@ fn build_document_rels(
     }
     if has_ooxml_sources {
         s.push_str(r#"<Relationship Id="rId7" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../customXml/item1.xml"/>"#);
+    }
+    if has_endnotes {
+        s.push_str(r#"<Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes" Target="endnotes.xml"/>"#);
     }
     for (rid, url) in hyperlinks {
         s.push_str(r#"<Relationship Id=""#);
@@ -678,16 +695,134 @@ fn build_footer_xml(
     s
 }
 
+fn format_ooxml_comment_date(raw: &str) -> String {
+    let t = raw.trim();
+    let b = t.as_bytes();
+    // ISO-8601 (`YYYY-MM-DD`, `YYYY-MM-DD HH:MM`, `YYYY-MM-DDTHH:MM[:SS][Z|±HH:MM]`) — yalnızca geçerli ASCII tarihleri kabul et
+    if b.len() >= 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit)
+    {
+        if let (Ok(y), Ok(m), Ok(d)) = (
+            t[0..4].parse::<u32>(),
+            t[5..7].parse::<u32>(),
+            t[8..10].parse::<u32>(),
+        ) {
+            if (1900..=9999).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) {
+                let rest = &t[10..];
+                if rest.is_empty() {
+                    return format!("{:04}-{:02}-{:02}T12:00:00Z", y, m, d);
+                }
+                if let Some(time_str) = rest.strip_prefix('T').or_else(|| rest.strip_prefix(' ')) {
+                    let tb = time_str.as_bytes();
+                    if tb.len() >= 5
+                        && tb[2] == b':'
+                        && tb[0..2].iter().all(u8::is_ascii_digit)
+                        && tb[3..5].iter().all(u8::is_ascii_digit)
+                    {
+                        if let (Ok(hh), Ok(mm)) =
+                            (time_str[0..2].parse::<u32>(), time_str[3..5].parse::<u32>())
+                        {
+                            if hh < 24 && mm < 60 {
+                                let (ss, tz_part) = if tb.len() >= 8
+                                    && tb[5] == b':'
+                                    && tb[6..8].iter().all(u8::is_ascii_digit)
+                                {
+                                    let s = time_str[6..8].parse::<u32>().unwrap_or(99);
+                                    (s, &time_str[8..])
+                                } else {
+                                    (0, &time_str[5..])
+                                };
+                                if ss < 60 {
+                                    let tz_valid = tz_part.is_empty()
+                                        || tz_part == "Z"
+                                        || (tz_part.len() == 6
+                                            && matches!(tz_part.as_bytes()[0], b'+' | b'-')
+                                            && tz_part.as_bytes()[3] == b':'
+                                            && tz_part.as_bytes()[1..3]
+                                                .iter()
+                                                .all(u8::is_ascii_digit)
+                                            && tz_part.as_bytes()[4..6]
+                                                .iter()
+                                                .all(u8::is_ascii_digit)
+                                            && tz_part[1..3].parse::<u32>().unwrap_or(99) < 24
+                                            && tz_part[4..6].parse::<u32>().unwrap_or(99) < 60);
+                                    if tz_valid {
+                                        let tz = if tz_part.is_empty() { "Z" } else { tz_part };
+                                        return format!(
+                                            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}",
+                                            y, m, d, hh, mm, ss, tz
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Türkçe `GG.AA.YYYY` veya `GG.AA.YYYY SS:DD` biçimini OOXML ISO-8601'e çevir
+    let mut parts = t.split_whitespace();
+    if let Some(date_part) = parts.next() {
+        let segs: Vec<&str> = date_part.split('.').collect();
+        if segs.len() == 3 {
+            if let (Ok(d), Ok(m), Ok(y)) = (
+                segs[0].parse::<u32>(),
+                segs[1].parse::<u32>(),
+                segs[2].parse::<u32>(),
+            ) {
+                if (1..=31).contains(&d) && (1..=12).contains(&m) && (1900..=9999).contains(&y) {
+                    let (hh, mm) = parts
+                        .next()
+                        .and_then(|tm| tm.split_once(':'))
+                        .and_then(|(h, m)| Some((h.parse::<u32>().ok()?, m.parse::<u32>().ok()?)))
+                        .filter(|&(h, m)| h < 24 && m < 60)
+                        .unwrap_or((12, 0));
+                    return format!("{:04}-{:02}-{:02}T{:02}:{:02}:00Z", y, m, d, hh, mm);
+                }
+            }
+        }
+    }
+    "2026-12-22T12:00:00Z".to_string()
+}
+
+fn write_ooxml_text_with_breaks(out: &mut String, text: &str) {
+    let mut parts = text.split('\n').peekable();
+    while let Some(line) = parts.next() {
+        let mut tab_parts = line.split('\t').peekable();
+        while let Some(seg) = tab_parts.next() {
+            if !seg.is_empty() {
+                out.push_str(r#"<w:t xml:space="preserve">"#);
+                push_xml_escaped(out, seg);
+                out.push_str("</w:t>");
+            }
+            if tab_parts.peek().is_some() {
+                out.push_str("<w:tab/>");
+            }
+        }
+        if parts.peek().is_some() {
+            out.push_str("<w:br/>");
+        }
+    }
+}
+
 fn build_comments_xml(doc: &Document) -> String {
     let mut s = String::with_capacity(1024);
     s.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
     s.push_str(r#"<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#);
     for (idx, c) in doc.comments.iter().enumerate() {
+        let iso_date = format_ooxml_comment_date(&c.date);
         s.push_str(&format!(r#"<w:comment w:id="{}" w:author=""#, idx + 1));
         push_xml_escaped(&mut s, &c.author);
-        s.push_str(r#"" w:date="2026-12-22T12:00:00Z"><w:p><w:r><w:t xml:space="preserve">"#);
-        push_xml_escaped(&mut s, &c.text);
-        s.push_str("</w:t></w:r></w:p></w:comment>");
+        s.push_str(r#"" w:date=""#);
+        push_xml_escaped(&mut s, &iso_date);
+        s.push_str(r#""><w:p><w:r>"#);
+        write_ooxml_text_with_breaks(&mut s, &c.text);
+        s.push_str("</w:r></w:p></w:comment>");
     }
     s.push_str("</w:comments>");
     s
@@ -732,6 +867,48 @@ fn build_footnotes_xml(doc: &Document) -> String {
         s.push_str("</w:footnote>");
     }
     s.push_str("</w:footnotes>");
+    s
+}
+
+/// Gerçek OOXML `word/endnotes.xml` parçası (ISO/IEC 29500 uyumlu ayırıcılar + sonnot kayıtları).
+fn build_endnotes_xml(doc: &Document) -> String {
+    let mut s = String::with_capacity(1024);
+    s.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
+    s.push_str(r#"<w:endnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#);
+    s.push_str(r#"<w:endnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:endnote>"#);
+    s.push_str(r#"<w:endnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:endnote>"#);
+    for (idx, en) in doc.endnotes.iter().enumerate() {
+        let en_id = idx + 1;
+        s.push_str(&format!(r#"<w:endnote w:id="{}">"#, en_id));
+        let lines: Vec<&str> = en.text.split('\n').collect();
+        for (li, line) in lines.iter().enumerate() {
+            s.push_str(r#"<w:p><w:pPr><w:spacing w:before="0" w:after="40"/></w:pPr>"#);
+            if li == 0 {
+                s.push_str(r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:endnoteRef/></w:r>"#);
+            }
+            s.push_str(r#"<w:r><w:rPr><w:sz w:val="18"/><w:szCs w:val="18"/><w:color w:val="475569"/></w:rPr>"#);
+            let mut tab_parts = line.split('\t').peekable();
+            let mut first_seg = true;
+            while let Some(seg) = tab_parts.next() {
+                if first_seg && li == 0 {
+                    s.push_str(r#"<w:t xml:space="preserve"> "#);
+                    push_xml_escaped(&mut s, seg);
+                    s.push_str("</w:t>");
+                } else if !seg.is_empty() {
+                    s.push_str(r#"<w:t xml:space="preserve">"#);
+                    push_xml_escaped(&mut s, seg);
+                    s.push_str("</w:t>");
+                }
+                first_seg = false;
+                if tab_parts.peek().is_some() {
+                    s.push_str("<w:tab/>");
+                }
+            }
+            s.push_str("</w:r></w:p>");
+        }
+        s.push_str("</w:endnote>");
+    }
+    s.push_str("</w:endnotes>");
     s
 }
 
@@ -799,6 +976,13 @@ fn write_document_xml<W: Write>(
                     .filter(|(_, f)| f.paragraph_id == p.id)
                     .map(|(i, _)| i + 1)
                     .collect();
+                let en_ids: Vec<usize> = doc
+                    .endnotes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, en)| en.paragraph_id == p.id)
+                    .map(|(i, _)| i + 1)
+                    .collect();
                 let heading_prefix = doc.heading_number_prefix(b_idx);
                 let is_toc = doc.is_toc_entry_at(b_idx);
                 let prev_is_toc = b_idx
@@ -820,6 +1004,7 @@ fn write_document_xml<W: Write>(
                     hyperlinks,
                     &c_ids,
                     &fn_ids,
+                    &en_ids,
                     &heading_prefix,
                     is_toc,
                     toc_begin,
@@ -861,18 +1046,7 @@ fn write_document_xml<W: Write>(
         }
     }
 
-    if !doc.endnotes.is_empty() {
-        chunk.push_str(r#"<w:p><w:pPr><w:spacing w:before="240" w:after="80"/><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="4" w:color="2F5496"/></w:pBdr></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="24"/><w:color w:val="2F5496"/></w:rPr><w:t>SONNOTLAR</w:t></w:r></w:p>"#);
-        for (idx, en) in doc.endnotes.iter().enumerate() {
-            let rom = anvilwrite_core::format_roman_lower(idx + 1);
-            chunk.push_str(&format!(
-                r#"<w:p><w:pPr><w:spacing w:before="20" w:after="40"/></w:pPr><w:r><w:rPr><w:sz w:val="18"/><w:color w:val="475569"/></w:rPr><w:t xml:space="preserve">[{}] "#,
-                rom
-            ));
-            push_xml_escaped(&mut chunk, &en.text);
-            chunk.push_str("</w:t></w:r></w:p>");
-        }
-    }
+    // Sonnotlar artık gerçek OOXML `word/endnotes.xml` parçası ve `<w:endnoteReference>` olarak dışa aktarılır.
 
     // Bölüm ve sayfa ayarları (`w:sectPr`)
     let (pg_w, pg_h) = doc.page_setup.dimensions_twips();
@@ -935,6 +1109,7 @@ fn write_paragraph_xml(
     hyperlinks: &[(String, String)],
     comment_ids: &[usize],
     footnote_ids: &[usize],
+    endnote_ids: &[usize],
     heading_prefix: &str,
     is_toc: bool,
     toc_begin: bool,
@@ -1069,7 +1244,18 @@ fn write_paragraph_xml(
             write_run_xml(out, &sub_run, false);
         }
     };
+    let sup_en_ids: Vec<usize> = endnote_ids
+        .iter()
+        .copied()
+        .filter(|&eid| {
+            let marker = format!("[{}]", anvilwrite_core::format_roman_lower(eid));
+            p.runs
+                .iter()
+                .any(|r| r.style.superscript && r.text.contains(&marker))
+        })
+        .collect();
     let mut emitted_fn_ids: Vec<usize> = Vec::new();
+    let mut emitted_en_ids: Vec<usize> = Vec::new();
     for run in &p.runs {
         if run.text.is_empty() {
             continue;
@@ -1080,13 +1266,16 @@ fn write_paragraph_xml(
                 .find(|(_, target)| target == u)
                 .map(|(rid, _)| rid.as_str())
         });
-        // Paragraftaki üst simge (veya yedek düz) run içindeki her `[N]` dipnot işaretini bölerek
-        // gerçek OOXML `<w:footnoteReference w:id="N"/>` olarak yaz (aynı paragrafta `[1][2]` çoğalmaz!).
-        if !footnote_ids.is_empty() && emitted_fn_ids.len() < footnote_ids.len() {
+        // Paragraftaki üst simge (veya yedek düz) run içindeki her `[N]` dipnot ve `[i]` sonnot işaretini
+        // gerçek OOXML `<w:footnoteReference>` / `<w:endnoteReference>` olarak yaz!
+        if (!footnote_ids.is_empty() && emitted_fn_ids.len() < footnote_ids.len())
+            || (!endnote_ids.is_empty() && emitted_en_ids.len() < endnote_ids.len())
+        {
             let mut rem = run.text.as_str();
             let mut matched_any = false;
             while !rem.is_empty() {
-                let mut best: Option<(usize, usize, usize)> = None;
+                // (pos, id, mlen, is_endnote)
+                let mut best: Option<(usize, usize, usize, bool)> = None;
                 for &fid in footnote_ids {
                     if emitted_fn_ids.contains(&fid) {
                         continue;
@@ -1096,21 +1285,43 @@ fn write_paragraph_xml(
                     }
                     let marker = format!("[{}]", fid);
                     if let Some(pos) = rem.find(&marker) {
-                        if best.map(|(bp, _, _)| pos < bp).unwrap_or(true) {
-                            best = Some((pos, fid, marker.len()));
+                        if best.map(|(bp, _, _, _)| pos < bp).unwrap_or(true) {
+                            best = Some((pos, fid, marker.len(), false));
                         }
                     }
                 }
-                if let Some((pos, fid, mlen)) = best {
+                for &eid in endnote_ids {
+                    if emitted_en_ids.contains(&eid) {
+                        continue;
+                    }
+                    if !run.style.superscript && sup_en_ids.contains(&eid) {
+                        continue;
+                    }
+                    let marker = format!("[{}]", anvilwrite_core::format_roman_lower(eid));
+                    if let Some(pos) = rem.find(&marker) {
+                        if best.map(|(bp, _, _, _)| pos < bp).unwrap_or(true) {
+                            best = Some((pos, eid, marker.len(), true));
+                        }
+                    }
+                }
+                if let Some((pos, nid, mlen, is_en)) = best {
                     matched_any = true;
                     if pos > 0 {
                         emit_sub_run(out, &rem[..pos], &run.style, link_rid, citation_patterns);
                     }
-                    emitted_fn_ids.push(fid);
-                    out.push_str(&format!(
-                        r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="{}"/></w:r>"#,
-                        fid
-                    ));
+                    if is_en {
+                        emitted_en_ids.push(nid);
+                        out.push_str(&format!(
+                            r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:endnoteReference w:id="{}"/></w:r>"#,
+                            nid
+                        ));
+                    } else {
+                        emitted_fn_ids.push(nid);
+                        out.push_str(&format!(
+                            r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="{}"/></w:r>"#,
+                            nid
+                        ));
+                    }
                     rem = &rem[pos + mlen..];
                 } else {
                     break;
@@ -1135,12 +1346,20 @@ fn write_paragraph_xml(
             write_run_xml(out, run, false);
         }
     }
-    // Paragraf run'larında açık `[N]` işareti bulunmayan dipnot referanslarını paragraf sonuna ekle
+    // Paragraf run'larında açık `[N]` / `[i]` işareti bulunmayan dipnot/sonnot referanslarını paragraf sonuna ekle
     for &fid in footnote_ids {
         if !emitted_fn_ids.contains(&fid) {
             out.push_str(&format!(
                 r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="{}"/></w:r>"#,
                 fid
+            ));
+        }
+    }
+    for &eid in endnote_ids {
+        if !emitted_en_ids.contains(&eid) {
+            out.push_str(&format!(
+                r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:endnoteReference w:id="{}"/></w:r>"#,
+                eid
             ));
         }
     }
@@ -1214,8 +1433,18 @@ fn write_table_xml(out: &mut String, tbl: &TableBlock) {
         push_xml_escaped(out, tbl.caption.trim());
         out.push_str("</w:t></w:r></w:p>");
     }
-    let cols = tbl.col_count().max(1);
-    let col_w_twips = 9000usize / cols;
+    let col_weights = tbl.normalized_col_widths();
+    let total_twips = 9000.0_f32;
+    let col_twips: Vec<usize> = col_weights
+        .iter()
+        .map(|w| (w * total_twips).round().max(360.0) as usize)
+        .collect();
+    let span_twips = |start_c: usize, span: usize| -> usize {
+        (start_c..(start_c + span).min(col_twips.len()))
+            .map(|i| col_twips[i])
+            .sum::<usize>()
+            .max(360)
+    };
     out.push_str("<w:tbl><w:tblPr><w:tblW w:w=\"5000\" w:type=\"pct\"/>");
     if tbl.show_borders {
         out.push_str(
@@ -1223,8 +1452,8 @@ fn write_table_xml(out: &mut String, tbl: &TableBlock) {
         );
     }
     out.push_str(r#"<w:tblCellMar><w:top w:w="80" w:type="dxa"/><w:left w:w="120" w:type="dxa"/><w:bottom w:w="80" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>"#);
-    for _ in 0..cols {
-        out.push_str(&format!(r#"<w:gridCol w:w="{}"/>"#, col_w_twips));
+    for &tw in &col_twips {
+        out.push_str(&format!(r#"<w:gridCol w:w="{}"/>"#, tw));
     }
     out.push_str("</w:tblGrid>");
 
@@ -1253,7 +1482,7 @@ fn write_table_xml(out: &mut String, tbl: &TableBlock) {
                 out.push_str("<w:tc><w:tcPr>");
                 out.push_str(&format!(
                     r#"<w:tcW w:w="{}" w:type="dxa"/>"#,
-                    col_w_twips * v_span
+                    span_twips(c_idx, v_span)
                 ));
                 if v_span > 1 {
                     out.push_str(&format!(r#"<w:gridSpan w:val="{}"/>"#, v_span));
@@ -1267,7 +1496,7 @@ fn write_table_xml(out: &mut String, tbl: &TableBlock) {
             out.push_str("<w:tc><w:tcPr>");
             out.push_str(&format!(
                 r#"<w:tcW w:w="{}" w:type="dxa"/>"#,
-                col_w_twips * c_span
+                span_twips(c_idx, c_span)
             ));
             if c_span > 1 {
                 out.push_str(&format!(r#"<w:gridSpan w:val="{}"/>"#, c_span));
@@ -1289,9 +1518,9 @@ fn write_table_xml(out: &mut String, tbl: &TableBlock) {
             if cell.bold {
                 out.push_str("<w:b/>");
             }
-            out.push_str(r#"<w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr><w:t xml:space="preserve">"#);
-            push_xml_escaped(out, &cell.text);
-            out.push_str("</w:t></w:r></w:p></w:tc>");
+            out.push_str(r#"<w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr>"#);
+            write_ooxml_text_with_breaks(out, &cell.text);
+            out.push_str("</w:r></w:p></w:tc>");
         }
         out.push_str("</w:tr>");
     }
@@ -1382,9 +1611,9 @@ fn write_callout_xml(out: &mut String, cb: &anvilwrite_core::CalloutBlock) {
         a = acc, b = bg
     ));
     push_xml_escaped(out, if cb.title.trim().is_empty() { cb.kind.label_tr() } else { cb.title.trim() });
-    out.push_str(r#"</w:t></w:r></w:p><w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr><w:r><w:rPr><w:sz w:val="21"/></w:rPr><w:t xml:space="preserve">"#);
-    push_xml_escaped(out, &cb.body);
-    out.push_str("</w:t></w:r></w:p></w:tc></w:tr></w:tbl>");
+    out.push_str(r#"</w:t></w:r></w:p><w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr><w:r><w:rPr><w:sz w:val="21"/></w:rPr>"#);
+    write_ooxml_text_with_breaks(out, &cb.body);
+    out.push_str("</w:r></w:p></w:tc></w:tr></w:tbl>");
 }
 
 fn write_shape_xml(out: &mut String, sh: &ShapeBlock) {

@@ -2135,6 +2135,7 @@ fn test_round6_jagged_table_sanitize_merge_split_and_docx_load() {
         show_borders: true,
         caption: String::new(),
         linked_grid_source: None,
+        col_widths_pct: Vec::new(),
     };
     assert!(!tbl.merge_down(1, 3));
     assert!(!tbl.split_cell(1, 3));

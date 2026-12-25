@@ -168,13 +168,21 @@ fn read_docx_from_reader<R: Read + Seek>(
         }
     }
 
-    // 4c. Dipnotlar (`word/footnotes.xml`)
+    // 4c. Dipnotlar (`word/footnotes.xml`) ve Sonnotlar (`word/endnotes.xml`)
     let footnotes_map = read_zip_string_limited(
         &mut archive,
         "word/footnotes.xml",
         &mut total_decompressed,
     )?
-    .map(|x| parse_footnotes_xml(&x))
+    .map(|x| parse_notes_xml(&x, "footnote"))
+    .unwrap_or_default();
+
+    let endnotes_map = read_zip_string_limited(
+        &mut archive,
+        "word/endnotes.xml",
+        &mut total_decompressed,
+    )?
+    .map(|x| parse_notes_xml(&x, "endnote"))
     .unwrap_or_default();
 
     // 5. Ana gövde (`word/document.xml`)
@@ -182,6 +190,7 @@ fn read_docx_from_reader<R: Read + Seek>(
         .ok_or_else(|| IoError::InvalidFormat("word/document.xml bulunamadı".to_string()))?;
 
     let mut referenced_fn_ids: Vec<(u64, String)> = Vec::new();
+    let mut referenced_en_ids: Vec<(u64, String)> = Vec::new();
     let mut comment_anchors: HashMap<String, u64> = HashMap::new();
     parse_document_xml(
         &doc_xml,
@@ -189,7 +198,9 @@ fn read_docx_from_reader<R: Read + Seek>(
         &numbering_map,
         &media_files,
         &footnotes_map,
+        &endnotes_map,
         &mut referenced_fn_ids,
+        &mut referenced_en_ids,
         &mut comment_anchors,
         &mut doc,
     )?;
@@ -228,6 +239,40 @@ fn read_docx_from_reader<R: Read + Seek>(
         }
     }
 
+    // Sonnotları `doc.endnotes` listesine geri yükle (`word/endnotes.xml` çift yönlü desteği!)
+    if !referenced_en_ids.is_empty() {
+        for (para_id, en_id) in &referenced_en_ids {
+            if let Some(en_text) = endnotes_map.get(en_id) {
+                let id = doc.alloc_id();
+                doc.endnotes.push(Footnote {
+                    id,
+                    paragraph_id: *para_id,
+                    text: en_text.clone(),
+                });
+            }
+        }
+    } else if !endnotes_map.is_empty() {
+        let first_pid = doc
+            .blocks
+            .first()
+            .and_then(|b| b.as_paragraph())
+            .map(|p| p.id)
+            .unwrap_or(1);
+        let mut sorted: Vec<(i64, String)> = endnotes_map
+            .iter()
+            .filter_map(|(k, v)| k.parse::<i64>().ok().map(|n| (n, v.clone())))
+            .collect();
+        sorted.sort_by_key(|(n, _)| *n);
+        for (_, en_text) in sorted {
+            let id = doc.alloc_id();
+            doc.endnotes.push(Footnote {
+                id,
+                paragraph_id: first_pid,
+                text: en_text,
+            });
+        }
+    }
+
     // 6. Yorumlar (`word/comments.xml`) — gerçek paragraf çapalarına bağla
     if let Some(comments_xml) =
         read_zip_string_limited(&mut archive, "word/comments.xml", &mut total_decompressed)?
@@ -253,7 +298,7 @@ fn read_docx_from_reader<R: Read + Seek>(
     Ok(doc)
 }
 
-fn parse_footnotes_xml(xml: &str) -> HashMap<String, String> {
+fn parse_notes_xml(xml: &str, item_tag: &str) -> HashMap<String, String> {
     let mut map = HashMap::new();
     let mut reader = Reader::from_str(xml);
     let mut buf = Vec::new();
@@ -265,7 +310,7 @@ fn parse_footnotes_xml(xml: &str) -> HashMap<String, String> {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
                 let tag = local_name_str(e.name().as_ref());
-                if tag == "footnote" {
+                if tag == item_tag {
                     let fn_type = get_attr(&e, "type").unwrap_or_default();
                     let fn_id = get_attr(&e, "id").unwrap_or_default();
                     let is_special = fn_type == "separator"
@@ -308,7 +353,7 @@ fn parse_footnotes_xml(xml: &str) -> HashMap<String, String> {
                 let tag = local_name_str(e.name().as_ref());
                 if tag == "t" {
                     in_t = false;
-                } else if tag == "footnote" {
+                } else if tag == item_tag {
                     if let Some(id) = cur_id.take() {
                         let cleaned = cur_text.trim().to_string();
                         if !cleaned.is_empty() {
@@ -726,6 +771,7 @@ struct TableFrame {
     cur_cell: Option<TableCell>,
     cur_cell_vmerge_cont: bool,
     in_tcpr: bool,
+    grid_col_twips: Vec<f32>,
 }
 
 struct ParaFrame {
@@ -870,7 +916,9 @@ fn parse_document_xml(
     numbering_map: &HashMap<(String, u8), ListKind>,
     media_files: &HashMap<String, Vec<u8>>,
     footnotes_map: &HashMap<String, String>,
+    endnotes_map: &HashMap<String, String>,
     referenced_fn_ids: &mut Vec<(u64, String)>,
+    referenced_en_ids: &mut Vec<(u64, String)>,
     comment_anchors: &mut HashMap<String, u64>,
     doc: &mut Document,
 ) -> Result<(), IoError> {
@@ -929,11 +977,13 @@ fn parse_document_xml(
                                 show_borders: true,
                                 caption: String::new(),
                                 linked_grid_source: None,
+                                col_widths_pct: Vec::new(),
                             },
                             cur_row: None,
                             cur_cell: None,
                             cur_cell_vmerge_cont: false,
                             in_tcpr: false,
+                            grid_col_twips: Vec::new(),
                         });
                     }
                     "tr" => {
@@ -1182,6 +1232,37 @@ fn parse_document_xml(
                             pending_comment_ids.push(cid);
                         }
                     }
+                } else if tag == "p" {
+                    if let Some(cell) =
+                        table_stack.last_mut().and_then(|tf| tf.cur_cell.as_mut())
+                    {
+                        if !cell.text.is_empty() {
+                            cell.text.push('\n');
+                        }
+                    } else if cur_pf.is_none() && para_stack.is_empty() {
+                        let id = doc.alloc_id();
+                        for cid in pending_comment_ids.drain(..) {
+                            comment_anchors.entry(cid).or_insert(id);
+                        }
+                        let st = TextStyle::with_defaults(
+                            doc.default_font.clone(),
+                            doc.default_font_size,
+                        );
+                        let empty_para = Paragraph::with_text(id, "", st);
+                        if txbx_depth > 0 {
+                            deferred_txbx_blocks.push(Block::Paragraph(empty_para));
+                        } else {
+                            doc.blocks.push(Block::Paragraph(empty_para));
+                        }
+                    }
+                } else if tag == "gridCol" {
+                    if let Some(tf) = table_stack.last_mut() {
+                        if let Some(w_val) = parse_finite_f64(&e, "w") {
+                            if w_val > 10.0 {
+                                tf.grid_col_twips.push(w_val as f32);
+                            }
+                        }
+                    }
                 } else if tag == "tblHeader" {
                     if let Some(tf) = table_stack.last_mut() {
                         tf.table.header_row = true;
@@ -1224,6 +1305,26 @@ fn parse_document_xml(
                                 fn_st.superscript = true;
                                 fn_st.color = Some(ColorRgb::WORD_BLUE);
                                 pf.para.runs.push(TextRun::new(format!("[{}]", num), fn_st));
+                            }
+                        }
+                    } else if tag == "endnoteReference" {
+                        if let Some(en_id) = get_attr(&e, "id") {
+                            if endnotes_map.contains_key(&en_id) {
+                                if !pf.cur_run_text.is_empty() {
+                                    pf.para.runs.push(TextRun::new(
+                                        std::mem::take(&mut pf.cur_run_text),
+                                        pf.cur_run_style.clone(),
+                                    ));
+                                }
+                                referenced_en_ids.push((pf.para.id, en_id));
+                                let num = referenced_en_ids.len();
+                                let mut en_st = pf.para.primary_style();
+                                en_st.superscript = true;
+                                en_st.color = Some(ColorRgb::WORD_BLUE);
+                                pf.para.runs.push(TextRun::new(
+                                    format!("[{}]", anvilwrite_core::format_roman_lower(num)),
+                                    en_st,
+                                ));
                             }
                         }
                     } else if tag == "extent" {
@@ -1444,6 +1545,16 @@ fn parse_document_xml(
                                 for row in &mut tf.table.rows {
                                     if row.len() < max_cols {
                                         row.resize(max_cols, TableCell::default());
+                                    }
+                                }
+                                if tf.grid_col_twips.len() == max_cols && max_cols > 0 {
+                                    let sum: f32 = tf.grid_col_twips.iter().sum();
+                                    if sum > 10.0 && sum.is_finite() {
+                                        tf.table.col_widths_pct = tf
+                                            .grid_col_twips
+                                            .iter()
+                                            .map(|w| (*w / sum).max(0.03))
+                                            .collect();
                                     }
                                 }
                                 tf.table.sanitize_merges();

@@ -350,6 +350,19 @@ impl WordPalette {
         }
     }
 
+    /// Beyaz metinli dolgun safir düğmeler/seçimler için WCAG AA (>= 4.5:1) kontrast garantili vurgu dolgusu (`#2563EB` — 5.17:1).
+    pub fn solid_accent_bg(self) -> Color32 {
+        Color32::from_rgb(37, 99, 235)
+    }
+
+    pub fn solid_accent_hover_bg(self) -> Color32 {
+        Color32::from_rgb(29, 78, 216)
+    }
+
+    pub fn solid_accent_active_bg(self) -> Color32 {
+        Color32::from_rgb(30, 64, 175)
+    }
+
     /// Sapphire-tinted active pill fill (~15% accent).
     pub fn accent_pill_fill(self) -> Color32 {
         Color32::from_rgba_unmultiplied(
@@ -397,7 +410,7 @@ pub fn apply_word_theme(ctx: &egui::Context, mode: ThemeMode) {
     visuals.extreme_bg_color = pal.input_bg;
     visuals.faint_bg_color = pal.ribbon_outer_bg;
     // override_text_color kullanılmaz: açık temalarda seçili öğelerin (selectable_label/ComboBox) beyaz metnini ezmesin!
-    visuals.selection.bg_fill = pal.word_blue;
+    visuals.selection.bg_fill = pal.solid_accent_bg();
     visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
 
     visuals.window_corner_radius = CornerRadius::same(10);
@@ -537,19 +550,12 @@ fn draw_fluent_button(
     } else {
         match kind {
             FluentBtnKind::Primary => {
-                let (idle, hover, active) = if pal.dark {
-                    (
-                        Color32::from_rgb(59, 130, 246),
-                        Color32::from_rgb(79, 146, 250),
-                        Color32::from_rgb(37, 99, 235),
-                    )
-                } else {
-                    (
-                        Color32::from_rgb(37, 99, 235),
-                        Color32::from_rgb(29, 78, 216),
-                        Color32::from_rgb(30, 64, 175),
-                    )
-                };
+                // Hem koyu hem açık temada beyaz metin üzerinde WCAG AA (>= 5.17:1) kontrast sağlayan dolgun safir tonları!
+                let (idle, hover, active) = (
+                    pal.solid_accent_bg(),
+                    pal.solid_accent_hover_bg(),
+                    pal.solid_accent_active_bg(),
+                );
                 let f = if resp.is_pointer_button_down_on() {
                     active
                 } else if resp.hovered() {

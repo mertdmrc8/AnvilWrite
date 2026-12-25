@@ -781,7 +781,9 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                 if case_resp.clicked() {
                     toggle_popup(app, ActivePopup::CasePicker, case_resp.rect);
                 }
-                if mini_icon_btn(ui, pal, IconKind::ClearFormat, false, "Tüm Biçimlendirmeyi Temizle").clicked() {
+                if mini_icon_btn(ui, pal, IconKind::ClearFormat, false, "Tüm Biçimlendirmeyi Temizle").clicked()
+                    && app.guard_editable()
+                {
                     if let Some(Block::Paragraph(_)) = app.doc.blocks.get(app.active_block) {
                         app.snapshot_before_edit();
                         let df = app.doc.default_font.clone();
@@ -897,7 +899,9 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                 if mini_icon_btn(ui, pal, IconKind::NumberList, list_kind == ListKind::Numbered, "Numaralandırma").clicked() {
                     app.toggle_active_list(ListKind::Numbered);
                 }
-                if mini_icon_btn(ui, pal, IconKind::IndentDec, false, "Girintiyi Azalt").clicked() {
+                if mini_icon_btn(ui, pal, IconKind::IndentDec, false, "Girintiyi Azalt").clicked()
+                    && app.guard_editable()
+                {
                     if let Some(Block::Paragraph(_)) = app.doc.blocks.get(app.active_block) {
                         app.snapshot_before_edit();
                         if let Some(p) = app.doc.blocks[app.active_block].as_paragraph_mut() {
@@ -906,7 +910,9 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                         }
                     }
                 }
-                if mini_icon_btn(ui, pal, IconKind::IndentInc, false, "Girintiyi Artır").clicked() {
+                if mini_icon_btn(ui, pal, IconKind::IndentInc, false, "Girintiyi Artır").clicked()
+                    && app.guard_editable()
+                {
                     if let Some(Block::Paragraph(_)) = app.doc.blocks.get(app.active_block) {
                         app.snapshot_before_edit();
                         if let Some(p) = app.doc.blocks[app.active_block].as_paragraph_mut() {
@@ -986,7 +992,9 @@ fn draw_home_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                     .and_then(|b| b.as_paragraph())
                     .map(|p| p.border_bottom)
                     .unwrap_or(false);
-                if mini_icon_btn(ui, pal, IconKind::HorizontalRule, has_bdr, "Paragraf Alt Kenarlığı").clicked() {
+                if mini_icon_btn(ui, pal, IconKind::HorizontalRule, has_bdr, "Paragraf Alt Kenarlığı").clicked()
+                    && app.guard_editable()
+                {
                     if let Some(Block::Paragraph(_)) = app.doc.blocks.get(app.active_block) {
                         app.snapshot_before_edit();
                         if let Some(p) = app.doc.blocks[app.active_block].as_paragraph_mut() {
@@ -1119,6 +1127,7 @@ fn draw_insert_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             "Paragrafın ilk harfini büyük editoryal baş harf (Drop Cap) yap",
         )
         .clicked()
+            && app.guard_editable()
         {
             if let Some(Block::Paragraph(_)) = app.doc.blocks.get(app.active_block) {
                 app.snapshot_before_edit();
@@ -1177,7 +1186,9 @@ fn draw_insert_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
         }
     });
     ribbon_group(ui, pal, "Sayfalar", &mut rec, |ui| {
-        if big_btn(ui, pal, IconKind::Template, "Kapak", "Sayfası", false, "Belge başına kapak sayfası ekle").clicked() {
+        if big_btn(ui, pal, IconKind::Template, "Kapak", "Sayfası", false, "Belge başına kapak sayfası ekle").clicked()
+            && app.guard_editable()
+        {
             app.snapshot_before_edit();
             let title = app.doc.title.clone();
             let author = app.settings.author_name.clone();
@@ -1187,14 +1198,18 @@ fn draw_insert_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             app.scroll_to_block = Some(0);
             app.status_message = "Kapak sayfası belge başına eklendi.".to_string();
         }
-        if big_btn(ui, pal, IconKind::PageBreak, "Sayfa", "Sonu", false, "Yeni sayfa sonu ekle").clicked() {
+        if big_btn(ui, pal, IconKind::PageBreak, "Sayfa", "Sonu", false, "Yeni sayfa sonu ekle").clicked()
+            && app.guard_editable()
+        {
             app.snapshot_before_edit();
             let next = app.doc.insert_page_break_after(app.active_block);
             app.active_block = next;
             app.focus_block = Some(next);
             app.status_message = "Sayfa sonu eklendi.".to_string();
         }
-        if big_btn(ui, pal, IconKind::HorizontalRule, "Yatay", "Çizgi", false, "Yatay ayırıcı çizgi ekle").clicked() {
+        if big_btn(ui, pal, IconKind::HorizontalRule, "Yatay", "Çizgi", false, "Yatay ayırıcı çizgi ekle").clicked()
+            && app.guard_editable()
+        {
             app.snapshot_before_edit();
             let next = app.doc.insert_horizontal_rule_after(app.active_block);
             app.active_block = next;
@@ -1241,6 +1256,7 @@ fn draw_insert_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             "Altbilgide sayfa numarasını aç/kapat",
         )
         .clicked()
+            && app.guard_editable()
         {
             app.snapshot_before_edit();
             app.doc.page_setup.show_page_numbers = !app.doc.page_setup.show_page_numbers;
@@ -1401,7 +1417,9 @@ fn draw_design_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
         if pb_resp.clicked() {
             toggle_popup(app, ActivePopup::PageBorderPicker, pb_resp.rect);
         }
-        if big_btn(ui, pal, IconKind::Template, "Kapak", "Sayfası", false, "Belge başına kapak sayfası ekle").clicked() {
+        if big_btn(ui, pal, IconKind::Template, "Kapak", "Sayfası", false, "Belge başına kapak sayfası ekle").clicked()
+            && app.guard_editable()
+        {
             app.snapshot_before_edit();
             let title = app.doc.title.clone();
             let author = app.settings.author_name.clone();
@@ -1432,7 +1450,9 @@ fn draw_layout_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             toggle_popup(app, ActivePopup::MarginsPicker, m_resp.rect);
         }
         let o_lbl = format!("({})", app.doc.page_setup.orientation.label_tr());
-        if big_btn(ui, pal, IconKind::Orientation, "Yön", &o_lbl, false, "Dikey / Yatay sayfa yönü").clicked() {
+        if big_btn(ui, pal, IconKind::Orientation, "Yön", &o_lbl, false, "Dikey / Yatay sayfa yönü").clicked()
+            && app.guard_editable()
+        {
             app.snapshot_before_edit();
             app.doc.page_setup.orientation = match app.doc.page_setup.orientation {
                 Orientation::Portrait => Orientation::Landscape,
@@ -1449,6 +1469,7 @@ fn draw_layout_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
             "Sol sayfa kenarında satır / paragraf numaralarını göster",
         )
         .clicked()
+            && app.guard_editable()
         {
             app.snapshot_before_edit();
             app.doc.page_setup.show_line_numbers = !app.doc.page_setup.show_line_numbers;
@@ -1505,7 +1526,9 @@ fn draw_layout_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                         bold_font(11.0),
                         if active { pal.word_blue_bright } else { pal.text_primary },
                     );
-                    if resp.on_hover_text(format!("{} Sütunlu Canlı Düzen", cols)).clicked() {
+                    if resp.on_hover_text(format!("{} Sütunlu Canlı Düzen", cols)).clicked()
+                        && app.guard_editable()
+                    {
                         app.snapshot_before_edit();
                         app.doc.page_setup.columns = cols;
                         app.status_message = format!("Sayfa düzeni {} sütun olarak ayarlandı.", cols);
@@ -1536,6 +1559,7 @@ fn draw_layout_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                             .suffix(" mm"),
                     )
                     .changed()
+                    && app.guard_editable()
                 {
                     app.snapshot_before_edit();
                     app.doc.page_setup.column_gap_mm = gap.clamp(2.0, 30.0);
@@ -1578,7 +1602,7 @@ fn draw_layout_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
                         .changed();
                 });
             });
-            if changed {
+            if changed && app.guard_editable() {
                 app.snapshot_before_edit();
                 if let Some(pm) = app.doc.blocks[app.active_block].as_paragraph_mut() {
                     pm.indent_left_pt = indent_l;
@@ -1665,6 +1689,7 @@ fn draw_references_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalett
             "Başlık 1–4'ten gerçek sayfa numaralı İçindekiler tablosu üret veya güncelle",
         )
         .clicked()
+            && app.guard_editable()
         {
             app.snapshot_before_edit();
             let n = app.doc.insert_or_update_toc();
@@ -1683,6 +1708,7 @@ fn draw_references_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalett
             "Akademik otomatik başlık numaralandırmayı (1., 1.1., 1.1.1.) aç/kapat",
         )
         .clicked()
+            && app.guard_editable()
         {
             app.snapshot_before_edit();
             app.doc.auto_number_headings = !app.doc.auto_number_headings;
@@ -1738,12 +1764,16 @@ fn draw_references_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalett
         }
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
-            if small_row_btn(ui, pal, IconKind::Table, "Tablolar Listesi", false, 114.0, "Gerçek sayfa numaralı TABLOLAR LİSTESİ üret").clicked() {
+            if small_row_btn(ui, pal, IconKind::Table, "Tablolar Listesi", false, 114.0, "Gerçek sayfa numaralı TABLOLAR LİSTESİ üret").clicked()
+                && app.guard_editable()
+            {
                 app.snapshot_before_edit();
                 let n = app.doc.insert_or_update_list_of_tables();
                 app.status_message = format!("Tablolar Listesi güncellendi ({} tablo).", n);
             }
-            if small_row_btn(ui, pal, IconKind::Image, "Şekiller Dizini", false, 114.0, "Tıklanabilir ŞEKİLLER VE TABLOLAR DİZİNİ oluştur").clicked() {
+            if small_row_btn(ui, pal, IconKind::Image, "Şekiller Dizini", false, 114.0, "Tıklanabilir ŞEKİLLER VE TABLOLAR DİZİNİ oluştur").clicked()
+                && app.guard_editable()
+            {
                 app.snapshot_before_edit();
                 let insert_pos = app.active_block.min(app.doc.blocks.len());
                 let n = app.doc.generate_table_of_figures(insert_pos);
@@ -1778,6 +1808,7 @@ fn draw_references_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalett
             "Eklenen kaynaklardan APA 7 / IEEE uyumlu otomatik KAYNAKÇA oluştur veya güncelle",
         )
         .clicked()
+            && app.guard_editable()
         {
             app.snapshot_before_edit();
             let n = app.doc.insert_or_update_bibliography();
@@ -1805,6 +1836,7 @@ fn draw_references_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalett
             "APA 7 (Yazar, Yıl) ve IEEE [1] akademik atıf stilleri arasında geçiş yap",
         )
         .clicked()
+            && app.guard_editable()
         {
             app.snapshot_before_edit();
             let next_style = match app.doc.citation_style {
@@ -1926,12 +1958,16 @@ fn draw_review_ribbon(app: &mut AnvilWriteApp, ui: &mut Ui, pal: &WordPalette) {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(2.0, 4.0);
             ui.add_space(6.0);
-            if small_row_btn(ui, pal, IconKind::Save, "Tümünü Kabul Et", false, 128.0, "İzlenen tüm değişiklikleri onayla").clicked() {
+            if small_row_btn(ui, pal, IconKind::Save, "Tümünü Kabul Et", false, 128.0, "İzlenen tüm değişiklikleri onayla").clicked()
+                && app.guard_editable()
+            {
                 app.snapshot_before_edit();
                 app.doc.accept_all_tracked_changes();
                 app.status_message = "Tüm izlenen değişiklikler kabul edildi.".to_string();
             }
-            if small_row_btn(ui, pal, IconKind::Undo, "Tümünü Reddet", false, 128.0, "İzlenen tüm değişiklikleri geri al").clicked() {
+            if small_row_btn(ui, pal, IconKind::Undo, "Tümünü Reddet", false, 128.0, "İzlenen tüm değişiklikleri geri al").clicked()
+                && app.guard_editable()
+            {
                 app.snapshot_before_edit();
                 app.doc.reject_all_tracked_changes();
                 app.status_message = "Tüm izlenen değişiklikler geri alındı.".to_string();
@@ -2349,20 +2385,24 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         ui.label(egui::RichText::new("Paragraf Gölgelendirme").font(bold_font(11.5)));
                         ui.add_space(4.0);
                         if ui.button("Dolgu Yok").clicked() {
-                            if let Some(Block::Paragraph(_)) = app.doc.blocks.get(app.active_block) {
-                                app.snapshot_before_edit();
-                                if let Some(p) = app.doc.blocks[app.active_block].as_paragraph_mut() {
-                                    p.shading = None;
+                            if app.guard_editable() {
+                                if let Some(Block::Paragraph(_)) = app.doc.blocks.get(app.active_block) {
+                                    app.snapshot_before_edit();
+                                    if let Some(p) = app.doc.blocks[app.active_block].as_paragraph_mut() {
+                                        p.shading = None;
+                                    }
                                 }
                             }
                             close_now = true;
                         }
                         ui.add_space(4.0);
                         if let Some(col) = draw_color_grid(ui) {
-                            if let Some(Block::Paragraph(_)) = app.doc.blocks.get(app.active_block) {
-                                app.snapshot_before_edit();
-                                if let Some(p) = app.doc.blocks[app.active_block].as_paragraph_mut() {
-                                    p.shading = Some(col);
+                            if app.guard_editable() {
+                                if let Some(Block::Paragraph(_)) = app.doc.blocks.get(app.active_block) {
+                                    app.snapshot_before_edit();
+                                    if let Some(p) = app.doc.blocks[app.active_block].as_paragraph_mut() {
+                                        p.shading = Some(col);
+                                    }
                                 }
                             }
                             close_now = true;
@@ -2378,10 +2418,12 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             ("2.5", 2.5),
                         ] {
                             if ui.button(label).clicked() {
-                                if let Some(Block::Paragraph(_)) = app.doc.blocks.get(app.active_block) {
-                                    app.snapshot_before_edit();
-                                    if let Some(p) = app.doc.blocks[app.active_block].as_paragraph_mut() {
-                                        p.line_spacing = val;
+                                if app.guard_editable() {
+                                    if let Some(Block::Paragraph(_)) = app.doc.blocks.get(app.active_block) {
+                                        app.snapshot_before_edit();
+                                        if let Some(p) = app.doc.blocks[app.active_block].as_paragraph_mut() {
+                                            p.line_spacing = val;
+                                        }
                                     }
                                 }
                                 close_now = true;
@@ -2412,8 +2454,10 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             ("Geniş (2.54 / 5.08 cm)", PageMargins::wide()),
                         ] {
                             if ui.button(label).clicked() {
-                                app.snapshot_before_edit();
-                                app.doc.page_setup.margins = m;
+                                if app.guard_editable() {
+                                    app.snapshot_before_edit();
+                                    app.doc.page_setup.margins = m;
+                                }
                                 close_now = true;
                             }
                         }
@@ -2425,8 +2469,10 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                 .selectable_label(app.doc.page_setup.size == sz, sz.label_tr())
                                 .clicked()
                             {
-                                app.snapshot_before_edit();
-                                app.doc.page_setup.size = sz;
+                                if app.guard_editable() {
+                                    app.snapshot_before_edit();
+                                    app.doc.page_setup.size = sz;
+                                }
                                 close_now = true;
                             }
                         }
@@ -2491,11 +2537,13 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                 .color(if hover_rc.0 > 0 { pal.word_blue_bright } else { pal.text_muted }),
                         );
                         if let Some((r, c)) = clicked_rc {
-                            app.snapshot_before_edit();
-                            let tidx = app.doc.insert_table_after(app.active_block, r, c);
-                            app.active_block = tidx;
+                            if app.guard_editable() {
+                                app.snapshot_before_edit();
+                                let tidx = app.doc.insert_table_after(app.active_block, r, c);
+                                app.active_block = tidx;
+                                app.status_message = format!("{}×{} tablo eklendi.", r, c);
+                            }
                             close_now = true;
-                            app.status_message = format!("{}×{} tablo eklendi.", r, c);
                         }
                         ui.separator();
                         if small_row_btn(
@@ -2549,14 +2597,18 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                         ui.label(egui::RichText::new("Sayfa Arka Plan Rengi").font(bold_font(11.5)));
                         ui.add_space(4.0);
                         if ui.button("Varsayılan (Beyaz)").clicked() {
-                            app.snapshot_before_edit();
-                            app.doc.page_setup.page_color = None;
+                            if app.guard_editable() {
+                                app.snapshot_before_edit();
+                                app.doc.page_setup.page_color = None;
+                            }
                             close_now = true;
                         }
                         ui.add_space(4.0);
                         if let Some(col) = draw_color_grid(ui) {
-                            app.snapshot_before_edit();
-                            app.doc.page_setup.page_color = Some(col);
+                            if app.guard_editable() {
+                                app.snapshot_before_edit();
+                                app.doc.page_setup.page_color = Some(col);
+                            }
                             close_now = true;
                         }
                     }
@@ -2572,18 +2624,22 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                 .selectable_label(app.doc.page_setup.page_border == st, st.label_tr())
                                 .clicked()
                             {
-                                app.snapshot_before_edit();
-                                app.doc.page_setup.page_border = st;
+                                if app.guard_editable() {
+                                    app.snapshot_before_edit();
+                                    app.doc.page_setup.page_border = st;
+                                }
                                 close_now = true;
                             }
                         }
                         ui.separator();
                         ui.label(egui::RichText::new("Kenarlık Rengi").font(regular_font(10.5)));
                         if let Some(col) = draw_color_grid(ui) {
-                            app.snapshot_before_edit();
-                            app.doc.page_setup.page_border_color = col;
-                            if app.doc.page_setup.page_border == PageBorderStyle::None {
-                                app.doc.page_setup.page_border = PageBorderStyle::Thin;
+                            if app.guard_editable() {
+                                app.snapshot_before_edit();
+                                app.doc.page_setup.page_border_color = col;
+                                if app.doc.page_setup.page_border == PageBorderStyle::None {
+                                    app.doc.page_setup.page_border = PageBorderStyle::Thin;
+                                }
                             }
                             close_now = true;
                         }
@@ -2666,16 +2722,18 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                 pal.text_muted,
                             );
                             if resp.clicked() {
-                                app.snapshot_before_edit();
-                                app.doc.default_font = font.to_string();
-                                for b in &mut app.doc.blocks {
-                                    if let Block::Paragraph(p) = b {
-                                        if p.style != ParagraphStyle::Code {
-                                            p.apply_style_all(|st| st.font_family = font.to_string());
+                                if app.guard_editable() {
+                                    app.snapshot_before_edit();
+                                    app.doc.default_font = font.to_string();
+                                    for b in &mut app.doc.blocks {
+                                        if let Block::Paragraph(p) = b {
+                                            if p.style != ParagraphStyle::Code {
+                                                p.apply_style_all(|st| st.font_family = font.to_string());
+                                            }
                                         }
                                     }
+                                    app.status_message = format!("Belge yazı tipi seti uygulandı: {}", font);
                                 }
-                                app.status_message = format!("Belge yazı tipi seti uygulandı: {}", font);
                                 close_now = true;
                             }
                         }
@@ -2804,12 +2862,14 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                             if crate::theme::fluent_secondary_btn(ui, &pal, "Biçimlendirmeyi Temizle")
                                 .clicked()
                             {
-                                if let Some(Block::Paragraph(_)) = app.doc.blocks.get(app.active_block) {
-                                    app.snapshot_before_edit();
-                                    let df = app.doc.default_font.clone();
-                                    let ds = app.doc.default_font_size;
-                                    if let Some(p) = app.doc.blocks[app.active_block].as_paragraph_mut() {
-                                        p.clear_formatting(&df, ds);
+                                if app.guard_editable() {
+                                    if let Some(Block::Paragraph(_)) = app.doc.blocks.get(app.active_block) {
+                                        app.snapshot_before_edit();
+                                        let df = app.doc.default_font.clone();
+                                        let ds = app.doc.default_font_size;
+                                        if let Some(p) = app.doc.blocks[app.active_block].as_paragraph_mut() {
+                                            p.clear_formatting(&df, ds);
+                                        }
                                     }
                                 }
                                 close_now = true;
@@ -2845,15 +2905,17 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                 pal.text_primary,
                             );
                             if resp.clicked() {
-                                app.snapshot_before_edit();
-                                let next = app.doc.insert_callout_after(
-                                    app.active_block,
-                                    kind,
-                                    kind.label_tr(),
-                                    "Buraya vurgulu bilgi veya açıklama metninizi yazabilirsiniz.",
-                                );
-                                app.active_block = next;
-                                app.status_message = format!("{} eklendi.", kind.label_tr());
+                                if app.guard_editable() {
+                                    app.snapshot_before_edit();
+                                    let next = app.doc.insert_callout_after(
+                                        app.active_block,
+                                        kind,
+                                        kind.label_tr(),
+                                        "Buraya vurgulu bilgi veya açıklama metninizi yazabilirsiniz.",
+                                    );
+                                    app.active_block = next;
+                                    app.status_message = format!("{} eklendi.", kind.label_tr());
+                                }
                                 close_now = true;
                             }
                         }
@@ -2870,10 +2932,12 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                 )
                                 .clicked()
                             {
-                                app.snapshot_before_edit();
-                                let next = app.doc.insert_chart_after(app.active_block, kind);
-                                app.active_block = next;
-                                app.status_message = format!("{} eklendi.", kind.label_tr());
+                                if app.guard_editable() {
+                                    app.snapshot_before_edit();
+                                    let next = app.doc.insert_chart_after(app.active_block, kind);
+                                    app.active_block = next;
+                                    app.status_message = format!("{} eklendi.", kind.label_tr());
+                                }
                                 close_now = true;
                             }
                         }
@@ -2896,14 +2960,16 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                     ),
                                 );
                                 if resp.clicked() {
-                                    app.snapshot_before_edit();
-                                    let next = app.doc.insert_equation_after(
-                                        app.active_block,
-                                        *latex,
-                                        *title,
-                                    );
-                                    app.active_block = next;
-                                    app.status_message = format!("Denklem eklendi: {}", title);
+                                    if app.guard_editable() {
+                                        app.snapshot_before_edit();
+                                        let next = app.doc.insert_equation_after(
+                                            app.active_block,
+                                            *latex,
+                                            *title,
+                                        );
+                                        app.active_block = next;
+                                        app.status_message = format!("Denklem eklendi: {}", title);
+                                    }
                                     close_now = true;
                                 }
                             }
@@ -2996,10 +3062,12 @@ pub fn draw_active_popup(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                                 pal.text_primary,
                             );
                             if resp.clicked() {
-                                app.snapshot_before_edit();
-                                let next = app.doc.insert_shape_after(app.active_block, kind);
-                                app.active_block = next;
-                                app.status_message = format!("{} eklendi.", kind.label_tr());
+                                if app.guard_editable() {
+                                    app.snapshot_before_edit();
+                                    let next = app.doc.insert_shape_after(app.active_block, kind);
+                                    app.active_block = next;
+                                    app.status_message = format!("{} eklendi.", kind.label_tr());
+                                }
                                 close_now = true;
                             }
                         }

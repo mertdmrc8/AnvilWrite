@@ -147,14 +147,17 @@ pub fn write_rtf(doc: &Document, path: &Path) -> Result<(), IoError> {
 /// `.rtf` dosyasını okuyarak biçimlendirilmiş `Document` yapısına dönüştürür.
 pub fn read_rtf(path: &Path) -> Result<Document, IoError> {
     let raw = fs::read(path)?;
-    let src = WINDOWS_1254.decode(&raw).0.into_owned();
     let title = path
         .file_stem()
         .and_then(|s| s.to_str())
-        .unwrap_or("Belge")
-        .to_string();
+        .unwrap_or("Belge");
+    Ok(parse_rtf_bytes(&raw, title))
+}
 
-    let mut doc = Document::new_blank(&title, "Calibri", 11.0);
+/// Ham RTF bayt dizisini (ör. Windows Pano `CF_RTF`) doğrudan biçimlendirilmiş `Document`'a dönüştürür.
+pub fn parse_rtf_bytes(raw: &[u8], title: &str) -> Document {
+    let src = WINDOWS_1254.decode(raw).0.into_owned();
+    let mut doc = Document::new_blank(title, "Calibri", 11.0);
     doc.blocks.clear();
 
     #[derive(Clone)]
@@ -448,7 +451,7 @@ pub fn read_rtf(path: &Path) -> Result<Document, IoError> {
     if doc.blocks.is_empty() {
         doc.push_paragraph("", ParagraphStyle::Normal);
     }
-    Ok(doc)
+    doc
 }
 
 fn push_rtf_escaped(out: &mut String, text: &str) {

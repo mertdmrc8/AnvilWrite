@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "anvilwrite-app"
-version = "3.11.1"
+version = "3.12.0"
 dependencies = [
  "anvilwrite-core",
  "anvilwrite-io",
@@ -88,17 +88,18 @@ dependencies = [
 
 [[package]]
 name = "anvilwrite-core"
-version = "3.11.1"
+version = "3.12.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "anvilwrite-io"
-version = "3.11.1"
+version = "3.12.0"
 dependencies = [
  "anvilwrite-core",
  "encoding_rs",
+ "flate2",
  "image",
  "itoa",
  "memory-stats",
@@ -107,6 +108,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "ttf-parser",
  "zip",
 ]
 

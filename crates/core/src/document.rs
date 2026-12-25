@@ -548,6 +548,9 @@ pub struct TableBlock {
     pub caption: String,
     #[serde(default)]
     pub linked_grid_source: Option<LinkedGridSource>,
+    /// Sütun genişlik yüzdeleri (toplamı 1.0 olacak şekilde normalize edilir; boşsa eşit dağıtılır).
+    #[serde(default)]
+    pub col_widths_pct: Vec<f32>,
 }
 
 impl TableBlock {
@@ -574,11 +577,55 @@ impl TableBlock {
             show_borders: true,
             caption: String::new(),
             linked_grid_source: None,
+            col_widths_pct: Vec::new(),
         }
     }
 
     pub fn col_count(&self) -> usize {
         self.rows.iter().map(|r| r.len()).max().unwrap_or(0)
+    }
+
+    /// Sütun sayısına tam uyan ve toplamı 1.0 olan normalize sütun genişliği ağırlıkları döndürür.
+    pub fn normalized_col_widths(&self) -> Vec<f32> {
+        let cols = self.col_count().max(1);
+        if self.col_widths_pct.len() == cols
+            && self
+                .col_widths_pct
+                .iter()
+                .all(|w| w.is_finite() && *w > 0.01)
+        {
+            let sum: f32 = self.col_widths_pct.iter().sum();
+            if sum > 0.01 && sum.is_finite() {
+                return self.col_widths_pct.iter().map(|w| *w / sum).collect();
+            }
+        }
+        vec![1.0 / cols as f32; cols]
+    }
+
+    /// `left_col` ve `left_col + 1` sütunları arasındaki ayırıcıyı `delta_pct` kadar kaydırır.
+    pub fn adjust_col_divider(&mut self, left_col: usize, delta_pct: f32) -> bool {
+        let cols = self.col_count();
+        if cols < 2 || left_col + 1 >= cols || !delta_pct.is_finite() || delta_pct.abs() < 1e-5 {
+            return false;
+        }
+        let mut w = self.normalized_col_widths();
+        let min_w = (0.08_f32).min(0.6 / cols as f32).max(0.03);
+        let pair_sum = w[left_col] + w[left_col + 1];
+        let new_left = (w[left_col] + delta_pct).clamp(min_w, (pair_sum - min_w).max(min_w));
+        let new_right = (pair_sum - new_left).max(min_w);
+        if (new_left - w[left_col]).abs() < 1e-5 {
+            return false;
+        }
+        w[left_col] = new_left;
+        w[left_col + 1] = new_right;
+        let total: f32 = w.iter().sum();
+        if total > 0.0 {
+            for x in &mut w {
+                *x /= total;
+            }
+        }
+        self.col_widths_pct = w;
+        true
     }
 
     pub fn add_row(&mut self) {
@@ -640,6 +687,12 @@ impl TableBlock {
         if self.col_count() >= 20 {
             return;
         }
+        let had_custom = !self.col_widths_pct.is_empty();
+        let prev_w = if had_custom {
+            self.normalized_col_widths()
+        } else {
+            Vec::new()
+        };
         for (r_idx, row) in self.rows.iter_mut().enumerate() {
             let mut cell = TableCell::default();
             if r_idx == 0 && self.header_row {
@@ -648,12 +701,23 @@ impl TableBlock {
             }
             row.push(cell);
         }
+        if had_custom {
+            let new_cols = self.col_count().max(1);
+            let share = 1.0 / new_cols as f32;
+            let mut next: Vec<f32> = prev_w.into_iter().map(|x| x * (1.0 - share)).collect();
+            next.push(share);
+            self.col_widths_pct = next;
+        }
     }
 
     pub fn remove_last_col(&mut self) {
         if self.col_count() > 1 {
             for row in &mut self.rows {
                 row.pop();
+            }
+            if !self.col_widths_pct.is_empty() {
+                self.col_widths_pct.pop();
+                self.col_widths_pct = self.normalized_col_widths();
             }
             self.sanitize_merges();
         }
@@ -699,6 +763,10 @@ impl TableBlock {
                 if idx < row.len() {
                     row.remove(idx);
                 }
+            }
+            if idx < self.col_widths_pct.len() {
+                self.col_widths_pct.remove(idx);
+                self.col_widths_pct = self.normalized_col_widths();
             }
             self.sanitize_merges();
         }
@@ -1880,7 +1948,43 @@ impl Document {
 
         let insert_at = (after_idx + 1).min(self.blocks.len());
         self.blocks.insert(insert_at, Block::Paragraph(p));
+        self.shift_indices_on_insert(insert_at, 1);
         insert_at
+    }
+
+    /// Blok ekleme/silme işlemlerinde yer işareti (`bookmarks`) ve izlenen değişiklik (`tracked_changes`)
+    /// blok indekslerinin kaymasını önler.
+    fn shift_indices_on_insert(&mut self, insert_at: usize, count: usize) {
+        if count == 0 {
+            return;
+        }
+        for b in &mut self.bookmarks {
+            if b.block_index >= insert_at {
+                b.block_index += count;
+            }
+        }
+        for tc in &mut self.tracked_changes {
+            if tc.block_index >= insert_at {
+                tc.block_index += count;
+            }
+        }
+    }
+
+    fn remap_indices_on_splice(&mut self, start: usize, removed_len: usize, inserted_len: usize) {
+        let end = start + removed_len;
+        let delta = inserted_len as isize - removed_len as isize;
+        self.bookmarks.retain(|b| b.block_index < start || b.block_index >= end);
+        for b in &mut self.bookmarks {
+            if b.block_index >= end {
+                b.block_index = (b.block_index as isize + delta).max(0) as usize;
+            }
+        }
+        self.tracked_changes.retain(|tc| tc.block_index < start || tc.block_index >= end);
+        for tc in &mut self.tracked_changes {
+            if tc.block_index >= end {
+                tc.block_index = (tc.block_index as isize + delta).max(0) as usize;
+            }
+        }
     }
 
     /// `idx` konumundaki bloğu güvenle siler; belge asla boş kalmaz.
@@ -1961,6 +2065,23 @@ impl Document {
                     c.paragraph_id = prev_id;
                 }
             }
+            for tc in &mut self.tracked_changes {
+                if tc.paragraph_id == removed_id {
+                    tc.paragraph_id = prev_id;
+                    tc.block_index = idx - 1;
+                } else if tc.block_index == idx {
+                    tc.block_index = idx - 1;
+                } else if tc.block_index > idx {
+                    tc.block_index -= 1;
+                }
+            }
+        }
+        for b in &mut self.bookmarks {
+            if b.block_index == idx {
+                b.block_index = idx - 1;
+            } else if b.block_index > idx {
+                b.block_index -= 1;
+            }
         }
         Some(idx - 1)
     }
@@ -1969,6 +2090,7 @@ impl Document {
     pub fn insert_page_break_after(&mut self, after_idx: usize) -> usize {
         let insert_at = (after_idx + 1).min(self.blocks.len());
         self.blocks.insert(insert_at, Block::PageBreak);
+        self.shift_indices_on_insert(insert_at, 1);
         let p_idx = self.insert_paragraph_after(insert_at, false);
         p_idx
     }
@@ -1977,6 +2099,7 @@ impl Document {
     pub fn insert_horizontal_rule_after(&mut self, after_idx: usize) -> usize {
         let insert_at = (after_idx + 1).min(self.blocks.len());
         self.blocks.insert(insert_at, Block::HorizontalRule);
+        self.shift_indices_on_insert(insert_at, 1);
         self.insert_paragraph_after(insert_at, false)
     }
 
@@ -1986,6 +2109,7 @@ impl Document {
         let insert_at = (after_idx + 1).min(self.blocks.len());
         self.blocks
             .insert(insert_at, Block::Table(TableBlock::new(id, rows, cols)));
+        self.shift_indices_on_insert(insert_at, 1);
         // Tablodan sonra yazmaya devam edilebilmesi için takip eden paragraf garantile
         if insert_at + 1 == self.blocks.len() {
             self.insert_paragraph_after(insert_at, false);
@@ -2009,6 +2133,7 @@ impl Document {
         };
         let insert_at = block_idx + 1;
         self.blocks.insert(insert_at, Block::Paragraph(next_p));
+        self.shift_indices_on_insert(insert_at, 1);
         insert_at
     }
 
@@ -2032,6 +2157,7 @@ impl Document {
                 alignment: Alignment::Left,
             }),
         );
+        self.shift_indices_on_insert(insert_at, 1);
         if insert_at + 1 == self.blocks.len() {
             self.insert_paragraph_after(insert_at, false);
         }
@@ -2043,6 +2169,7 @@ impl Document {
         let id = self.alloc_id();
         let insert_at = (after_idx + 1).min(self.blocks.len());
         self.blocks.insert(insert_at, Block::Chart(ChartBlock::sample(id, kind)));
+        self.shift_indices_on_insert(insert_at, 1);
         if insert_at + 1 == self.blocks.len() {
             self.insert_paragraph_after(insert_at, false);
         }
@@ -2055,6 +2182,7 @@ impl Document {
         let insert_at = (after_idx + 1).min(self.blocks.len());
         self.blocks
             .insert(insert_at, Block::Shape(ShapeBlock::sample(id, kind)));
+        self.shift_indices_on_insert(insert_at, 1);
         if insert_at + 1 == self.blocks.len() {
             self.insert_paragraph_after(insert_at, false);
         }
@@ -2079,6 +2207,7 @@ impl Document {
                 display_centered: true,
             }),
         );
+        self.shift_indices_on_insert(insert_at, 1);
         if insert_at + 1 == self.blocks.len() {
             self.insert_paragraph_after(insert_at, false);
         }
@@ -2513,8 +2642,11 @@ impl Document {
             show_borders: true,
             caption: String::new(),
             linked_grid_source: None,
+            col_widths_pct: Vec::new(),
         };
+        let removed_len = range_end.saturating_sub(block_idx);
         self.blocks.splice(block_idx..range_end, std::iter::once(Block::Table(tbl)));
+        self.remap_indices_on_splice(block_idx, removed_len, 1);
         true
     }
 
@@ -2542,7 +2674,9 @@ impl Document {
             }
             new_blocks.push(Block::Paragraph(Paragraph::with_text(pid, line, st)));
         }
+        let inserted_len = new_blocks.len();
         self.blocks.splice(block_idx..=block_idx, new_blocks);
+        self.remap_indices_on_splice(block_idx, 1, inserted_len);
         true
     }
 
@@ -2801,6 +2935,186 @@ impl Document {
         updated_refs
     }
 
+    /// Belgedeki İçindekiler, Şekiller/Tablolar Dizinleri, Kaynakça ve Çapraz Başvuruların
+    /// güncel belgeden sapıp sapmadığını denetler (Akıllı F9 Alan Güncelleme Şeridi için).
+    pub fn detect_stale_fields(&self) -> StaleFieldsReport {
+        let mut rep = StaleFieldsReport::default();
+
+        // 1. İçindekiler Tablosu (TOC) mevcutsa başlıklarla ve sayfa numaralarıyla karşılaştır
+        if let Some(toc_start) = self.blocks.iter().position(|b| {
+            b.as_paragraph()
+                .map(|p| {
+                    let norm = p.plain_text().trim().to_lowercase().replace("i\u{307}", "i");
+                    norm == "içindekiler" || norm == "table of contents"
+                })
+                .unwrap_or(false)
+        }) {
+            let mut existing: Vec<(String, String)> = Vec::new();
+            let mut i = toc_start + 1;
+            while i < self.blocks.len() {
+                if let Some(p) = self.blocks[i].as_paragraph() {
+                    if let Some((t, pg)) = p.parse_toc_entry() {
+                        existing.push((t, pg));
+                        i += 1;
+                        continue;
+                    } else if p.shading == Some(ColorRgb::new(244, 247, 252))
+                        || p.plain_text().trim().starts_with("(Belgede henüz Başlık")
+                    {
+                        i += 1;
+                        continue;
+                    }
+                }
+                break;
+            }
+            let expected: Vec<(String, String)> = self
+                .heading_outline()
+                .into_iter()
+                .map(|h| (h.text, h.page_number.to_string()))
+                .collect();
+            if existing != expected {
+                rep.stale_toc = true;
+            }
+        }
+
+        // 2. Şekiller ve Tablolar Dizini mevcutsa beklenen öğelerle karşılaştır
+        if let Some(tof_start) = self.blocks.iter().position(|b| {
+            b.as_paragraph()
+                .map(|p| normalize_tr_heading(&p.plain_text()) == "şekiller ve tablolar dizini")
+                .unwrap_or(false)
+        }) {
+            let mut existing: Vec<(String, String)> = Vec::new();
+            let mut i = tof_start + 1;
+            while i < self.blocks.len() {
+                if let Some(p) = self.blocks[i].as_paragraph() {
+                    if let Some((t, pg)) = p.parse_toc_entry() {
+                        existing.push((t, pg));
+                        i += 1;
+                        continue;
+                    } else if p.shading == Some(ColorRgb::new(244, 247, 252))
+                        || p.plain_text()
+                            .trim()
+                            .starts_with("(Belgede henüz şekil, grafik veya tablo")
+                    {
+                        i += 1;
+                        continue;
+                    }
+                }
+                break;
+            }
+            let expected: Vec<(String, String)> = self
+                .collect_figures_and_tables_entries()
+                .into_iter()
+                .map(|(lbl, _, pg)| (lbl, pg.to_string()))
+                .collect();
+            if existing != expected {
+                rep.stale_tof = true;
+            }
+        }
+
+        // 3. Tablolar Listesi mevcutsa karşılaştır
+        if let Some(lot_start) = self.blocks.iter().position(|b| {
+            b.as_paragraph()
+                .map(|p| p.plain_text().trim().eq_ignore_ascii_case("TABLOLAR LİSTESİ"))
+                .unwrap_or(false)
+        }) {
+            let mut existing = Vec::new();
+            let mut i = lot_start + 1;
+            while i < self.blocks.len() {
+                if let Some(p) = self.blocks[i].as_paragraph() {
+                    if p.shading == Some(ColorRgb::new(244, 247, 252)) {
+                        let txt = p.plain_text();
+                        if !txt.trim().starts_with("(Belgede henüz") {
+                            existing.push(txt);
+                        }
+                        i += 1;
+                        continue;
+                    }
+                }
+                break;
+            }
+            let (page_map, _) = self.compute_block_page_map();
+            let mut expected = Vec::new();
+            for (idx, b) in self.blocks.iter().enumerate() {
+                if let Block::Table(t) = b {
+                    let lbl = if t.caption.trim().is_empty() {
+                        format!("Tablo {} ({}×{})", expected.len() + 1, t.rows.len(), t.col_count())
+                    } else {
+                        t.caption.trim().to_string()
+                    };
+                    expected.push(format!(
+                        "{}  ············  Sayfa {}",
+                        lbl,
+                        page_map.get(idx).copied().unwrap_or(1)
+                    ));
+                }
+            }
+            if existing != expected {
+                rep.stale_lot = true;
+            }
+        }
+
+        // 4. Çapraz başvurular: herhangi bir kayıtlı başvurunun hedef numarası kaydıysa
+        for cr in &self.cross_refs {
+            if let Some(next) = self.compute_cross_ref_display(cr.target_block_id, cr.kind) {
+                if next != cr.display_text {
+                    rep.stale_cross_refs += 1;
+                }
+            }
+        }
+
+        rep
+    }
+
+    /// Belgede mevcut olan tüm dinamik alanları (Şekiller/Tablolar Dizini, Tablolar Listesi,
+    /// Çapraz Başvurular, Kaynakça ve İçindekiler) tek komutta (F9) günceller.
+    pub fn update_all_fields(&mut self) -> usize {
+        let mut updated = 0usize;
+        updated += self.refresh_cross_references();
+        if let Some(tof_pos) = self.blocks.iter().position(|b| {
+            b.as_paragraph()
+                .map(|p| normalize_tr_heading(&p.plain_text()) == "şekiller ve tablolar dizini")
+                .unwrap_or(false)
+        }) {
+            updated += self.generate_table_of_figures(tof_pos).max(1);
+        }
+        if self.blocks.iter().any(|b| {
+            b.as_paragraph()
+                .map(|p| p.plain_text().trim().eq_ignore_ascii_case("TABLOLAR LİSTESİ"))
+                .unwrap_or(false)
+        }) {
+            updated += self.insert_or_update_list_of_tables().max(1);
+        }
+        if !self.sources.is_empty()
+            && self.blocks.iter().any(|b| {
+                b.as_paragraph()
+                    .map(|p| {
+                        let low = p
+                            .plain_text()
+                            .trim()
+                            .replace('İ', "i")
+                            .replace('I', "ı")
+                            .to_lowercase();
+                        low == "kaynakça" || low == "references"
+                    })
+                    .unwrap_or(false)
+            })
+        {
+            updated += self.insert_or_update_bibliography().max(1);
+        }
+        // İçindekiler en son güncellenir ki tüm alt dizinlerin güncel başlık ve sayfa numaralarını yansıtsın!
+        if self.blocks.iter().any(|b| {
+            b.as_paragraph()
+                .map(|p| {
+                    let norm = p.plain_text().trim().to_lowercase().replace("i\u{307}", "i");
+                    norm == "içindekiler" || norm == "table of contents"
+                })
+                .unwrap_or(false)
+        }) {
+            updated += self.insert_or_update_toc().max(1);
+        }
+        updated
+    }
+
     fn remove_generated_list_section(&mut self, header_title: &str) {
         if let Some(start) = self.blocks.iter().position(|b| {
             b.as_paragraph()
@@ -2879,6 +3193,7 @@ impl Document {
             opacity: 1.0,
         };
         self.blocks.insert(insert_at, Block::Image(img));
+        self.shift_indices_on_insert(insert_at, 1);
         if insert_at + 1 == self.blocks.len() {
             self.insert_paragraph_after(insert_at, false);
         }
@@ -3215,9 +3530,11 @@ impl Document {
         cover_blocks.push(Block::Paragraph(au));
         cover_blocks.push(Block::PageBreak);
 
+        let cover_len = cover_blocks.len();
         for (i, b) in cover_blocks.into_iter().enumerate() {
             self.blocks.insert(i, b);
         }
+        self.shift_indices_on_insert(0, cover_len);
     }
 
     /// Başlık 1–4 yapısından GERÇEK iki-geçişli sayfa numaralı Otomatik İçindekiler Tablosu (TOC) üretir / günceller.
@@ -3555,7 +3872,7 @@ impl Document {
 
         let mut ordered = self.sources.clone();
         if self.citation_style == CitationStyle::Apa7 {
-            ordered.sort_by(|a, b| a.author.to_lowercase().cmp(&b.author.to_lowercase()));
+            ordered.sort_by(|a, b| turkish_sort_key(&a.author).cmp(&turkish_sort_key(&b.author)));
         }
         let count = ordered.len();
         for (i, src) in ordered.iter().enumerate() {
@@ -4193,7 +4510,11 @@ impl Document {
         for block in &self.blocks {
             match block {
                 Block::Paragraph(p) => {
-                    let is_collapsible_empty = p.plain_text().trim().is_empty()
+                    let has_attached_note = self.comments.iter().any(|c| c.paragraph_id == p.id)
+                        || self.footnotes.iter().any(|f| f.paragraph_id == p.id)
+                        || self.endnotes.iter().any(|e| e.paragraph_id == p.id);
+                    let is_collapsible_empty = !has_attached_note
+                        && p.plain_text().trim().is_empty()
                         && !p.page_break_before
                         && !p.column_break_before
                         && p.list_kind == ListKind::None
@@ -4380,15 +4701,21 @@ impl Document {
             p.merge_adjacent_runs();
         }
 
-        // Ardışık gereksiz boş paragrafları en fazla 1'e indirge
+        // Ardışık gereksiz boş paragrafları en fazla 1'e indirge (yorum/dipnot/sonnot taşıyanları koru,
+        // yer işareti ve izlenen değişiklik indekslerini kaymasız eşle!).
         if opts.fix_consecutive_empty_paragraphs && self.blocks.len() > 1 {
             let mut kept: Vec<Block> = Vec::with_capacity(self.blocks.len());
+            let mut old_to_new: Vec<Option<usize>> = Vec::with_capacity(self.blocks.len());
             let mut empty_run = 0usize;
             for block in self.blocks.drain(..) {
                 let is_collapsible_empty = block
                     .as_paragraph()
                     .map(|p| {
-                        p.plain_text().trim().is_empty()
+                        let has_attached_note = self.comments.iter().any(|c| c.paragraph_id == p.id)
+                            || self.footnotes.iter().any(|f| f.paragraph_id == p.id)
+                            || self.endnotes.iter().any(|e| e.paragraph_id == p.id);
+                        !has_attached_note
+                            && p.plain_text().trim().is_empty()
                             && !p.page_break_before
                             && !p.column_break_before
                             && p.list_kind == ListKind::None
@@ -4399,15 +4726,34 @@ impl Document {
                     empty_run += 1;
                     if empty_run > 1 {
                         total_fixes += 1;
+                        old_to_new.push(None);
                         continue;
                     }
                 } else {
                     empty_run = 0;
                 }
+                let new_idx = kept.len();
+                old_to_new.push(Some(new_idx));
                 kept.push(block);
             }
             self.blocks = kept;
             self.ensure_non_empty();
+            let last_valid = self.blocks.len().saturating_sub(1);
+            self.bookmarks.retain_mut(|bm| {
+                if let Some(&Some(ni)) = old_to_new.get(bm.block_index) {
+                    bm.block_index = ni;
+                    true
+                } else {
+                    false
+                }
+            });
+            for tc in &mut self.tracked_changes {
+                if let Some(&Some(ni)) = old_to_new.get(tc.block_index) {
+                    tc.block_index = ni;
+                } else {
+                    tc.block_index = tc.block_index.min(last_valid);
+                }
+            }
         }
 
         total_fixes
@@ -4509,7 +4855,10 @@ impl UndoHistory {
 
     /// Değişiklik öncesi belge anlık görüntüsünü kaydeder.
     pub fn push(&mut self, snapshot: Document) {
-        if self.undo_stack.last() == Some(&snapshot) {
+        if self.undo_stack.last() == Some(&snapshot)
+            && self.redo_stack.is_empty()
+            && !self.is_at_saved_state()
+        {
             return;
         }
         if self.undo_stack.len() >= self.max_depth {
@@ -4736,7 +5085,7 @@ fn split_delimited_row(line: &str, delim: char) -> Vec<String> {
 }
 
 /// Türkçe alfabe sırasına (`a b c ç d e f g ğ h ı i j k l m n o ö p r s ş t u ü v y z`) duyarlı sıralama anahtarı.
-fn turkish_sort_key(s: &str) -> Vec<u32> {
+pub fn turkish_sort_key(s: &str) -> Vec<u32> {
     let mut key = Vec::with_capacity(s.len());
     for c in s.chars() {
         let lc = match c {
@@ -4787,6 +5136,38 @@ fn turkish_sort_key(s: &str) -> Vec<u32> {
         key.push(rank);
     }
     key
+}
+
+/// Akıllı F9 Alan Güncelleme Şeridi için eskimiş dinamik alan raporu.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StaleFieldsReport {
+    pub stale_toc: bool,
+    pub stale_tof: bool,
+    pub stale_lot: bool,
+    pub stale_cross_refs: usize,
+}
+
+impl StaleFieldsReport {
+    pub fn any(&self) -> bool {
+        self.stale_toc || self.stale_tof || self.stale_lot || self.stale_cross_refs > 0
+    }
+
+    pub fn summary_tr(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if self.stale_toc {
+            parts.push("İçindekiler".to_string());
+        }
+        if self.stale_tof {
+            parts.push("Şekiller/Tablolar Dizini".to_string());
+        }
+        if self.stale_lot {
+            parts.push("Tablolar Listesi".to_string());
+        }
+        if self.stale_cross_refs > 0 {
+            parts.push(format!("{} Çapraz Başvuru", self.stale_cross_refs));
+        }
+        parts.join(", ")
+    }
 }
 
 /// APA 7 / YÖK / TR Dizin kuralları gereği bölüm numarası almayan özel akademik başlıklar.

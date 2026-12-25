@@ -5,7 +5,9 @@ pub mod crypto;
 pub mod docx_reader;
 pub mod docx_writer;
 pub mod odt_io;
+pub mod pdf_ttf;
 pub mod pdf_writer;
+pub mod rich_clipboard;
 pub mod rtf_io;
 pub mod text_formats;
 
@@ -358,5 +360,246 @@ mod round7_tests {
         let spdf_str = String::from_utf8_lossy(&std::fs::read(&spdf).unwrap()).into_owned();
         assert!(spdf_str.contains("Satir 39"));
         assert!(spdf_str.contains("/Count 2"), "40 satırlık tablo 2 sayfaya bölünmeli!");
+    }
+
+    #[test]
+    fn test_round8_docx_empty_p_multiline_cells_comment_date_odt_large_merged_table_and_pdf_dropcap() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. DOCX okuyucu kendi kapanan `<w:p/>` boş paragraflarını kaybetmemeli!
+        let empty_p_docx = dir.path().join("empty_p.docx");
+        {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&empty_p_docx).unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("[Content_Types].xml", opts).unwrap();
+            z.write_all(br#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>"#).unwrap();
+            z.start_file("word/document.xml", opts).unwrap();
+            z.write_all(br#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Ust</w:t></w:r></w:p><w:p/><w:p><w:r><w:t>Alt</w:t></w:r></w:p></w:body></w:document>"#).unwrap();
+            z.finish().unwrap();
+        }
+        let parsed = docx_reader::read_docx(&empty_p_docx).unwrap();
+        assert_eq!(parsed.blocks.len(), 3, "Boş <w:p/> paragrafı korunmalı!");
+        assert_eq!(parsed.blocks[0].as_paragraph().unwrap().plain_text(), "Ust");
+        assert_eq!(parsed.blocks[1].as_paragraph().unwrap().plain_text(), "");
+        assert_eq!(parsed.blocks[2].as_paragraph().unwrap().plain_text(), "Alt");
+
+        // 2. DOCX yazıcı: çok satırlı birleşik tablo hücresi <w:br/> üretmeli ve yorum tarihini UTF-8 güvenli ISO-8601 korumalı!
+        let mut doc = Document::new_blank("R8 Docx", "Calibri", 11.0);
+        let p0_id = doc.blocks[0].as_paragraph().unwrap().id;
+        doc.add_comment(p0_id, "Yazar".into(), "25.12.2026 14:30".into(), "Satir1\nSatir2".into());
+        doc.add_comment(p0_id, "Turkce".into(), "2026-12-1ğ".into(), "UTF-8 sınır testi".into());
+        doc.add_comment(p0_id, "Bozuk".into(), "test-aa-bb".into(), "Geçersiz tarih".into());
+        doc.add_comment(p0_id, "IsoTam".into(), "2026-12-24T09:15:30Z".into(), "ISO".into());
+        let tidx = doc.insert_table_after(0, 2, 2);
+        let tbl = doc.blocks[tidx].as_table_mut().unwrap();
+        tbl.rows[0][0].text = "A1".into();
+        tbl.rows[1][0].text = "A2".into();
+        assert!(tbl.merge_down(0, 0));
+        let ml_docx = dir.path().join("multiline_cell.docx");
+        docx_writer::write_docx(&doc, &ml_docx).unwrap();
+        let mut z = zip::ZipArchive::new(std::fs::File::open(&ml_docx).unwrap()).unwrap();
+        let mut doc_xml = String::new();
+        z.by_name("word/document.xml").unwrap().read_to_string(&mut doc_xml).unwrap();
+        assert!(doc_xml.contains("<w:br/>"), "Çok satırlı tablo hücresi <w:br/> üretmeli!");
+        let mut com_xml = String::new();
+        z.by_name("word/comments.xml").unwrap().read_to_string(&mut com_xml).unwrap();
+        assert!(com_xml.contains("w:date=\"2026-12-25T14:30:00Z\""));
+        assert!(com_xml.contains("w:date=\"2026-12-24T09:15:30Z\""));
+        assert!(!com_xml.contains("test-aa-bb") && !com_xml.contains("2026-12-1ğ"));
+        assert_eq!(com_xml.matches("w:date=\"2026-12-22T12:00:00Z\"").count(), 2);
+        assert!(com_xml.contains("<w:br/>"));
+        let reopened = docx_reader::read_docx(&ml_docx).unwrap();
+        let rt_tbl = reopened.blocks.iter().find_map(|b| b.as_table()).unwrap();
+        assert_eq!(rt_tbl.rows[0][0].text, "A1\nA2");
+
+        // 3. ODT: >50 satırlı (65 satır) ve birleşik hücreli (covered-table-cell) tablo kayıpsız gidiş-dönüş yapmalı!
+        let mut odt_doc = Document::new_blank("R8 ODT", "Calibri", 11.0);
+        odt_doc.blocks.clear();
+        let mut big_tbl = TableBlock::new(odt_doc.alloc_id(), 3, 3);
+        big_tbl.rows[0][0].text = "Birlestirilmis".into();
+        big_tbl.rows[0][2].text = "SagBaslik".into();
+        assert!(big_tbl.merge_right(0, 0));
+        for r in 3..65 {
+            big_tbl.add_row();
+            big_tbl.rows[r][0].text = format!("R{}", r);
+            big_tbl.rows[r][2].text = format!("C2_{}", r);
+        }
+        odt_doc.blocks.push(Block::Table(big_tbl));
+        let odt_p = dir.path().join("big_merged.odt");
+        odt_io::write_odt(&odt_doc, &odt_p).unwrap();
+        let odt_re = odt_io::read_odt(&odt_p).unwrap();
+        let odt_tbl = odt_re.blocks.iter().find_map(|b| b.as_table()).unwrap();
+        assert_eq!(odt_tbl.rows.len(), 65, "65 satırlı ODT tablosu 50'de kırpılmamalı!");
+        assert_eq!(odt_tbl.rows[0][0].col_span, 2);
+        assert!(odt_tbl.rows[0][1].merged_hidden);
+        assert_eq!(odt_tbl.rows[0][2].text, "SagBaslik", "covered-table-cell sonrası sütun kaymamalı!");
+        assert_eq!(odt_tbl.rows[64][2].text, "C2_64");
+
+        // 4. PDF: 1 satırlık Drop Cap paragrafı ile sonraki paragraf çakışmamalı + 1 noktalı Line grafik çizilmeli!
+        let mut pdoc = Document::new_blank("R8 PDF", "Calibri", 11.0);
+        pdoc.blocks.clear();
+        let i0 = pdoc.push_paragraph("Kısa.", ParagraphStyle::Normal);
+        pdoc.blocks[i0].as_paragraph_mut().unwrap().drop_cap = true;
+        pdoc.push_paragraph("SonrakiSatir", ParagraphStyle::Normal);
+        let ch_idx = pdoc.insert_chart_after(1, anvilwrite_core::ChartKind::Line);
+        if let Some(ch) = pdoc.blocks[ch_idx].as_chart_mut() {
+            ch.categories = vec!["Tek".into()];
+            ch.values = vec![42.0];
+        }
+        let pdf_p = dir.path().join("r8_dropcap_line.pdf");
+        pdf_writer::write_pdf(&pdoc, &pdf_p).unwrap();
+        let pdf_s = String::from_utf8_lossy(&std::fs::read(&pdf_p).unwrap()).into_owned();
+        assert!(pdf_s.contains("(SonrakiSatir)"));
+        assert!(pdf_s.contains("5.0 5.0 re f"), "1 noktalı çizgi grafik işaretçisi görünür olmalı!");
+        // 1 noktalı çizgi grafik X ekseni etiketi de işaretçiyle aynı ortalanmış X koordinatını kullanmalı!
+        let marker_x: f32 = pdf_s
+            .lines()
+            .find_map(|l| {
+                let idx = l.find("5.0 5.0 re f")?;
+                let prefix = l[..idx].trim_end();
+                let mut toks = prefix.split_whitespace().rev();
+                let _y = toks.next()?;
+                let x = toks.next()?.parse::<f32>().ok()?;
+                Some(x + 2.5)
+            })
+            .expect("1 noktalı işaretçi koordinatı bulunamadı");
+        let label_x: f32 = pdf_s
+            .lines()
+            .find_map(|l| {
+                let idx = l.find(" Td (Tek) Tj")?;
+                let prefix = l[..idx].trim_end();
+                let mut toks = prefix.split_whitespace().rev();
+                let _y = toks.next()?;
+                toks.next()?.parse::<f32>().ok()
+            })
+            .expect("1 noktalı X ekseni etiketi bulunamadı");
+        assert!(
+            (marker_x - (label_x + 10.0)).abs() < 1.0,
+            "1 noktalı çizgi grafik etiketi ortalanmalı: marker_x={:.2}, label_x={:.2}",
+            marker_x,
+            label_x
+        );
+    }
+
+    #[test]
+    fn test_v312_docx_endnotes_xml_rich_clipboard_pdf_ttf_multirun_links_page_footnotes_and_tblheader() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Gerçek OOXML `word/endnotes.xml` çift yönlü gidiş-dönüş (gövde paragrafına düzleştirilmeden!)
+        let mut doc = Document::new_blank("v312 Endnotes & Table", "Calibri", 11.0);
+        doc.blocks.clear();
+        let p0 = doc.push_paragraph("Birinci sayfa metni.", ParagraphStyle::Normal);
+        let p0_id = doc.blocks[p0].as_paragraph().unwrap().id;
+        doc.add_footnote(p0_id, "Sayfa 1 alt dipnotu — ĞğİıŞş".into());
+        doc.add_endnote(p0, "Gerçek OOXML sonnot metni — ÇçÖöÜü".into());
+        doc.insert_page_break_after(p0);
+        let p2 = doc.push_paragraph("İkinci sayfa metni.", ParagraphStyle::Normal);
+        let p2_id = doc.blocks[p2].as_paragraph().unwrap().id;
+        doc.add_footnote(p2_id, "Sayfa 2 kendi alt dipnotu".into());
+
+        // Özel sütun genişlikleri + `w:tblHeader` (header_row) gidiş-dönüşü
+        let t_idx = doc.insert_table_after(p2, 3, 3);
+        {
+            let tbl = doc.blocks[t_idx].as_table_mut().unwrap();
+            tbl.header_row = true;
+            tbl.rows[0][0].text = "BaslikSutun1".into();
+            tbl.rows[0][1].text = "BaslikSutun2".into();
+            tbl.rows[0][2].text = "BaslikSutun3".into();
+            assert!(tbl.adjust_col_divider(0, 0.20));
+            for r in 3..42 {
+                tbl.add_row();
+                tbl.rows[r][0].text = format!("Veri {}", r);
+            }
+        }
+
+        let docx_p = dir.path().join("v312_endnotes_table.docx");
+        docx_writer::write_docx(&doc, &docx_p).unwrap();
+        {
+            let mut z = zip::ZipArchive::new(std::fs::File::open(&docx_p).unwrap()).unwrap();
+            let mut ct = String::new();
+            z.by_name("[Content_Types].xml").unwrap().read_to_string(&mut ct).unwrap();
+            assert!(ct.contains("word/endnotes.xml"), "[Content_Types].xml endnotes.xml içermeli!");
+            let mut en_xml = String::new();
+            z.by_name("word/endnotes.xml").unwrap().read_to_string(&mut en_xml).unwrap();
+            assert!(en_xml.contains("<w:endnotes") && en_xml.contains("Gerçek OOXML sonnot metni"));
+            let mut d_xml = String::new();
+            z.by_name("word/document.xml").unwrap().read_to_string(&mut d_xml).unwrap();
+            assert!(d_xml.contains("<w:endnoteReference w:id=\"1\"/>"));
+            assert!(!d_xml.contains(">SONNOTLAR<"), "Sonnotlar artık gövde paragrafına düzleştirilmemeli!");
+            assert!(d_xml.contains("<w:tblHeader/>"));
+        }
+        let reopened = docx_reader::read_docx(&docx_p).unwrap();
+        assert_eq!(reopened.endnotes.len(), 1, "word/endnotes.xml doc.endnotes içine okunmalı!");
+        assert!(reopened.endnotes[0].text.contains("Gerçek OOXML sonnot metni"));
+        let rt_tbl = reopened.blocks.iter().find_map(|b| b.as_table()).unwrap();
+        assert!(rt_tbl.header_row, "w:tblHeader korunmalı!");
+        let rt_w = rt_tbl.normalized_col_widths();
+        assert!(rt_w[0] > rt_w[1] + 0.15, "w:gridCol sütun genişlikleri korunmalı: {:?}", rt_w);
+        assert_eq!(p0_id, doc.blocks[0].as_paragraph().unwrap().id);
+
+        // 2. Zengin Pano (CF_HTML + RTF): başlık, kalın, italik, liste, güvenli köprü ve XSS filtresi
+        let cf_html = "Version:0.9\r\n<html><body><!--StartFragment--><h1>Başlık Şğİı</h1><p>Normal <strong>Kalın</strong> ve <em>İtalik</em> <a href=\"https://anvilwrite.dev\">Bağlantı</a> <a href=\"javascript:alert(1)\">Zararlı</a></p><script>evil()</script><ul><li>Madde Bir</li></ul><!--EndFragment--></body></html>";
+        let html_paras = rich_clipboard::parse_rich_html_fragment(cf_html, "Calibri", 11.0);
+        assert_eq!(html_paras.len(), 3);
+        assert_eq!(html_paras[0].style, ParagraphStyle::Heading1);
+        assert_eq!(html_paras[0].plain_text(), "Başlık Şğİı");
+        assert!(html_paras[1].runs.iter().any(|r| r.style.bold && r.text.contains("Kalın")));
+        assert!(html_paras[1].runs.iter().any(|r| r.style.italic && r.text.contains("İtalik")));
+        assert!(html_paras[1].runs.iter().any(|r| r.style.hyperlink.as_deref() == Some("https://anvilwrite.dev")));
+        assert!(!html_paras[1].runs.iter().any(|r| r.style.hyperlink.as_deref().map(|u| u.starts_with("javascript")).unwrap_or(false)));
+        assert!(!html_paras.iter().any(|p| p.plain_text().contains("evil")));
+        assert_eq!(html_paras[2].list_kind, anvilwrite_core::ListKind::Bullet);
+
+        let exported_cf = rich_clipboard::export_paragraphs_to_cf_html(&html_paras);
+        assert!(exported_cf.starts_with("Version:0.9") && exported_cf.contains("<!--StartFragment-->"));
+        let roundtrip_html = rich_clipboard::parse_rich_html_fragment(&exported_cf, "Calibri", 11.0);
+        assert_eq!(roundtrip_html.len(), 3);
+        assert!(roundtrip_html[1].runs.iter().any(|r| r.style.bold && r.text.contains("Kalın")));
+
+        let sample_rtf = br"{\rtf1\ansi\ansicpg1254 {\b Kalin Metin} ve {\i Italik}}";
+        let rtf_paras = rich_clipboard::parse_rich_rtf_fragment(sample_rtf);
+        assert_eq!(rtf_paras.len(), 1);
+        assert!(rtf_paras[0].runs.iter().any(|r| r.style.bold && r.text.contains("Kalin")));
+
+        // 3. PDF: Gömülü TrueType alt-küme + çoklu-run biçim/renk/üst-simge + tıklanabilir köprü + sayfa altı dipnot + tekrarlanan tablo başlığı!
+        let mut pdoc = doc.clone();
+        let multi_idx = pdoc.push_paragraph("", ParagraphStyle::Normal);
+        if let Some(mp) = pdoc.blocks[multi_idx].as_paragraph_mut() {
+            mp.runs.clear();
+            let mut st_norm = anvilwrite_core::TextStyle::with_defaults("Calibri", 11.0);
+            mp.runs.push(anvilwrite_core::TextRun::new("Normal ", st_norm.clone()));
+            let mut st_bold = st_norm.clone();
+            st_bold.bold = true;
+            st_bold.color = Some(anvilwrite_core::ColorRgb::new(220, 38, 38));
+            mp.runs.push(anvilwrite_core::TextRun::new("KırmızıKalın ", st_bold));
+            let mut st_sup = st_norm.clone();
+            st_sup.superscript = true;
+            mp.runs.push(anvilwrite_core::TextRun::new("2 ", st_sup));
+            st_norm.hyperlink = Some("https://anvilwrite.dev".into());
+            mp.runs.push(anvilwrite_core::TextRun::new("AnvilLink", st_norm));
+        }
+        let pdf_p = dir.path().join("v312_rich_ttf.pdf");
+        pdf_writer::write_pdf(&pdoc, &pdf_p).unwrap();
+        let pdf_s = String::from_utf8_lossy(&std::fs::read(&pdf_p).unwrap()).into_owned();
+        assert!(pdf_s.contains("/Subtype /Link") && pdf_s.contains("/URI (https://anvilwrite.dev)"), "PDF tıklanabilir köprü ek açıklaması içermeli!");
+        assert!(pdf_s.contains("0.863 0.149 0.149 rg"), "PDF run bazlı kırmızı renk çizilmeli!");
+        assert!(pdf_s.contains("BaslikSutun1"));
+        assert!(
+            pdf_s.matches("(BaslikSutun1) Tj").count() >= 2,
+            "Bölünen 42 satırlık tabloda başlık satırı yeni sayfada otomatik tekrarlanmalı!"
+        );
+        // Windows sisteminde TTF yüklüyse gerçek TrueType alt-küme gömülmüş olmalı!
+        if std::path::Path::new(r"C:\Windows\Fonts\calibri.ttf").is_file()
+            || std::path::Path::new(r"C:\Windows\Fonts\arial.ttf").is_file()
+        {
+            assert!(pdf_s.contains("/Subtype /TrueType"), "Windows sistem TTF gömülmeli!");
+            assert!(pdf_s.contains("/FontFile2"), "TTF FontFile2 akışı yer almalı!");
+            assert!(pdf_s.contains("/ToUnicode"), "Türkçe arama/kopyalama için ToUnicode CMap yer almalı!");
+        }
+        // Sayfa 1 dipnotu sayfa 1 içeriğinde, Sayfa 2 dipnotu sayfa 2 içeriğinde görünmeli!
+        let pos_fn1 = pdf_s.find("Sayfa 1 alt dipnotu").expect("Sayfa 1 dipnotu PDF'te olmalı");
+        let pos_p2 = pdf_s.find("kinci sayfa metni").expect("Sayfa 2 metni PDF'te olmalı");
+        let pos_fn2 = pdf_s.find("Sayfa 2 kendi alt dipnotu").expect("Sayfa 2 dipnotu PDF'te olmalı");
+        assert!(pos_fn1 < pos_p2 && pos_p2 < pos_fn2, "Dipnotlar kendi sayfalarının altında dağıtılmalı!");
     }
 }

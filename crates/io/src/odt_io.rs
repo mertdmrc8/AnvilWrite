@@ -6,7 +6,8 @@ use std::io::{Cursor, Write};
 use std::path::Path;
 
 use anvilwrite_core::{
-    Block, Document, Footnote, Paragraph, ParagraphStyle, TableBlock, TextRun, TextStyle,
+    Block, Document, Footnote, Paragraph, ParagraphStyle, TableBlock, TableCell, TextRun,
+    TextStyle,
 };
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
@@ -154,7 +155,24 @@ pub fn write_odt(doc: &Document, path: &Path) -> Result<(), IoError> {
                 for row in &tbl.rows {
                     body.push_str("<table:table-row>\n");
                     for cell in row {
-                        body.push_str("<table:table-cell office:value-type=\"string\">");
+                        if cell.merged_hidden {
+                            body.push_str("<table:covered-table-cell/>\n");
+                            continue;
+                        }
+                        body.push_str("<table:table-cell office:value-type=\"string\"");
+                        if cell.col_span > 1 {
+                            body.push_str(&format!(
+                                " table:number-columns-spanned=\"{}\"",
+                                cell.col_span
+                            ));
+                        }
+                        if cell.row_span > 1 {
+                            body.push_str(&format!(
+                                " table:number-rows-spanned=\"{}\"",
+                                cell.row_span
+                            ));
+                        }
+                        body.push('>');
                         for line in cell.text.split('\n') {
                             body.push_str("<text:p>");
                             push_odt_inline_text(&mut body, line);
@@ -355,13 +373,22 @@ pub fn read_odt(path: &Path) -> Result<Document, IoError> {
     let mut in_para = false;
     let mut cur_para_idx: Option<usize> = None;
 
+    #[derive(Clone)]
+    struct OdtParsedCell {
+        text: String,
+        col_span: usize,
+        row_span: usize,
+        merged_hidden: bool,
+    }
     struct OdtTableFrame {
-        rows: Vec<Vec<String>>,
-        cur_row: Vec<String>,
+        rows: Vec<Vec<OdtParsedCell>>,
+        cur_row: Vec<OdtParsedCell>,
         in_cell: bool,
         cur_cell_text: String,
         cur_cell_para_count: usize,
         cur_cell_repeat: usize,
+        cur_cell_col_span: usize,
+        cur_cell_row_span: usize,
     }
     let mut table_stack: Vec<OdtTableFrame> = Vec::new();
 
@@ -446,6 +473,8 @@ pub fn read_odt(path: &Path) -> Result<Document, IoError> {
                             cur_cell_text: String::new(),
                             cur_cell_para_count: 0,
                             cur_cell_repeat: 1,
+                            cur_cell_col_span: 1,
+                            cur_cell_row_span: 1,
                         });
                     }
                     "table-row" if !table_stack.is_empty() && !in_note => {
@@ -459,10 +488,36 @@ pub fn read_odt(path: &Path) -> Result<Document, IoError> {
                                 .and_then(|s| s.parse::<usize>().ok())
                                 .unwrap_or(1)
                                 .clamp(1, 64);
+                            let cspan = get_attr_local(&e, "number-columns-spanned")
+                                .and_then(|s| s.parse::<usize>().ok())
+                                .unwrap_or(1)
+                                .clamp(1, 64);
+                            let rspan = get_attr_local(&e, "number-rows-spanned")
+                                .and_then(|s| s.parse::<usize>().ok())
+                                .unwrap_or(1)
+                                .clamp(1, 200);
                             tf.in_cell = true;
                             tf.cur_cell_text.clear();
                             tf.cur_cell_para_count = 0;
                             tf.cur_cell_repeat = rep;
+                            tf.cur_cell_col_span = cspan;
+                            tf.cur_cell_row_span = rspan;
+                        }
+                    }
+                    "covered-table-cell" if !table_stack.is_empty() && !in_note => {
+                        if let Some(tf) = table_stack.last_mut() {
+                            let rep = get_attr_local(&e, "number-columns-repeated")
+                                .and_then(|s| s.parse::<usize>().ok())
+                                .unwrap_or(1)
+                                .clamp(1, 64);
+                            for _ in 0..rep {
+                                tf.cur_row.push(OdtParsedCell {
+                                    text: String::new(),
+                                    col_span: 1,
+                                    row_span: 1,
+                                    merged_hidden: true,
+                                });
+                            }
                         }
                     }
                     "p" | "h" if in_cell && !in_note => {
@@ -543,8 +598,37 @@ pub fn read_odt(path: &Path) -> Result<Document, IoError> {
                                 .and_then(|s| s.parse::<usize>().ok())
                                 .unwrap_or(1)
                                 .clamp(1, 64);
+                            let cspan = get_attr_local(&e, "number-columns-spanned")
+                                .and_then(|s| s.parse::<usize>().ok())
+                                .unwrap_or(1)
+                                .clamp(1, 64);
+                            let rspan = get_attr_local(&e, "number-rows-spanned")
+                                .and_then(|s| s.parse::<usize>().ok())
+                                .unwrap_or(1)
+                                .clamp(1, 200);
                             for _ in 0..rep {
-                                tf.cur_row.push(String::new());
+                                tf.cur_row.push(OdtParsedCell {
+                                    text: String::new(),
+                                    col_span: cspan,
+                                    row_span: rspan,
+                                    merged_hidden: false,
+                                });
+                            }
+                        }
+                    }
+                    "covered-table-cell" if !table_stack.is_empty() && !in_note => {
+                        if let Some(tf) = table_stack.last_mut() {
+                            let rep = get_attr_local(&e, "number-columns-repeated")
+                                .and_then(|s| s.parse::<usize>().ok())
+                                .unwrap_or(1)
+                                .clamp(1, 64);
+                            for _ in 0..rep {
+                                tf.cur_row.push(OdtParsedCell {
+                                    text: String::new(),
+                                    col_span: 1,
+                                    row_span: 1,
+                                    merged_hidden: true,
+                                });
                             }
                         }
                     }
@@ -627,6 +711,20 @@ pub fn read_odt(path: &Path) -> Result<Document, IoError> {
                     }
                 }
             }
+            Ok(Event::CData(c)) => {
+                let decoded = String::from_utf8_lossy(c.as_ref());
+                if in_note {
+                    if in_note_body && !in_note_citation {
+                        cur_note_text.push_str(&decoded);
+                    }
+                } else if in_cell {
+                    if let Some(tf) = table_stack.last_mut() {
+                        tf.cur_cell_text.push_str(&decoded);
+                    }
+                } else if in_para {
+                    append_text_to_outer_para(&mut doc, cur_para_idx, &decoded);
+                }
+            }
             Ok(Event::End(e)) => {
                 let qname = e.name();
                 let tag = local_name_str(qname.as_ref());
@@ -701,7 +799,8 @@ pub fn read_odt(path: &Path) -> Result<Document, IoError> {
                                         .iter()
                                         .map(|r| {
                                             r.iter()
-                                                .map(|s| s.trim())
+                                                .filter(|c| !c.merged_hidden)
+                                                .map(|c| c.text.trim())
                                                 .filter(|s| !s.is_empty())
                                                 .collect::<Vec<_>>()
                                                 .join(" | ")
@@ -716,25 +815,47 @@ pub fn read_odt(path: &Path) -> Result<Document, IoError> {
                                     }
                                 }
                             } else if !tf.rows.is_empty() {
-                                let nrows = tf.rows.len();
+                                // 50 satırlık UI şablon sınırına takılmadan büyük ODT tablolarını (2000 satıra kadar) eksiksiz koru!
+                                let nrows = tf.rows.len().min(2000);
                                 let ncols = tf
                                     .rows
                                     .iter()
+                                    .take(nrows)
                                     .map(Vec::len)
                                     .max()
                                     .unwrap_or(1)
-                                    .max(1);
+                                    .clamp(1, 64);
                                 let tid = doc.alloc_id();
-                                let mut tbl = TableBlock::new(tid, nrows, ncols);
-                                for (r, row_vals) in tf.rows.iter().enumerate() {
-                                    for (c, val) in row_vals.iter().enumerate() {
-                                        if let Some(cell) =
-                                            tbl.rows.get_mut(r).and_then(|rv| rv.get_mut(c))
-                                        {
-                                            cell.text = val.clone();
+                                let mut rows = Vec::with_capacity(nrows);
+                                for (r_idx, row_vals) in tf.rows.iter().take(nrows).enumerate() {
+                                    let mut row = Vec::with_capacity(ncols);
+                                    for c_idx in 0..ncols {
+                                        let mut cell = TableCell::default();
+                                        if r_idx == 0 {
+                                            cell.bold = true;
+                                            cell.shading =
+                                                Some(anvilwrite_core::ColorRgb::new(235, 241, 250));
                                         }
+                                        if let Some(parsed) = row_vals.get(c_idx) {
+                                            cell.text = parsed.text.clone();
+                                            cell.col_span = parsed.col_span;
+                                            cell.row_span = parsed.row_span;
+                                            cell.merged_hidden = parsed.merged_hidden;
+                                        }
+                                        row.push(cell);
                                     }
+                                    rows.push(row);
                                 }
+                                let mut tbl = TableBlock {
+                                    id: tid,
+                                    rows,
+                                    header_row: true,
+                                    show_borders: true,
+                                    caption: String::new(),
+                                    linked_grid_source: None,
+                                    col_widths_pct: Vec::new(),
+                                };
+                                tbl.sanitize_merges();
                                 doc.blocks.push(Block::Table(tbl));
                             }
                         }
@@ -751,10 +872,19 @@ pub fn read_odt(path: &Path) -> Result<Document, IoError> {
                             tf.in_cell = false;
                             let val = std::mem::take(&mut tf.cur_cell_text);
                             let rep = tf.cur_cell_repeat.clamp(1, 64);
+                            let cspan = tf.cur_cell_col_span.max(1);
+                            let rspan = tf.cur_cell_row_span.max(1);
                             for _ in 0..rep {
-                                tf.cur_row.push(val.clone());
+                                tf.cur_row.push(OdtParsedCell {
+                                    text: val.clone(),
+                                    col_span: cspan,
+                                    row_span: rspan,
+                                    merged_hidden: false,
+                                });
                             }
                             tf.cur_cell_repeat = 1;
+                            tf.cur_cell_col_span = 1;
+                            tf.cur_cell_row_span = 1;
                         }
                     }
                     "h" | "p" if !in_cell && !in_note => {

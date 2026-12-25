@@ -9,12 +9,14 @@ repository.workspace = true
 [dependencies]
 anvilwrite-core = { path = "../core" }
 encoding_rs = "0.8"
+flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tiff"] }
 itoa = "1"
 quick-xml = "0.37"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+ttf-parser = "0.25"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]

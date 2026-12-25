@@ -2517,7 +2517,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
         save_version_snapshot_to_dir, MAX_VERSION_SNAPSHOTS,
     };
 
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.11.1");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.0");
 
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -2718,7 +2718,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
 
 #[test]
 fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_and_spellcheck() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.11.1");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.0");
     let dir = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -3033,7 +3033,7 @@ fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_an
 
 #[test]
 fn test_v310_spellcheck_sentence_context_and_plain_export_warning() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.11.1");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.0");
     let dir = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -3517,7 +3517,7 @@ fn test_round7_undo_readonly_selection_cut_findbar_and_filtered_notes() {
 fn test_v311_obsidian_alabaster_bento_studio_and_geometric_fold_icon() {
     use crate::theme::WordPalette;
 
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.11.1");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.0");
 
     // 1. Obsidian Bento (Dark) exact palette tokens
     let dark = WordPalette::for_mode(ThemeMode::Dark);
@@ -3572,4 +3572,241 @@ fn test_v311_obsidian_alabaster_bento_studio_and_geometric_fold_icon() {
             assert!(app.telemetry.status_left_end_x <= app.telemetry.status_right_start_x + 1.0);
         }
     }
+}
+
+#[test]
+fn test_round8_readonly_guards_ctrl_n_tab_safety_turkish_sort_wcag_contrast_and_high_zoom_paper() {
+    fn rel_lum(c: egui::Color32) -> f64 {
+        let lin = |u: u8| {
+            let s = u as f64 / 255.0;
+            if s <= 0.03928 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+    }
+    fn contrast(a: egui::Color32, b: egui::Color32) -> f64 {
+        let (l1, l2) = (rel_lum(a), rel_lum(b));
+        (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+    }
+
+    // 1. WCAG AA kontrast: tüm temalarda dolgun safir düğme (`solid_accent_bg`) beyaz metinle >= 4.5:1 olmalı!
+    for &mode in crate::theme::ThemeMode::ALL {
+        let pal = crate::theme::WordPalette::for_mode(mode);
+        let cr = contrast(pal.solid_accent_bg(), egui::Color32::WHITE);
+        assert!(
+            cr >= 4.5,
+            "{:?} temasında solid_accent_bg WCAG AA (4.5:1) altında: {:.2}",
+            mode,
+            cr
+        );
+    }
+
+    // 2. Salt Okunur (read_only) koruması hizalama/liste/stil/büyük-küçük harf/sütun sonunu engellemeli!
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+    app.doc.blocks[0]
+        .as_paragraph_mut()
+        .unwrap()
+        .set_plain_text_preserving_style("merhaba istanbul".into());
+    app.doc.read_only = true;
+    app.set_active_alignment(anvilwrite_core::Alignment::Right);
+    app.toggle_active_list(anvilwrite_core::ListKind::Bullet);
+    app.apply_paragraph_named_style(anvilwrite_core::ParagraphStyle::Heading1);
+    app.transform_active_case(anvilwrite_core::CaseTransform::Uppercase);
+    assert!(!app.toggle_active_column_break());
+    assert!(!app.guard_editable());
+    let p0 = app.doc.blocks[0].as_paragraph().unwrap();
+    assert_eq!(p0.alignment, anvilwrite_core::Alignment::Left);
+    assert_eq!(p0.list_kind, anvilwrite_core::ListKind::None);
+    assert_eq!(p0.style, anvilwrite_core::ParagraphStyle::Normal);
+    assert_eq!(p0.plain_text(), "merhaba istanbul");
+    assert!(!p0.column_break_before);
+    app.doc.read_only = false;
+
+    // 3. Ctrl+N kaydedilmemiş aktif belgeyi silmek yerine yeni sekme açmalı!
+    app.snapshot_before_edit();
+    app.doc.blocks[0]
+        .as_paragraph_mut()
+        .unwrap()
+        .set_plain_text_preserving_style("Kaydedilmemiş taslak".into());
+    assert!(app.active_tab_is_dirty());
+    let mut raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::Vec2::new(1280.0, 800.0),
+        )),
+        modifiers: egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        },
+        events: vec![egui::Event::Key {
+            key: egui::Key::N,
+            physical_key: Some(egui::Key::N),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            },
+        }],
+        ..Default::default()
+    };
+    let _ = ctx.run(raw.take(), |c| app.render_frame(c));
+    assert_eq!(app.tabs.len(), 2, "Ctrl+N kirli belgeyi ezmeden yeni sekme açmalı!");
+    app.switch_doc_tab(0);
+    assert_eq!(
+        app.doc.blocks[0].as_paragraph().unwrap().plain_text(),
+        "Kaydedilmemiş taslak"
+    );
+
+    // 4. Türkçe paragraf sıralaması: Ç < D, I < İ, Ş < T
+    app.doc.blocks.clear();
+    for w in ["Tarla", "Şehir", "İzmir", "Işık", "Derya", "Çiçek"] {
+        app.doc.push_paragraph(w, anvilwrite_core::ParagraphStyle::Normal);
+    }
+    app.active_block = 0;
+    app.sort_paragraphs(true);
+    let sorted: Vec<String> = app
+        .doc
+        .blocks
+        .iter()
+        .map(|b| b.as_paragraph().unwrap().plain_text())
+        .collect();
+    assert_eq!(sorted, vec!["Çiçek", "Derya", "Işık", "İzmir", "Şehir", "Tarla"]);
+
+    // 5. Geçersiz özel sayfa aralığı ile PDF dışa aktarım boş PDF üretmek yerine hata döndürmeli!
+    let dir = tempfile::tempdir().unwrap();
+    app.print_range_mode = 2;
+    app.print_page_range = "99".to_string();
+    assert!(
+        app.export_pdf_to_path(dir.path().join("invalid_range.pdf"), true)
+            .is_err(),
+        "Geçersiz sayfa aralığında PDF dışa aktarım hata döndürmeli!"
+    );
+
+    // 6. Yüksek yakınlaştırma (%250) + Geniş kenar boşlukları (50.8mm) + >50% pasta grafiği + Drop Cap yazım denetimi paniksiz çizilmeli!
+    app.zoom = 2.5;
+    app.doc.page_setup.margins = anvilwrite_core::PageMargins::wide();
+    let dc_idx = app.doc.push_paragraph("istanbul herkez yalnıs yazdi", anvilwrite_core::ParagraphStyle::Normal);
+    app.doc.blocks[dc_idx].as_paragraph_mut().unwrap().drop_cap = true;
+    let ch_idx = app.doc.insert_chart_after(dc_idx, anvilwrite_core::ChartKind::Pie);
+    if let Some(ch) = app.doc.blocks[ch_idx].as_chart_mut() {
+        ch.categories = vec!["Büyük Dilim".into(), "Küçük Dilim".into()];
+        ch.values = vec![80.0, 20.0];
+    }
+    app.active_block = 0;
+    app.live_spellcheck = true;
+    run_frame_at(&mut app, &ctx, egui::Vec2::new(1280.0, 800.0));
+    assert!(app.telemetry.page_blocks_rect.is_some());
+}
+
+#[test]
+fn test_v312_all_5_features_ui_multisel_rich_paste_table_drag_split_edit_and_f9_banner() {
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.0");
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    // 1. Çoklu paragraf sürekli seçimi + biçimlendirme + UTF-8 Türkçe kesme/silme + Geri Al
+    app.doc.blocks.clear();
+    app.doc.push_paragraph("Birinci İstanbul paragrafı", ParagraphStyle::Normal);
+    app.doc.push_paragraph("İkinci Şanlıurfa paragrafı", ParagraphStyle::Normal);
+    app.doc.push_paragraph("Üçüncü Çağlayan paragrafı", ParagraphStyle::Normal);
+    app.active_block = 0;
+    app.active_cursor_char = 0;
+    assert!(app.extend_multi_selection_vertical(1));
+    assert!(app.extend_multi_selection_vertical(1));
+    let norm = app.normalized_multi_selection().expect("Çoklu seçim oluşmalı");
+    assert_eq!(norm.0.0, 0);
+    assert_eq!(norm.1.0, 2);
+
+    // Çoklu seçim üzerinden toplu Kalın + Ortala uygula
+    app.mutate_active_paragraph_style(|st| st.bold = true);
+    app.set_active_alignment(Alignment::Center);
+    for bi in 0..=2 {
+        let p = app.doc.blocks[bi].as_paragraph().unwrap();
+        assert!(p.runs.iter().all(|r| r.style.bold));
+        assert_eq!(p.alignment, Alignment::Center);
+    }
+
+    // Seçili 2..3. paragrafları kısmen sil ve Geri Al ile eksiksiz geri getir
+    app.multi_para_selection = Some(((0, 8), (2, 7)));
+    assert!(app.delete_multi_selection());
+    assert_eq!(app.doc.blocks.len(), 1);
+    assert_eq!(
+        app.doc.blocks[0].as_paragraph().unwrap().plain_text(),
+        "Birinci Çağlayan paragrafı"
+    );
+    app.undo();
+    assert_eq!(app.doc.blocks.len(), 3);
+
+    // 2. Zengin HTML & RTF yapıştırma (kalın, italik, başlık, köprü) + read_only koruması
+    app.doc.read_only = true;
+    assert!(!app.paste_rich_html("<h2>Engelli</h2>"));
+    app.doc.read_only = false;
+    assert!(app.paste_rich_html(
+        "<h2>Zengin Başlık</h2><p><strong>Kalın</strong> ve <em>İtalik</em> <a href=\"https://anvilwrite.dev\">Link</a></p>"
+    ));
+    assert!(app
+        .doc
+        .blocks
+        .iter()
+        .any(|b| b.as_paragraph().map(|p| p.style == ParagraphStyle::Heading2 && p.plain_text() == "Zengin Başlık").unwrap_or(false)));
+    assert!(app.doc.blocks.iter().any(|b| {
+        b.as_paragraph()
+            .map(|p| p.runs.iter().any(|r| r.style.hyperlink.as_deref() == Some("https://anvilwrite.dev")))
+            .unwrap_or(false)
+    }));
+    assert!(app.paste_rich_rtf(br"{\rtf1\ansi {\b RTF Kalin}}"));
+    assert!(app.doc.to_plain_text().contains("RTF Kalin"));
+
+    // 3. Canlı tablo sütun genişliği ayarlama + w:tblHeader + sayfa altı dipnot + Bölünmüş Görünüm canlı düzenleme + F9 Akıllı Şerit
+    let p_fn1 = app.doc.push_paragraph("Sayfa 1 dipnotlu paragraf.", ParagraphStyle::Normal);
+    let p_fn1_id = app.doc.blocks[p_fn1].as_paragraph().unwrap().id;
+    app.doc.add_footnote(p_fn1_id, "Birinci sayfa dipnotu".into());
+    app.doc.insert_page_break_after(p_fn1);
+    let p_fn2 = app.doc.push_paragraph("Sayfa 2 dipnotlu paragraf.", ParagraphStyle::Normal);
+    let p_fn2_id = app.doc.blocks[p_fn2].as_paragraph().unwrap().id;
+    app.doc.add_footnote(p_fn2_id, "İkinci sayfa dipnotu".into());
+    let tbl_i = app.doc.insert_table_after(p_fn2, 16, 3);
+    assert!(app.doc.blocks[tbl_i].as_table_mut().unwrap().adjust_col_divider(0, 0.18));
+
+    // TOC oluşturup sonra yeni başlık ekleyerek eskimiş alan şeridini tetikle ve F9 ile güncelle!
+    assert!(app.doc.insert_or_update_toc() >= 1);
+    app.doc.push_paragraph("Yeni Sonuç Bölümü", ParagraphStyle::Heading1);
+    assert!(app.doc.detect_stale_fields().stale_toc, "Yeni başlık sonrası TOC eskimeli!");
+
+    app.split_view = true;
+    app.show_print_modal = false;
+    for tm in [ThemeMode::Dark, ThemeMode::Light] {
+        app.settings.theme = tm;
+        for vp in [Vec2::new(920.0, 560.0), Vec2::new(1360.0, 820.0)] {
+            run_frame_at(&mut app, &ctx, vp);
+            assert!(app.telemetry.top_bar_left_end_x <= app.telemetry.top_bar_right_start_x + 1.0);
+            assert!(app.telemetry.status_left_end_x <= app.telemetry.status_right_start_x + 1.0);
+        }
+    }
+
+    // F9 kısayolu eskimiş alanları güncellemeli (read_only iken engellenmeli!)
+    app.doc.read_only = true;
+    assert_eq!(app.update_all_fields_action(), 0);
+    assert!(app.doc.detect_stale_fields().stale_toc);
+    app.doc.read_only = false;
+    let mut raw_f9 = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+        events: vec![egui::Event::Key {
+            key: egui::Key::F9,
+            physical_key: Some(egui::Key::F9),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    let _ = ctx.run(raw_f9.take(), |c| app.render_frame(c));
+    assert!(!app.doc.detect_stale_fields().any(), "F9 tüm eskimiş alanları güncellemiş olmalı!");
+
+    // Yazdır önizlemesinde özel sütun genişlikleri + sayfa altı dipnotlar paniksiz çizilmeli!
+    app.open_print_modal();
+    run_frame_at(&mut app, &ctx, Vec2::new(1280.0, 800.0));
 }

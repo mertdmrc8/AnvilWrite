@@ -261,6 +261,14 @@ pub struct AnvilWriteApp {
     pub active_block: usize,
     pub active_cursor_char: usize,
     pub active_selection: Option<(usize, usize)>,
+    /// Çoklu paragraf arası sürekli metin seçimi: `((anchor_block, anchor_char), (focus_block, focus_char))`.
+    pub multi_para_selection: Option<((usize, usize), (usize, usize))>,
+    /// Fareyle paragraflar arası sürükleyerek seçim başlatma çapası.
+    pub mouse_multi_drag_anchor: Option<(usize, usize)>,
+    /// Bölünmüş görünüm alt bölmesinde etkin düzenleme yapılan blok indeksi.
+    pub split_active_block: usize,
+    /// Kullanıcı tarafından geçici kapatılan F9 eskimiş alan uyarısının imzası.
+    pub stale_fields_dismissed_sig: Option<(usize, String)>,
     pub active_table_cell: Option<(usize, usize, usize)>,
     pub scroll_to_block: Option<usize>,
     pub focus_block: Option<usize>,
@@ -465,6 +473,10 @@ impl AnvilWriteApp {
             active_block: 0,
             active_cursor_char: 0,
             active_selection: None,
+            multi_para_selection: None,
+            mouse_multi_drag_anchor: None,
+            split_active_block: 0,
+            stale_fields_dismissed_sig: None,
             active_table_cell: None,
             scroll_to_block: None,
             focus_block: Some(0),
@@ -744,6 +756,10 @@ impl AnvilWriteApp {
     fn reset_doc_transient_state(&mut self) {
         self.image_textures.clear();
         self.active_selection = None;
+        self.multi_para_selection = None;
+        self.mouse_multi_drag_anchor = None;
+        self.split_active_block = 0;
+        self.stale_fields_dismissed_sig = None;
         self.active_cursor_char = 0;
         self.active_table_cell = None;
         self.search_matches.clear();
@@ -1201,6 +1217,17 @@ impl AnvilWriteApp {
         true
     }
 
+    /// Mutasyon öncesi Salt Okunur kilit kontrolü yapar; kilitliyse kullanıcıya bildirim verip `false` döner.
+    pub fn guard_editable(&mut self) -> bool {
+        if self.doc.read_only {
+            self.status_message =
+                "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            false
+        } else {
+            true
+        }
+    }
+
     /// Mutasyon öncesi Geri Al görüntüsü alır ve belgeyi kirli işaretler.
     pub fn snapshot_before_edit(&mut self) {
         self.history.push(self.doc.clone());
@@ -1305,6 +1332,23 @@ impl AnvilWriteApp {
                 "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
             return;
         }
+        // Çoklu paragraf seçimi etkinse seçili tüm paragraf aralığına tek Undo adımında uygula!
+        if let Some(((sb, sc), (eb, ec))) = self.normalized_multi_selection() {
+            self.snapshot_before_edit();
+            for bi in sb..=eb {
+                if let Some(p) = self.doc.blocks.get_mut(bi).and_then(|b| b.as_paragraph_mut()) {
+                    let plen = p.plain_text().chars().count();
+                    let lo = if bi == sb { sc.min(plen) } else { 0 };
+                    let hi = if bi == eb { ec.min(plen) } else { plen };
+                    if lo == 0 && hi == plen {
+                        p.apply_style_all(&mut f);
+                    } else if lo < hi {
+                        p.apply_style_range(lo, hi, &mut f);
+                    }
+                }
+            }
+            return;
+        }
         if self.active_block >= self.doc.blocks.len() {
             return;
         }
@@ -1322,6 +1366,306 @@ impl AnvilWriteApp {
             }
             p.apply_style_all(&mut f);
         }
+    }
+
+    /// Çoklu paragraf seçimini sıralı `((start_block, start_char), (end_block, end_char))` biçiminde döndürür.
+    pub fn normalized_multi_selection(&self) -> Option<((usize, usize), (usize, usize))> {
+        let ((ab, ac), (fb, fc)) = self.multi_para_selection?;
+        if ab == fb || ab >= self.doc.blocks.len() || fb >= self.doc.blocks.len() {
+            return None;
+        }
+        if ab < fb {
+            Some(((ab, ac), (fb, fc)))
+        } else {
+            Some(((fb, fc), (ab, ac)))
+        }
+    }
+
+    pub fn clear_multi_selection(&mut self) {
+        self.multi_para_selection = None;
+        self.mouse_multi_drag_anchor = None;
+    }
+
+    /// Belgedeki tüm paragrafları tek komutta seçer (Ctrl+A çoklu paragraf seçimi).
+    pub fn select_all_document_paragraphs(&mut self) -> bool {
+        let first_p = self
+            .doc
+            .blocks
+            .iter()
+            .position(|b| matches!(b, Block::Paragraph(_)));
+        let last_p = self
+            .doc
+            .blocks
+            .iter()
+            .rposition(|b| matches!(b, Block::Paragraph(_)));
+        let (Some(fp), Some(lp)) = (first_p, last_p) else {
+            return false;
+        };
+        let last_len = self.doc.blocks[lp]
+            .as_paragraph()
+            .map(|p| p.plain_text().chars().count())
+            .unwrap_or(0);
+        if fp == lp {
+            self.active_block = fp;
+            self.active_selection = Some((0, last_len));
+            self.multi_para_selection = None;
+        } else {
+            self.active_block = lp;
+            self.active_cursor_char = last_len;
+            self.active_selection = None;
+            self.multi_para_selection = Some(((fp, 0), (lp, last_len)));
+            self.status_message = format!(
+                "Tüm belge seçildi ({} blok). Kopyalamak için Ctrl+C, biçimlendirmek için araç çubuğunu kullanın.",
+                lp - fp + 1
+            );
+        }
+        true
+    }
+
+    /// `Shift+Yukarı` / `Shift+Aşağı` ile paragraflar arası sürekli seçimi genişletir.
+    pub fn extend_multi_selection_vertical(&mut self, dir: isize) -> bool {
+        let anchor = self
+            .multi_para_selection
+            .map(|(a, _)| a)
+            .unwrap_or((self.active_block, self.active_cursor_char));
+        let cur_focus_b = self
+            .multi_para_selection
+            .map(|(_, (fb, _))| fb)
+            .unwrap_or(self.active_block);
+
+        let next_b = if dir > 0 {
+            ((cur_focus_b + 1)..self.doc.blocks.len())
+                .find(|&i| matches!(self.doc.blocks[i], Block::Paragraph(_)))
+        } else {
+            (0..cur_focus_b)
+                .rev()
+                .find(|&i| matches!(self.doc.blocks[i], Block::Paragraph(_)))
+        };
+        let Some(nb) = next_b else {
+            return false;
+        };
+        let nb_len = self.doc.blocks[nb]
+            .as_paragraph()
+            .map(|p| p.plain_text().chars().count())
+            .unwrap_or(0);
+        let focus_char = if nb > anchor.0 { nb_len } else { 0 };
+        self.active_block = nb;
+        self.active_cursor_char = focus_char;
+        self.active_selection = None;
+        if nb == anchor.0 {
+            self.multi_para_selection = None;
+        } else {
+            self.multi_para_selection = Some((anchor, (nb, focus_char)));
+        }
+        true
+    }
+
+    /// Çoklu paragraf seçimindeki biçimlendirilmiş paragraf dilimlerini çıkarır (UTF-8 karakter sınırı güvenli).
+    pub fn extract_multi_selected_paragraphs(&self) -> Vec<anvilwrite_core::Paragraph> {
+        let Some(((sb, sc), (eb, ec))) = self.normalized_multi_selection() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for bi in sb..=eb {
+            if let Some(p) = self.doc.blocks.get(bi).and_then(|b| b.as_paragraph()) {
+                let plen = p.plain_text().chars().count();
+                let lo = if bi == sb { sc.min(plen) } else { 0 };
+                let hi = if bi == eb { ec.min(plen) } else { plen };
+                if lo == 0 && hi == plen {
+                    out.push(p.clone());
+                } else {
+                    let mut sliced = p.clone();
+                    sliced.runs = slice_paragraph_runs(p, lo, hi);
+                    out.push(sliced);
+                }
+            }
+        }
+        out
+    }
+
+    /// Seçili çoklu paragraf aralığını tek Undo adımında siler (başlangıç öneki + bitiş soneki birleştirilir).
+    pub fn delete_multi_selection(&mut self) -> bool {
+        if !self.guard_editable() {
+            return false;
+        }
+        let Some(((sb, sc), (eb, ec))) = self.normalized_multi_selection() else {
+            return false;
+        };
+        let prefix_runs = self
+            .doc
+            .blocks
+            .get(sb)
+            .and_then(|b| b.as_paragraph())
+            .map(|p| slice_paragraph_runs(p, 0, sc))
+            .unwrap_or_default();
+        let suffix_runs = self
+            .doc
+            .blocks
+            .get(eb)
+            .and_then(|b| b.as_paragraph())
+            .map(|p| {
+                let len = p.plain_text().chars().count();
+                slice_paragraph_runs(p, ec.min(len), len)
+            })
+            .unwrap_or_default();
+
+        self.snapshot_before_edit();
+        if let Some(p) = self.doc.blocks.get_mut(sb).and_then(|b| b.as_paragraph_mut()) {
+            let fallback_st = p.primary_style();
+            let mut merged = prefix_runs;
+            merged.extend(suffix_runs);
+            if merged.is_empty() {
+                merged.push(anvilwrite_core::TextRun::new(String::new(), fallback_st));
+            }
+            p.runs = merged;
+            p.merge_adjacent_runs();
+        }
+        // Aradaki ve bitiş bloğunu sondan başa sil (yer imi / değişiklik izleme indeksleri senkron kalır!)
+        for bi in ((sb + 1)..=eb).rev() {
+            if bi < self.doc.blocks.len() {
+                self.doc.remove_block(bi);
+            }
+        }
+        self.active_block = sb.min(self.doc.blocks.len().saturating_sub(1));
+        self.active_cursor_char = sc;
+        self.active_selection = None;
+        self.clear_multi_selection();
+        self.prune_unused_image_textures();
+        self.status_message = "Seçili paragraf aralığı silindi.".to_string();
+        true
+    }
+
+    /// Zengin HTML (Windows `CF_HTML` / tarayıcı kopyası) parçasını biçimleri koruyarak aktif konuma yapıştırır.
+    pub fn paste_rich_html(&mut self, html: &str) -> bool {
+        let paras = anvilwrite_io::rich_clipboard::parse_rich_html_fragment(
+            html,
+            &self.doc.default_font,
+            self.doc.default_font_size,
+        );
+        if paras.is_empty() {
+            return false;
+        }
+        self.paste_rich_paragraphs(paras)
+    }
+
+    /// Zengin RTF (`CF_RTF`) pano içeriğini biçimleri koruyarak aktif konuma yapıştırır.
+    pub fn paste_rich_rtf(&mut self, raw_rtf: &[u8]) -> bool {
+        let paras = anvilwrite_io::rich_clipboard::parse_rich_rtf_fragment(raw_rtf);
+        if paras.is_empty() {
+            return false;
+        }
+        self.paste_rich_paragraphs(paras)
+    }
+
+    /// Biçimlendirilmiş paragraf listesini tek Undo adımında aktif belge konumuna yerleştirir.
+    pub fn paste_rich_paragraphs(&mut self, mut paras: Vec<anvilwrite_core::Paragraph>) -> bool {
+        if paras.is_empty() || !self.guard_editable() {
+            return false;
+        }
+        if self.normalized_multi_selection().is_some() {
+            let _ = self.delete_multi_selection();
+        }
+        self.snapshot_before_edit();
+
+        if self.active_block >= self.doc.blocks.len() {
+            self.doc.ensure_non_empty();
+            self.active_block = self.doc.blocks.len().saturating_sub(1);
+        }
+
+        // Eğer aktif blok boş bir paragrafsa ilk yapıştırılan paragraf doğrudan onun yerini alır
+        let replace_empty_active = self
+            .doc
+            .blocks
+            .get(self.active_block)
+            .and_then(|b| b.as_paragraph())
+            .map(|p| p.plain_text().is_empty())
+            .unwrap_or(false);
+
+        let pasted_count = paras.len();
+        if replace_empty_active {
+            let mut first = paras.remove(0);
+            first.id = self.doc.alloc_id();
+            self.doc.blocks[self.active_block] = Block::Paragraph(first);
+            let mut cur_idx = self.active_block;
+            for mut p in paras {
+                p.id = self.doc.alloc_id();
+                let next_idx = self.doc.insert_paragraph_after(cur_idx, false);
+                self.doc.blocks[next_idx] = Block::Paragraph(p);
+                cur_idx = next_idx;
+            }
+            self.active_block = cur_idx;
+            self.active_cursor_char = self.doc.blocks[cur_idx]
+                .as_paragraph()
+                .map(|p| p.plain_text().chars().count())
+                .unwrap_or(0);
+        } else if paras.len() == 1 && matches!(self.doc.blocks[self.active_block], Block::Paragraph(_))
+        {
+            let incoming = paras.remove(0);
+            let insert_at = self.active_cursor_char;
+            let sel = self.active_selection;
+            if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {
+                let plen = p.plain_text().chars().count();
+                let (lo, hi) = match sel {
+                    Some((a, b)) if a != b => (a.min(b).min(plen), a.max(b).min(plen)),
+                    _ => {
+                        let c = insert_at.min(plen);
+                        (c, c)
+                    }
+                };
+                let pre = slice_paragraph_runs(p, 0, lo);
+                let suf = slice_paragraph_runs(p, hi, plen);
+                let added_chars = incoming.plain_text().chars().count();
+                let mut merged = pre;
+                merged.extend(incoming.runs);
+                merged.extend(suf);
+                p.runs = merged;
+                p.merge_adjacent_runs();
+                if incoming.style != ParagraphStyle::Normal && lo == 0 && hi == plen {
+                    p.style = incoming.style;
+                }
+                if incoming.list_kind != ListKind::None && lo == 0 {
+                    p.list_kind = incoming.list_kind;
+                    p.list_level = incoming.list_level;
+                }
+                self.active_cursor_char = lo + added_chars;
+            }
+        } else {
+            let mut cur_idx = self.active_block;
+            for mut p in paras {
+                p.id = self.doc.alloc_id();
+                let next_idx = self.doc.insert_paragraph_after(cur_idx, false);
+                self.doc.blocks[next_idx] = Block::Paragraph(p);
+                cur_idx = next_idx;
+            }
+            self.active_block = cur_idx;
+            self.active_cursor_char = self.doc.blocks[cur_idx]
+                .as_paragraph()
+                .map(|p| p.plain_text().chars().count())
+                .unwrap_or(0);
+        }
+        self.active_selection = None;
+        self.clear_multi_selection();
+        self.status_message = format!(
+            "Zengin içerik biçimleri korunarak yapıştırıldı ({} paragraf).",
+            pasted_count
+        );
+        true
+    }
+
+    /// Belgedeki tüm dinamik alanları (İçindekiler, Şekiller/Tablolar Dizini, Çapraz Başvurular, Kaynakça) günceller (F9).
+    pub fn update_all_fields_action(&mut self) -> usize {
+        if !self.guard_editable() {
+            return 0;
+        }
+        self.snapshot_before_edit();
+        let n = self.doc.update_all_fields();
+        self.stale_fields_dismissed_sig = None;
+        self.status_message = if n > 0 {
+            format!("Tüm belge alanları güncellendi ({} öğe — F9).", n)
+        } else {
+            "Belgedeki tüm alanlar zaten güncel (F9).".to_string()
+        };
+        n
     }
 
     /// Paragraf içindeki hatalı sözcüğü (karakter aralığı) seçilen öneriyle Geri Al destekli değiştirir.
@@ -1514,6 +1858,20 @@ impl AnvilWriteApp {
     }
 
     pub fn set_active_alignment(&mut self, align: Alignment) {
+        if self.doc.read_only {
+            self.status_message =
+                "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            return;
+        }
+        if let Some(((sb, _), (eb, _))) = self.normalized_multi_selection() {
+            self.snapshot_before_edit();
+            for bi in sb..=eb {
+                if let Some(p) = self.doc.blocks.get_mut(bi).and_then(|b| b.as_paragraph_mut()) {
+                    p.alignment = align;
+                }
+            }
+            return;
+        }
         if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
             self.snapshot_before_edit();
             if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {
@@ -1523,6 +1881,11 @@ impl AnvilWriteApp {
     }
 
     pub fn toggle_active_list(&mut self, kind: ListKind) {
+        if self.doc.read_only {
+            self.status_message =
+                "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            return;
+        }
         if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
             self.snapshot_before_edit();
             if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {
@@ -1536,6 +1899,11 @@ impl AnvilWriteApp {
     }
 
     pub fn apply_paragraph_named_style(&mut self, p_style: ParagraphStyle) {
+        if self.doc.read_only {
+            self.status_message =
+                "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            return;
+        }
         if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
             self.snapshot_before_edit();
             self.doc.apply_named_style_to_block(self.active_block, p_style);
@@ -1553,6 +1921,11 @@ impl AnvilWriteApp {
     }
 
     pub fn transform_active_case(&mut self, mode: CaseTransform) {
+        if self.doc.read_only {
+            self.status_message =
+                "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            return;
+        }
         if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
             self.snapshot_before_edit();
             if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {
@@ -2201,6 +2574,14 @@ impl AnvilWriteApp {
             path.set_extension("pdf");
         }
         let (target_doc, meta) = if use_print_selection {
+            let pages = Self::split_doc_into_print_pages(&self.doc);
+            let sel = self.resolved_selected_print_pages(pages.len());
+            if self.print_range_mode == 2 && sel.is_empty() {
+                let msg =
+                    "Geçersiz sayfa aralığı — lütfen geçerli sayfa numaraları girin.".to_string();
+                self.status_message = msg.clone();
+                return Err(msg);
+            }
             let (d, pnums, tot) = self.build_filtered_print_package();
             let (footnote_numbers, endnote_numbers) = self.filtered_note_numbers(&d);
             (
@@ -2257,6 +2638,11 @@ impl AnvilWriteApp {
 
     /// Aktif paragrafta sütun sonu (`column_break_before`) özelliğini açar/kapatır (Undo destekli).
     pub fn toggle_active_column_break(&mut self) -> bool {
+        if self.doc.read_only {
+            self.status_message =
+                "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            return false;
+        }
         if let Some(Block::Paragraph(_)) = self.doc.blocks.get(self.active_block) {
             self.snapshot_before_edit();
             let now_on = if let Some(p) = self.doc.blocks[self.active_block].as_paragraph_mut() {
@@ -2515,6 +2901,11 @@ impl AnvilWriteApp {
 
     /// Verilen köprü JSON yolundan canlı bağlı `TableBlock` oluşturup belgeye ekler (test edilebilir).
     pub fn import_bridge_table_from_path(&mut self, json_path: &std::path::Path) -> Result<usize, String> {
+        if self.doc.read_only {
+            let msg = "Belge Salt Okunur modda! Tablo eklemek için korumayı kaldırın.".to_string();
+            self.status_message = msg.clone();
+            return Err(msg);
+        }
         let raw = std::fs::read_to_string(json_path)
             .map_err(|e| format!("AnvilGrid köprü dosyası okunamadı ({}): {}", json_path.display(), e))?;
         let payload: AnvilGridBridgePayload = serde_json::from_str(&raw)
@@ -2584,6 +2975,11 @@ impl AnvilWriteApp {
 
     /// Belgedeki bağlı bir `TableBlock`'un hücrelerini kaynak JSON/CSV veya son köprü dosyasından canlı yeniler.
     pub fn refresh_linked_table(&mut self, block_idx: usize) -> Result<usize, String> {
+        if self.doc.read_only {
+            let msg = "Belge Salt Okunur modda! Tablo verisi yenilenemez.".to_string();
+            self.status_message = msg.clone();
+            return Err(msg);
+        }
         let src = self
             .doc
             .blocks
@@ -2816,6 +3212,28 @@ impl AnvilWriteApp {
     }
 
     pub fn copy_active_paragraph(&mut self) {
+        // Çoklu paragraf seçimi etkinse hem düz metin hem zengin CF_HTML olarak panoya yaz!
+        if self.normalized_multi_selection().is_some() {
+            let paras = self.extract_multi_selected_paragraphs();
+            if !paras.is_empty() {
+                let plain = paras
+                    .iter()
+                    .map(|p| p.plain_text())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let cf_html = anvilwrite_io::rich_clipboard::export_paragraphs_to_cf_html(&paras);
+                if !write_windows_clipboard_html_and_text(&plain, &cf_html) {
+                    if let Ok(mut cb) = arboard::Clipboard::new() {
+                        let _ = cb.set_text(plain);
+                    }
+                }
+                self.status_message = format!(
+                    "{} paragraf zengin biçimiyle panoya kopyalandı.",
+                    paras.len()
+                );
+                return;
+            }
+        }
         if let Some(p) = self
             .doc
             .blocks
@@ -2823,26 +3241,32 @@ impl AnvilWriteApp {
             .and_then(|b| b.as_paragraph())
         {
             let plain = p.plain_text();
-            let (to_copy, is_selection) = if let Some((a, b)) = self.active_selection {
+            let (to_copy, rich_para, is_selection) = if let Some((a, b)) = self.active_selection {
                 let chars: Vec<char> = plain.chars().collect();
                 let lo = a.min(b).min(chars.len());
                 let hi = a.max(b).min(chars.len());
                 if lo < hi {
-                    (chars[lo..hi].iter().collect::<String>(), true)
+                    let mut sliced = p.clone();
+                    sliced.runs = slice_paragraph_runs(p, lo, hi);
+                    (chars[lo..hi].iter().collect::<String>(), sliced, true)
                 } else {
-                    (plain, false)
+                    (plain, p.clone(), false)
                 }
             } else {
-                (plain, false)
+                (plain, p.clone(), false)
             };
-            if let Ok(mut cb) = arboard::Clipboard::new() {
-                let _ = cb.set_text(to_copy);
-                self.status_message = if is_selection {
-                    "Seçili metin panoya kopyalandı.".to_string()
-                } else {
-                    "Paragraf panoya kopyalandı.".to_string()
-                };
+            let cf_html =
+                anvilwrite_io::rich_clipboard::export_paragraphs_to_cf_html(&[rich_para]);
+            if !write_windows_clipboard_html_and_text(&to_copy, &cf_html) {
+                if let Ok(mut cb) = arboard::Clipboard::new() {
+                    let _ = cb.set_text(to_copy);
+                }
             }
+            self.status_message = if is_selection {
+                "Seçili metin zengin biçimiyle panoya kopyalandı.".to_string()
+            } else {
+                "Paragraf zengin biçimiyle panoya kopyalandı.".to_string()
+            };
         }
     }
 
@@ -2880,11 +3304,11 @@ impl AnvilWriteApp {
         self.doc.blocks[start..end].sort_by(|a, b| {
             let ta = a
                 .as_paragraph()
-                .map(|p| p.plain_text().to_lowercase())
+                .map(|p| anvilwrite_core::turkish_sort_key(&p.plain_text()))
                 .unwrap_or_default();
             let tb = b
                 .as_paragraph()
-                .map(|p| p.plain_text().to_lowercase())
+                .map(|p| anvilwrite_core::turkish_sort_key(&p.plain_text()))
                 .unwrap_or_default();
             if ascending {
                 ta.cmp(&tb)
@@ -2920,6 +3344,12 @@ impl AnvilWriteApp {
         if self.doc.read_only {
             self.status_message =
                 "Belge Salt Okunur modda! Düzenlemek için korumayı kaldırın.".to_string();
+            return;
+        }
+        if self.normalized_multi_selection().is_some() {
+            self.copy_active_paragraph();
+            let _ = self.delete_multi_selection();
+            self.status_message = "Seçili paragraf aralığı kesildi.".to_string();
             return;
         }
         self.copy_active_paragraph();
@@ -2966,6 +3396,16 @@ impl AnvilWriteApp {
     pub fn paste_from_clipboard(&mut self) {
         if self.try_paste_clipboard_image() {
             return;
+        }
+        // Önce Windows Zengin Pano (`HTML Format` / `Rich Text Format`) içeriğini biçimleri koruyarak dene!
+        if let Some(rich) = read_windows_clipboard_rich() {
+            let pasted = match rich {
+                RichClipboardPayload::Html(html) => self.paste_rich_html(&html),
+                RichClipboardPayload::Rtf(rtf) => self.paste_rich_rtf(&rtf),
+            };
+            if pasted {
+                return;
+            }
         }
         let Ok(mut cb) = arboard::Clipboard::new() else {
             return;
@@ -3675,10 +4115,21 @@ impl AnvilWriteApp {
                 self.refresh_search();
             } else if ctx.input(|i| i.key_pressed(Key::F7)) {
                 self.run_spellcheck_and_open();
+            } else if ctx.input(|i| i.key_pressed(Key::F9)) {
+                self.update_all_fields_action();
             } else if ctx.input(|i| i.key_pressed(Key::F11)) && !is_overridden("focus_mode") {
                 self.focus_mode = !self.focus_mode;
             } else if ctx.input(|i| i.key_pressed(Key::F12)) {
                 self.save_as_dialog();
+            } else if !in_other_input && shift && ctx.input(|i| i.key_pressed(Key::ArrowDown)) {
+                let _ = self.extend_multi_selection_vertical(1);
+            } else if !in_other_input && shift && ctx.input(|i| i.key_pressed(Key::ArrowUp)) {
+                let _ = self.extend_multi_selection_vertical(-1);
+            } else if !in_other_input
+                && self.normalized_multi_selection().is_some()
+                && ctx.input(|i| i.key_pressed(Key::Backspace) || i.key_pressed(Key::Delete))
+            {
+                let _ = self.delete_multi_selection();
             } else if !in_other_input && shift && ctx.input(|i| i.key_pressed(Key::F3)) {
                 // Shift+F3: Türkçe küçük → Başlık → BÜYÜK harf döngüsü
                 if let Some(p) = self.doc.blocks.get(self.active_block).and_then(|b| b.as_paragraph()) {
@@ -3764,7 +4215,7 @@ impl AnvilWriteApp {
                     self.apply_paragraph_named_style(ParagraphStyle::Normal);
                 }
             } else {
-                self.new_document();
+                self.open_new_tab();
             }
         } else if ctx.input(|i| i.key_pressed(Key::P)) && (shift || !is_overridden("print")) {
             if shift {
@@ -3853,6 +4304,38 @@ impl AnvilWriteApp {
                     }
                 }
             }
+        } else if !in_other_input && !shift && ctx.input(|i| i.key_pressed(Key::A)) {
+            if !ctx.wants_keyboard_input()
+                || self.normalized_multi_selection().is_some()
+                || self
+                    .doc
+                    .blocks
+                    .get(self.active_block)
+                    .and_then(|b| b.as_paragraph())
+                    .map(|p| {
+                        let plen = p.plain_text().chars().count();
+                        plen == 0
+                            || self
+                                .active_selection
+                                .map(|(a, b)| a.min(b) == 0 && a.max(b) >= plen)
+                                .unwrap_or(false)
+                    })
+                    .unwrap_or(false)
+            {
+                let _ = self.select_all_document_paragraphs();
+            }
+        } else if !in_other_input
+            && !shift
+            && self.normalized_multi_selection().is_some()
+            && ctx.input(|i| i.key_pressed(Key::C))
+        {
+            self.copy_active_paragraph();
+        } else if !in_other_input
+            && !shift
+            && self.normalized_multi_selection().is_some()
+            && ctx.input(|i| i.key_pressed(Key::X))
+        {
+            self.cut_active_paragraph();
         } else if !in_other_input && shift && ctx.input(|i| i.key_pressed(Key::A)) {
             self.transform_active_case(CaseTransform::Uppercase);
         } else if !in_other_input && shift && ctx.input(|i| i.key_pressed(Key::C)) {
@@ -4721,6 +5204,182 @@ fn is_windows_ctrl_v_down() -> bool {
 
 #[cfg(not(windows))]
 fn is_windows_ctrl_v_down() -> bool {
+    false
+}
+
+/// Paragraf run'larını karakter aralığı `[start_char..end_char)` üzerinden UTF-8 güvenli dilimler.
+fn slice_paragraph_runs(
+    p: &anvilwrite_core::Paragraph,
+    start_char: usize,
+    end_char: usize,
+) -> Vec<anvilwrite_core::TextRun> {
+    if start_char >= end_char {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    for run in &p.runs {
+        let chars: Vec<char> = run.text.chars().collect();
+        let r_start = pos;
+        let r_end = pos + chars.len();
+        pos = r_end;
+        let lo = start_char.max(r_start);
+        let hi = end_char.min(r_end);
+        if lo < hi {
+            let seg: String = chars[(lo - r_start)..(hi - r_start)].iter().collect();
+            if !seg.is_empty() {
+                out.push(anvilwrite_core::TextRun::new(seg, run.style.clone()));
+            }
+        }
+    }
+    out
+}
+
+enum RichClipboardPayload {
+    Html(String),
+    Rtf(Vec<u8>),
+}
+
+#[cfg(windows)]
+fn read_windows_clipboard_rich() -> Option<RichClipboardPayload> {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterClipboardFormatW(lpszFormat: *const u16) -> u32;
+        fn OpenClipboard(hWndNewOwner: *mut c_void) -> i32;
+        fn CloseClipboard() -> i32;
+        fn GetClipboardData(uFormat: u32) -> *mut c_void;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalLock(hMem: *mut c_void) -> *mut u8;
+        fn GlobalUnlock(hMem: *mut c_void) -> i32;
+        fn GlobalSize(hMem: *mut c_void) -> usize;
+    }
+    let html_name: Vec<u16> = "HTML Format\0".encode_utf16().collect();
+    let rtf_name: Vec<u16> = "Rich Text Format\0".encode_utf16().collect();
+    unsafe {
+        let cf_html = RegisterClipboardFormatW(html_name.as_ptr());
+        let cf_rtf = RegisterClipboardFormatW(rtf_name.as_ptr());
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let mut result: Option<RichClipboardPayload> = None;
+        for (fmt, is_html) in [(cf_html, true), (cf_rtf, false)] {
+            if fmt == 0 {
+                continue;
+            }
+            let hmem = GetClipboardData(fmt);
+            if hmem.is_null() {
+                continue;
+            }
+            let sz = GlobalSize(hmem);
+            if sz == 0 || sz > 8 * 1024 * 1024 {
+                continue;
+            }
+            let ptr = GlobalLock(hmem);
+            if !ptr.is_null() {
+                let slice = std::slice::from_raw_parts(ptr, sz);
+                let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+                if end > 0 {
+                    if is_html {
+                        if let Ok(s) = std::str::from_utf8(&slice[..end]) {
+                            result = Some(RichClipboardPayload::Html(s.to_string()));
+                        }
+                    } else {
+                        result = Some(RichClipboardPayload::Rtf(slice[..end].to_vec()));
+                    }
+                }
+                let _ = GlobalUnlock(hmem);
+            }
+            if result.is_some() {
+                break;
+            }
+        }
+        let _ = CloseClipboard();
+        result
+    }
+}
+
+#[cfg(not(windows))]
+fn read_windows_clipboard_rich() -> Option<RichClipboardPayload> {
+    None
+}
+
+#[cfg(windows)]
+fn write_windows_clipboard_html_and_text(plain: &str, cf_html: &str) -> bool {
+    use std::ffi::c_void;
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterClipboardFormatW(lpszFormat: *const u16) -> u32;
+        fn OpenClipboard(hWndNewOwner: *mut c_void) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn CloseClipboard() -> i32;
+        fn SetClipboardData(uFormat: u32, hMem: *mut c_void) -> *mut c_void;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalAlloc(uFlags: u32, dwBytes: usize) -> *mut c_void;
+        fn GlobalLock(hMem: *mut c_void) -> *mut u8;
+        fn GlobalUnlock(hMem: *mut c_void) -> i32;
+        fn GlobalFree(hMem: *mut c_void) -> *mut c_void;
+    }
+    let html_name: Vec<u16> = "HTML Format\0".encode_utf16().collect();
+    let utf16: Vec<u16> = plain.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut html_bytes = cf_html.as_bytes().to_vec();
+    html_bytes.push(0);
+    unsafe {
+        let cf_html_fmt = RegisterClipboardFormatW(html_name.as_ptr());
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let mut ok_any = false;
+
+        let u_bytes = utf16.len() * 2;
+        let h_txt = GlobalAlloc(GMEM_MOVEABLE, u_bytes);
+        if !h_txt.is_null() {
+            let p = GlobalLock(h_txt);
+            if !p.is_null() {
+                std::ptr::copy_nonoverlapping(utf16.as_ptr() as *const u8, p, u_bytes);
+                let _ = GlobalUnlock(h_txt);
+                if !SetClipboardData(CF_UNICODETEXT, h_txt).is_null() {
+                    ok_any = true;
+                } else {
+                    let _ = GlobalFree(h_txt);
+                }
+            } else {
+                let _ = GlobalFree(h_txt);
+            }
+        }
+
+        if cf_html_fmt != 0 {
+            let h_html = GlobalAlloc(GMEM_MOVEABLE, html_bytes.len());
+            if !h_html.is_null() {
+                let p = GlobalLock(h_html);
+                if !p.is_null() {
+                    std::ptr::copy_nonoverlapping(html_bytes.as_ptr(), p, html_bytes.len());
+                    let _ = GlobalUnlock(h_html);
+                    if !SetClipboardData(cf_html_fmt, h_html).is_null() {
+                        ok_any = true;
+                    } else {
+                        let _ = GlobalFree(h_html);
+                    }
+                } else {
+                    let _ = GlobalFree(h_html);
+                }
+            }
+        }
+
+        let _ = CloseClipboard();
+        ok_any
+    }
+}
+
+#[cfg(not(windows))]
+fn write_windows_clipboard_html_and_text(_plain: &str, _cf_html: &str) -> bool {
     false
 }
 
