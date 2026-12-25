@@ -9,13 +9,32 @@ use anvilwrite_core::{
     Alignment, Block, ColorRgb, ListKind, Paragraph, ParagraphStyle, TextRun, TextStyle,
 };
 
+/// Zengin pano DoS / derin iç içe HTML koruma sınırları.
+const MAX_CLIPBOARD_HTML_BYTES: usize = 4 * 1024 * 1024;
+const MAX_CLIPBOARD_RTF_BYTES: usize = 4 * 1024 * 1024;
+const MAX_CLIPBOARD_PARAS: usize = 4096;
+const MAX_STYLE_STACK_DEPTH: usize = 64;
+const MAX_LIST_STACK_DEPTH: usize = 16;
+
+fn truncate_utf8_safe(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 /// Pano veya tarayıcıdan gelen `CF_HTML` veya ham HTML parçasını biçimlendirilmiş paragraflara çevirir.
 pub fn parse_rich_html_fragment(
     raw_html: &str,
     default_font: &str,
     default_size: f32,
 ) -> Vec<Paragraph> {
-    let fragment = extract_cf_html_fragment(raw_html);
+    let capped_raw = truncate_utf8_safe(raw_html, MAX_CLIPBOARD_HTML_BYTES);
+    let fragment = extract_cf_html_fragment(capped_raw);
     let mut paras: Vec<Paragraph> = Vec::new();
     let mut next_id: u64 = 1;
 
@@ -49,7 +68,7 @@ pub fn parse_rich_html_fragment(
             para.merge_adjacent_runs();
             // Boş baştaki/sondaki gereksiz tek boşluklu yapay paragrafları atla
             let plain = para.plain_text();
-            if !plain.trim().is_empty() {
+            if !plain.trim().is_empty() && paras.len() < MAX_CLIPBOARD_PARAS {
                 let mut done = Paragraph::new(*next_id);
                 *next_id += 1;
                 done.runs.clear();
@@ -66,7 +85,7 @@ pub fn parse_rich_html_fragment(
     let len = bytes.len();
     let mut i = 0usize;
 
-    while i < len {
+    while i < len && paras.len() < MAX_CLIPBOARD_PARAS {
         if bytes[i] == b'<' {
             // HTML yorumu: `<!-- ... -->`
             if fragment[i..].starts_with("<!--") {
@@ -175,10 +194,14 @@ pub fn parse_rich_html_fragment(
                     );
                 }
                 "ul" => {
-                    list_stack.push(ListKind::Bullet);
+                    if list_stack.len() < MAX_LIST_STACK_DEPTH {
+                        list_stack.push(ListKind::Bullet);
+                    }
                 }
                 "ol" => {
-                    list_stack.push(ListKind::Numbered);
+                    if list_stack.len() < MAX_LIST_STACK_DEPTH {
+                        list_stack.push(ListKind::Numbered);
+                    }
                 }
                 "p" | "div" | "blockquote" | "li" | "tr" | "pre" | "h1" | "h2" | "h3" | "h4"
                 | "h5" | "h6" => {
@@ -190,7 +213,7 @@ pub fn parse_rich_html_fragment(
                         &mut paras,
                         &mut next_id,
                     );
-                    if !is_self_closing {
+                    if !is_self_closing && style_stack.len() < MAX_STYLE_STACK_DEPTH {
                         style_stack.push((tag.clone(), cur_style.clone()));
                     }
                     cur_para.alignment = parse_html_align(attrs_raw);
@@ -230,41 +253,43 @@ pub fn parse_rich_html_fragment(
                     }
                     if tag == "th" && !is_self_closing {
                         flush_run(&mut cur_text, &mut cur_para, &cur_style, &mut has_content_in_para);
-                        style_stack.push((tag.clone(), cur_style.clone()));
+                        if style_stack.len() < MAX_STYLE_STACK_DEPTH {
+                            style_stack.push((tag.clone(), cur_style.clone()));
+                        }
                         cur_style.bold = true;
                     }
                 }
                 "b" | "strong" => {
                     flush_run(&mut cur_text, &mut cur_para, &cur_style, &mut has_content_in_para);
-                    if !is_self_closing {
+                    if !is_self_closing && style_stack.len() < MAX_STYLE_STACK_DEPTH {
                         style_stack.push((tag, cur_style.clone()));
                         cur_style.bold = true;
                     }
                 }
                 "i" | "em" => {
                     flush_run(&mut cur_text, &mut cur_para, &cur_style, &mut has_content_in_para);
-                    if !is_self_closing {
+                    if !is_self_closing && style_stack.len() < MAX_STYLE_STACK_DEPTH {
                         style_stack.push((tag, cur_style.clone()));
                         cur_style.italic = true;
                     }
                 }
                 "u" | "ins" => {
                     flush_run(&mut cur_text, &mut cur_para, &cur_style, &mut has_content_in_para);
-                    if !is_self_closing {
+                    if !is_self_closing && style_stack.len() < MAX_STYLE_STACK_DEPTH {
                         style_stack.push((tag, cur_style.clone()));
                         cur_style.underline = true;
                     }
                 }
                 "s" | "del" | "strike" => {
                     flush_run(&mut cur_text, &mut cur_para, &cur_style, &mut has_content_in_para);
-                    if !is_self_closing {
+                    if !is_self_closing && style_stack.len() < MAX_STYLE_STACK_DEPTH {
                         style_stack.push((tag, cur_style.clone()));
                         cur_style.strikethrough = true;
                     }
                 }
                 "sup" => {
                     flush_run(&mut cur_text, &mut cur_para, &cur_style, &mut has_content_in_para);
-                    if !is_self_closing {
+                    if !is_self_closing && style_stack.len() < MAX_STYLE_STACK_DEPTH {
                         style_stack.push((tag, cur_style.clone()));
                         cur_style.superscript = true;
                         cur_style.subscript = false;
@@ -272,7 +297,7 @@ pub fn parse_rich_html_fragment(
                 }
                 "sub" => {
                     flush_run(&mut cur_text, &mut cur_para, &cur_style, &mut has_content_in_para);
-                    if !is_self_closing {
+                    if !is_self_closing && style_stack.len() < MAX_STYLE_STACK_DEPTH {
                         style_stack.push((tag, cur_style.clone()));
                         cur_style.subscript = true;
                         cur_style.superscript = false;
@@ -280,14 +305,14 @@ pub fn parse_rich_html_fragment(
                 }
                 "code" => {
                     flush_run(&mut cur_text, &mut cur_para, &cur_style, &mut has_content_in_para);
-                    if !is_self_closing {
+                    if !is_self_closing && style_stack.len() < MAX_STYLE_STACK_DEPTH {
                         style_stack.push((tag, cur_style.clone()));
                         cur_style.font_family = "Consolas".to_string();
                     }
                 }
                 "a" => {
                     flush_run(&mut cur_text, &mut cur_para, &cur_style, &mut has_content_in_para);
-                    if !is_self_closing {
+                    if !is_self_closing && style_stack.len() < MAX_STYLE_STACK_DEPTH {
                         style_stack.push((tag, cur_style.clone()));
                         if let Some(href) = get_html_attr(attrs_raw, "href") {
                             if let Some(safe) = sanitize_clipboard_url(&href) {
@@ -301,7 +326,7 @@ pub fn parse_rich_html_fragment(
                 }
                 "span" | "font" | "mark" => {
                     flush_run(&mut cur_text, &mut cur_para, &cur_style, &mut has_content_in_para);
-                    if !is_self_closing {
+                    if !is_self_closing && style_stack.len() < MAX_STYLE_STACK_DEPTH {
                         style_stack.push((tag.clone(), cur_style.clone()));
                         if tag == "mark" {
                             cur_style.highlight = Some(ColorRgb::new(254, 240, 138));
@@ -354,13 +379,19 @@ pub fn parse_rich_html_fragment(
 
 /// Ham RTF pano içeriğini biçimlendirilmiş paragraf listesine dönüştürür.
 pub fn parse_rich_rtf_fragment(raw_rtf: &[u8]) -> Vec<Paragraph> {
-    let doc = crate::rtf_io::parse_rtf_bytes(raw_rtf, "Pano");
+    let capped = if raw_rtf.len() > MAX_CLIPBOARD_RTF_BYTES {
+        &raw_rtf[..MAX_CLIPBOARD_RTF_BYTES]
+    } else {
+        raw_rtf
+    };
+    let doc = crate::rtf_io::parse_rtf_bytes(capped, "Pano");
     doc.blocks
         .into_iter()
         .filter_map(|b| match b {
             Block::Paragraph(p) if !p.plain_text().trim().is_empty() => Some(p),
             _ => None,
         })
+        .take(MAX_CLIPBOARD_PARAS)
         .collect()
 }
 
@@ -668,7 +699,7 @@ fn parse_css_color(val: &str) -> Option<ColorRgb> {
 
 fn sanitize_clipboard_url(url: &str) -> Option<String> {
     let t = url.trim();
-    if t.is_empty() {
+    if t.is_empty() || t.len() > 4096 || t.chars().any(|c| c.is_control()) {
         return None;
     }
     let low = t.to_ascii_lowercase();

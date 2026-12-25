@@ -1595,7 +1595,7 @@ endobj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 4 0 R /F2 5 0 R /F3 6 0 R /F4 7 0 R >> /XObject << /Im1 17 0 R /Im2 18 0 R /Im3 19 0 R >> >> /Contents 37 0 R >>
 endobj
 37 0 obj
-<< /Length 4524 >>
+<< /Length 4540 >>
 stream
 q 0.184 0.329 0.588 rg BT /F2 18.0 Tf 72.00 735.19 Td (4. Deneysel Bulgular) Tj ET Q
 q 0.184 0.329 0.588 rg BT /F2 15.0 Tf 72.00 703.94 Td (4.1. Bellek T\374ketimi ve Belge A\347\255l\255\220 Performans\255) Tj ET Q
@@ -1607,29 +1607,29 @@ q 0.22 0.28 0.36 rg BT /F3 9.5 Tf 72.00 604.94 Td (Tablo 1: Belge Boyutuna G\366
 q 0.957 0.965 0.976 rg 72.00 576.94 90.26 22.00 re f Q
 q 0.1 0.12 0.15 rg BT /F2 9.5 Tf 76.00 584.69 Td (Belge Y\374k\374) Tj ET Q
 q 0.957 0.965 0.976 rg 162.26 576.94 90.26 22.00 re f Q
-q 0.1 0.12 0.15 rg BT /F2 9.5 Tf 166.26 584.69 Td (AnvilWrite RAM ) Tj ET Q
+q 0.1 0.12 0.15 rg BT /F2 9.5 Tf 166.26 584.69 Td (AnvilWrite RAM \() Tj ET Q
 q 0.957 0.965 0.976 rg 252.51 576.94 90.26 22.00 re f Q
-q 0.1 0.12 0.15 rg BT /F2 9.5 Tf 256.51 584.69 Td (MS Word RAM \(MB) Tj ET Q
+q 0.1 0.12 0.15 rg BT /F2 9.5 Tf 256.51 584.69 Td (MS Word RAM \(MB\)) Tj ET Q
 q 0.957 0.965 0.976 rg 342.77 576.94 90.26 22.00 re f Q
-q 0.1 0.12 0.15 rg BT /F2 9.5 Tf 346.77 584.69 Td (AnvilWrite A\347\255l) Tj ET Q
+q 0.1 0.12 0.15 rg BT /F2 9.5 Tf 346.77 584.69 Td (AnvilWrite A\347\255l\255) Tj ET Q
 q 0.957 0.965 0.976 rg 433.02 576.94 90.26 22.00 re f Q
-q 0.1 0.12 0.15 rg BT /F2 9.5 Tf 437.02 584.69 Td (MS Word A\347\255l\255\220 ) Tj ET Q
-q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 76.00 562.69 Td (10.000 Kelime \() Tj ET Q
+q 0.1 0.12 0.15 rg BT /F2 9.5 Tf 437.02 584.69 Td (MS Word A\347\255l\255\220 \() Tj ET Q
+q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 76.00 562.69 Td (10.000 Kelime \(~) Tj ET Q
 q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 166.26 562.69 Td (9.4) Tj ET Q
 q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 256.51 562.69 Td (142.0) Tj ET Q
 q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 346.77 562.69 Td (14) Tj ET Q
 q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 437.02 562.69 Td (168) Tj ET Q
-q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 76.00 540.69 Td (50.000 Kelime \() Tj ET Q
+q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 76.00 540.69 Td (50.000 Kelime \(~) Tj ET Q
 q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 166.26 540.69 Td (13.2) Tj ET Q
 q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 256.51 540.69 Td (194.5) Tj ET Q
 q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 346.77 540.69 Td (46) Tj ET Q
 q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 437.02 540.69 Td (225) Tj ET Q
-q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 76.00 518.69 Td (100.000 Kelime ) Tj ET Q
+q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 76.00 518.69 Td (100.000 Kelime \() Tj ET Q
 q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 166.26 518.69 Td (17.1) Tj ET Q
 q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 256.51 518.69 Td (241.0) Tj ET Q
 q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 346.77 518.69 Td (88) Tj ET Q
 q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 437.02 518.69 Td (284) Tj ET Q
-q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 76.00 496.69 Td (150.000 Kelime ) Tj ET Q
+q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 76.00 496.69 Td (150.000 Kelime \() Tj ET Q
 q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 166.26 496.69 Td (20.3) Tj ET Q
 q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 256.51 496.69 Td (282.0) Tj ET Q
 q 0.1 0.12 0.15 rg BT /F1 9.5 Tf 346.77 496.69 Td (128) Tj ET Q
@@ -1799,14 +1799,14 @@ xref
 0005351024 00000 n 
 0005352188 00000 n 
 0005352403 00000 n 
-0005356979 00000 n 
-0005357194 00000 n 
-0005361026 00000 n 
-0005361241 00000 n 
-0005366394 00000 n 
-0005366609 00000 n 
+0005356995 00000 n 
+0005357210 00000 n 
+0005361042 00000 n 
+0005361257 00000 n 
+0005366410 00000 n 
+0005366625 00000 n 
 trailer
 << /Size 44 /Root 1 0 R >>
 startxref
-5367496
+5367512
 %%EOF

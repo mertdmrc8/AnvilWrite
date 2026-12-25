@@ -949,4 +949,27 @@ mod tests {
             doc.detect_stale_fields()
         );
     }
+
+    #[test]
+    fn test_v3121_round9_remove_block_cleans_notes_and_crossrefs() {
+        let mut doc = Document::new_blank("R9 Cleanup", "Calibri", 11.0);
+        let p0_id = doc.blocks[0].as_paragraph().unwrap().id;
+        doc.add_footnote(p0_id, "Tek blok dipnotu".into());
+        doc.add_endnote(0, "Tek blok sonnotu".into());
+        doc.add_comment(p0_id, "Yazar".into(), "25.12.2026".into(), "Yorum".into());
+        // Tek bloklu belgede `remove_block(0)` paragrafı temizlerken bağlı dipnot/sonnot/yorumları da temizlemeli!
+        assert_eq!(doc.remove_block(0), 0);
+        assert_eq!(doc.blocks.len(), 1);
+        assert!(doc.footnotes.is_empty());
+        assert!(doc.endnotes.is_empty());
+        assert!(doc.comments.is_empty());
+
+        // Hedef tablo silindiğinde ona işaret eden çapraz başvuru öksüz kalmamalı!
+        let tidx = doc.insert_table_after(0, 2, 2);
+        let tid = doc.blocks[tidx].as_table().unwrap().id;
+        assert!(doc.insert_cross_reference(0, tid, CrossRefKind::Table).is_some());
+        assert_eq!(doc.cross_refs.len(), 1);
+        doc.remove_block(tidx);
+        assert!(doc.cross_refs.is_empty(), "Silinen tabloya ait çapraz başvuru temizlenmeli!");
+    }
 }

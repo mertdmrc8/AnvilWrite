@@ -602,4 +602,71 @@ mod round7_tests {
         let pos_fn2 = pdf_s.find("Sayfa 2 kendi alt dipnotu").expect("Sayfa 2 dipnotu PDF'te olmalı");
         assert!(pos_fn1 < pos_p2 && pos_p2 < pos_fn2, "Dipnotlar kendi sayfalarının altında dağıtılmalı!");
     }
+
+    #[test]
+    fn test_v3121_round9_adversarial_ttf_corrupt_clipboard_dos_xml_special_and_pdf_overflow() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Bozuk / kırpılmış / OTF-CFF (`OTTO`) TTF baytları paniklemeden `None` dönmeli!
+        let gids: std::collections::BTreeSet<u16> = [0u16, 1, 2].into_iter().collect();
+        assert!(pdf_ttf::subset_truetype_glyf(&[], &gids).is_none());
+        assert!(pdf_ttf::subset_truetype_glyf(b"OTTO\x00\x01\x00\x00\x00\x00\x00\x00", &gids).is_none());
+        assert!(pdf_ttf::subset_truetype_glyf(&[0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0], &gids).is_none());
+
+        // 2. Zengin Pano DoS & derin iç içe HTML + kontrol karakterli URL + bozuk RTF paniksiz sınırlandırılmalı!
+        let deep_html = format!(
+            "{}Derin İçerik ĞğİıŞş<a href=\"https://ornek.com/a\r\nb\">KötüLink</a>{}",
+            "<b>".repeat(250),
+            "</b>".repeat(250)
+        );
+        let parsed_deep = rich_clipboard::parse_rich_html_fragment(&deep_html, "Calibri", 11.0);
+        assert_eq!(parsed_deep.len(), 1);
+        assert!(parsed_deep[0].plain_text().contains("Derin İçerik ĞğİıŞş"));
+        assert!(
+            !parsed_deep[0].runs.iter().any(|r| r.style.hyperlink.is_some()),
+            "CRLF kontrol karakterli URL reddedilmeli!"
+        );
+        let malformed_rtf = br"{\rtf1\ansi {\b Bozuk \u999999? metin";
+        let _ = rich_clipboard::parse_rich_rtf_fragment(malformed_rtf);
+
+        // 3. XML özel karakterli (`<>&"'`) dipnot & sonnot DOCX gidiş-dönüşü
+        let mut xdoc = Document::new_blank("XML Special", "Calibri", 11.0);
+        let pid = xdoc.blocks[0].as_paragraph().unwrap().id;
+        xdoc.add_footnote(pid, "Dipnot <a & \"b\"> 'c'".into());
+        xdoc.add_endnote(0, "Sonnot <x & \"y\"> 'z'\nİkinci satır".into());
+        let xdocx = dir.path().join("r9_xml_notes.docx");
+        docx_writer::write_docx(&xdoc, &xdocx).unwrap();
+        let xre = docx_reader::read_docx(&xdocx).unwrap();
+        assert_eq!(xre.footnotes.len(), 1);
+        assert!(xre.footnotes[0].text.contains("<a & \"b\"> 'c'"));
+        assert_eq!(xre.endnotes.len(), 1);
+        assert!(xre.endnotes[0].text.contains("<x & \"y\"> 'z'"));
+
+        // 4. PDF: UTF-8 Türkçe köprü yüzde-kodlama + emoji + yoğun sayfa altı dipnot + 20 sütunlu tablo + küçük A5 sayfa sonsuz döngüsüz üretilmeli!
+        let mut pdoc = Document::new_blank("R9 PDF Stress", "Calibri", 11.0);
+        pdoc.page_setup.size = anvilwrite_core::PageSize::A5;
+        pdoc.page_setup.orientation = anvilwrite_core::Orientation::Landscape;
+        let p0_id = pdoc.blocks[0].as_paragraph().unwrap().id;
+        if let Some(p0) = pdoc.blocks[0].as_paragraph_mut() {
+            p0.runs.clear();
+            let mut st = anvilwrite_core::TextStyle::with_defaults("Calibri", 10.0);
+            st.hyperlink = Some("https://ornek.com/şişli bilgi".into());
+            p0.runs.push(anvilwrite_core::TextRun::new("Türkçe Link 🚀", st));
+        }
+        for i in 0..8 {
+            pdoc.add_footnote(p0_id, format!("Uzun sayfa altı dipnot satırı {} ĞğİıŞş", i + 1));
+        }
+        pdoc.insert_callout_after(0, anvilwrite_core::CalloutKind::Note, "Not", "Gövde");
+        pdoc.insert_chart_after(1, anvilwrite_core::ChartKind::Bar);
+        let t20 = pdoc.insert_table_after(2, 12, 20);
+        pdoc.blocks[t20].as_table_mut().unwrap().rows[0][0].text = "S1".into();
+        let r9_pdf = dir.path().join("r9_stress.pdf");
+        pdf_writer::write_pdf(&pdoc, &r9_pdf).unwrap();
+        let pdf_s = String::from_utf8_lossy(&std::fs::read(&r9_pdf).unwrap()).into_owned();
+        assert!(pdf_s.starts_with("%PDF-1.4") && pdf_s.contains("%%EOF"));
+        assert!(
+            pdf_s.contains("/URI (https://ornek.com/%C5%9Fi%C5%9Fli%20bilgi)"),
+            "PDF Türkçe/boşluklu URI yüzde-kodlanmalı!"
+        );
+    }
 }

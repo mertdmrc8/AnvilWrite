@@ -1991,17 +1991,35 @@ impl Document {
     pub fn remove_block(&mut self, idx: usize) -> usize {
         if self.blocks.len() <= 1 {
             if let Some(p) = self.blocks.get_mut(0).and_then(|b| b.as_paragraph_mut()) {
+                let pid = p.id;
                 p.set_plain_text_preserving_style(String::new());
+                self.footnotes.retain(|f| f.paragraph_id != pid);
+                self.endnotes.retain(|e| e.paragraph_id != pid);
+                self.comments.retain(|c| c.paragraph_id != pid);
+                self.cross_refs.retain(|cr| cr.target_block_id != pid);
             }
             return 0;
         }
         if idx < self.blocks.len() {
             let removed = self.blocks.remove(idx);
+            let removed_block_id = match &removed {
+                Block::Paragraph(p) => Some(p.id),
+                Block::Table(t) => Some(t.id),
+                Block::Image(im) => Some(im.id),
+                Block::Callout(cb) => Some(cb.id),
+                Block::Chart(ch) => Some(ch.id),
+                Block::Equation(eq) => Some(eq.id),
+                Block::Shape(sh) => Some(sh.id),
+                Block::PageBreak | Block::HorizontalRule => None,
+            };
             let removed_pid = removed.as_paragraph().map(|p| p.id);
             if let Some(pid) = removed_pid {
                 self.footnotes.retain(|f| f.paragraph_id != pid);
                 self.endnotes.retain(|e| e.paragraph_id != pid);
                 self.comments.retain(|c| c.paragraph_id != pid);
+            }
+            if let Some(bid) = removed_block_id {
+                self.cross_refs.retain(|cr| cr.target_block_id != bid);
             }
             self.bookmarks.retain(|b| b.block_index != idx);
             for b in &mut self.bookmarks {

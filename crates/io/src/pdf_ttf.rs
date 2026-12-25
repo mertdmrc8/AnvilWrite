@@ -6,9 +6,10 @@
 //! (`ĞğİıŞşÇçÖöÜü` + bileşik aksan parçaları) koruyarak gömer ve kesin `ttf-parser`
 //! metriklerini (`/Widths [0..255]`, `Ascent`, `Descent`, `FontBBox`, `CapHeight`) üretir.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
@@ -101,8 +102,28 @@ pub fn winansi_turkish_byte_to_char(byte: u8) -> Option<char> {
     }
 }
 
-/// Belge yazı tipi ailesi adına göre Windows `C:\Windows\Fonts` altından 4 varyantlı alt-kümelenmiş TTF yükler.
-pub fn load_embedded_ttf_family(family_name: &str) -> Option<EmbeddedTtfFamily> {
+/// Belge yazı tipi ailesi adına göre Windows `C:\Windows\Fonts` altından 4 varyantlı alt-kümelenmiş TTF yükler
+/// ve süreç içi önbellekte saklar (ardışık PDF dışa aktarımlarında sıfır disk/CPU yükü!).
+pub fn load_embedded_ttf_family(family_name: &str) -> Option<Arc<EmbeddedTtfFamily>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<EmbeddedTtfFamily>>>>> =
+        OnceLock::new();
+    let key = family_name.trim().to_ascii_lowercase();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(&key) {
+            return hit.clone();
+        }
+    }
+    let loaded = load_embedded_ttf_family_uncached(family_name).map(Arc::new);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() < 32 {
+            guard.insert(key, loaded.clone());
+        }
+    }
+    loaded
+}
+
+fn load_embedded_ttf_family_uncached(family_name: &str) -> Option<EmbeddedTtfFamily> {
     let fonts_dir = resolve_windows_fonts_dir()?;
     let candidates = family_font_candidates(family_name);
 
@@ -288,7 +309,7 @@ fn build_subset_variant(
 /// Saf Rust TrueType alt-kümeleyici (GID indekslerini koruyarak kullanılmayan `glyf` konturlarını
 /// sıfırlar, bileşik glif bileşenlerini özyinelemeli ekler ve 32-bit `loca` + SFNT sağlama
 /// toplamlarını ISO/IEC 14496-22 standardına tam uygun biçimde yeniden yazar).
-fn subset_truetype_glyf(raw: &[u8], initial_gids: &BTreeSet<u16>) -> Option<Vec<u8>> {
+pub fn subset_truetype_glyf(raw: &[u8], initial_gids: &BTreeSet<u16>) -> Option<Vec<u8>> {
     if raw.len() < 12 {
         return None;
     }
@@ -298,7 +319,7 @@ fn subset_truetype_glyf(raw: &[u8], initial_gids: &BTreeSet<u16>) -> Option<Vec<
         return None;
     }
     let num_tables = read_u16_be(raw, 4)? as usize;
-    if raw.len() < 12 + num_tables * 16 {
+    if num_tables == 0 || num_tables > 64 || raw.len() < 12 + num_tables * 16 {
         return None;
     }
 
@@ -318,7 +339,12 @@ fn subset_truetype_glyf(raw: &[u8], initial_gids: &BTreeSet<u16>) -> Option<Vec<
     let maxp = *tables.get(b"maxp")?;
     let loca = *tables.get(b"loca")?;
     let glyf = *tables.get(b"glyf")?;
-    if head.len() < 54 || maxp.len() < 6 {
+    if head.len() < 54
+        || maxp.len() < 6
+        || !tables.contains_key(b"cmap")
+        || !tables.contains_key(b"hhea")
+        || !tables.contains_key(b"hmtx")
+    {
         return None;
     }
     let index_to_loc_fmt = read_i16_be(head, 50)?;

@@ -486,6 +486,9 @@ pub fn draw_split_preview_pane(app: &mut AnvilWriteApp, ctx: &egui::Context) {
                 .id_salt("anvilwrite_split_scroll")
                 .show(ui, |ui| {
                     let block_len = app.doc.blocks.len();
+                    if block_len > 0 {
+                        app.split_active_block = app.split_active_block.min(block_len - 1);
+                    }
                     for idx in 0..block_len {
                         match &app.doc.blocks[idx] {
                             Block::Paragraph(p) => {
@@ -632,8 +635,13 @@ pub fn draw_split_preview_pane(app: &mut AnvilWriteApp, ctx: &egui::Context) {
             if let Some((e_idx, new_txt)) = deferred_edit {
                 if !app.doc.read_only {
                     app.snapshot_before_edit();
+                    let new_char_len = new_txt.chars().count();
                     if let Some(p) = app.doc.blocks.get_mut(e_idx).and_then(|b| b.as_paragraph_mut()) {
                         p.sync_plain_text_smart(new_txt);
+                    }
+                    if app.active_block == e_idx {
+                        app.active_cursor_char = app.active_cursor_char.min(new_char_len);
+                        app.active_selection = None;
                     }
                 }
             }
@@ -3133,6 +3141,7 @@ fn draw_table_block(
         return None;
     };
     let mut dirty = false;
+    let mut skip_undo_snapshot = false;
 
     ui.add_space(6.0);
     // AnvilGrid Canlı Bağlı Tablo Şeridi (`Veriyi Yenile`)
@@ -3313,16 +3322,19 @@ fn draw_table_block(
 
     let cols = tbl.col_count().max(1);
     let col_weights = tbl.normalized_col_widths();
-    let total_inner_w = (content_w - (cols as f32) * 14.0).max(cols as f32 * 40.0);
+    let pad_per_col = if cols > 10 { 4.0 } else { 14.0 };
+    let cell_margin_x: i8 = if cols > 10 { 2 } else { 6 };
+    let total_inner_w = (content_w - (cols as f32) * pad_per_col).max(cols as f32 * 14.0);
+    let min_col_px = (total_inner_w / cols as f32).min(40.0).max(14.0);
     let col_widths_px: Vec<f32> = col_weights
         .iter()
-        .map(|w| (w * total_inner_w).max(40.0))
+        .map(|w| (w * total_inner_w).max(min_col_px))
         .collect();
     let span_cell_w = |start_c: usize, span: usize| -> f32 {
         let sum_inner: f32 = (start_c..(start_c + span).min(col_widths_px.len()))
             .map(|ci| col_widths_px[ci])
             .sum();
-        sum_inner + (span.saturating_sub(1) as f32) * 12.0
+        sum_inner + (span.saturating_sub(1) as f32) * (cell_margin_x as f32 * 2.0)
     };
     let border_col = if tbl.show_borders {
         Color32::from_rgb(188, 196, 208)
@@ -3442,7 +3454,7 @@ fn draw_table_block(
                         egui::Frame::new()
                             .fill(fill)
                             .stroke(Stroke::new(0.6_f32, border_col))
-                            .inner_margin(egui::Margin::symmetric(6, 4))
+                            .inner_margin(egui::Margin::symmetric(cell_margin_x, 4))
                             .show(ui, |ui| {
                                 ui.set_width(eff_w);
                                 let font = if cell.bold || (r == 0 && tbl.header_row) {
@@ -3455,7 +3467,7 @@ fn draw_table_block(
                                         .id(egui::Id::new(("anvilwrite_tbl", app.doc_session_id, tbl.id, r, c)))
                                         .frame(false)
                                         .interactive(!app.doc.read_only)
-                                        .desired_width((eff_w - 8.0).max(32.0))
+                                        .desired_width((eff_w - 6.0).max(12.0))
                                         .desired_rows(cell.row_span.max(1))
                                         .font(font)
                                         .text_color(cell_ink),
@@ -3480,14 +3492,16 @@ fn draw_table_block(
                 });
             }
         });
-    // Canlı Tablo Sütun Genişliği Sürükleme Tutamaçları (her sütun sınırı fareyle boyutlandırılabilir!)
+    // Canlı Tablo Sütun Genişliği Sürükleme Tutamaçları (her sütun sınırı fareyle boyutlandırılabilir;
+    // Undo anlık görüntüsü yalnızca sürükleme başlangıcında 1 kez alınır!)
     if !app.doc.read_only && cols >= 2 {
         let tbl_rect = tbl_frame_resp.response.rect;
         let total_w = tbl_rect.width().max(80.0);
         let mut acc_x = tbl_rect.min.x;
         let clip_painter = ui.painter().with_clip_rect(tbl_rect.intersect(ui.clip_rect()));
+        let col_chrome = cell_margin_x as f32 * 2.0;
         for c in 0..(cols - 1) {
-            acc_x += col_widths_px[c] + 12.0;
+            acc_x += col_widths_px[c] + col_chrome;
             let handle_rect = Rect::from_min_max(
                 Pos2::new(acc_x - 3.5, tbl_rect.min.y),
                 Pos2::new(acc_x + 3.5, tbl_rect.max.y),
@@ -3504,10 +3518,14 @@ fn draw_table_block(
                     Stroke::new(2.0_f32, pal.word_blue_bright),
                 );
             }
+            if h_resp.drag_started() {
+                app.snapshot_before_edit();
+            }
             if h_resp.dragged() {
                 let dx = h_resp.drag_delta().x;
                 if dx.abs() > 0.25 && tbl.adjust_col_divider(c, dx / total_w) {
                     dirty = true;
+                    skip_undo_snapshot = true;
                 }
             }
         }
@@ -3515,7 +3533,9 @@ fn draw_table_block(
     ui.add_space(8.0);
 
     if dirty && !app.doc.read_only {
-        app.snapshot_before_edit();
+        if !skip_undo_snapshot {
+            app.snapshot_before_edit();
+        }
         app.doc.blocks[idx] = Block::Table(tbl);
     }
     act

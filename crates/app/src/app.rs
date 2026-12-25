@@ -1255,6 +1255,11 @@ impl AnvilWriteApp {
             .unwrap_or(0);
         self.active_cursor_char = self.active_cursor_char.min(cur_len);
         self.active_selection = None;
+        self.multi_para_selection = None;
+        self.mouse_multi_drag_anchor = None;
+        self.split_active_block = self
+            .split_active_block
+            .min(self.doc.blocks.len().saturating_sub(1));
         self.active_table_cell = None;
         self.prune_unused_image_textures();
         if !self.find_query.is_empty() && (self.show_find_replace || !self.search_matches.is_empty())
@@ -1510,15 +1515,22 @@ impl AnvilWriteApp {
             .unwrap_or_default();
 
         self.snapshot_before_edit();
+        let mut cleared_sb_pid: Option<u64> = None;
         if let Some(p) = self.doc.blocks.get_mut(sb).and_then(|b| b.as_paragraph_mut()) {
             let fallback_st = p.primary_style();
             let mut merged = prefix_runs;
             merged.extend(suffix_runs);
             if merged.is_empty() {
+                cleared_sb_pid = Some(p.id);
                 merged.push(anvilwrite_core::TextRun::new(String::new(), fallback_st));
             }
             p.runs = merged;
             p.merge_adjacent_runs();
+        }
+        if let Some(pid) = cleared_sb_pid {
+            self.doc.footnotes.retain(|f| f.paragraph_id != pid);
+            self.doc.endnotes.retain(|e| e.paragraph_id != pid);
+            self.doc.comments.retain(|c| c.paragraph_id != pid);
         }
         // Aradaki ve bitiş bloğunu sondan başa sil (yer imi / değişiklik izleme indeksleri senkron kalır!)
         for bi in ((sb + 1)..=eb).rev() {
@@ -1526,8 +1538,19 @@ impl AnvilWriteApp {
                 self.doc.remove_block(bi);
             }
         }
+        self.doc.ensure_non_empty();
         self.active_block = sb.min(self.doc.blocks.len().saturating_sub(1));
-        self.active_cursor_char = sc;
+        self.split_active_block = self
+            .split_active_block
+            .min(self.doc.blocks.len().saturating_sub(1));
+        let final_len = self
+            .doc
+            .blocks
+            .get(self.active_block)
+            .and_then(|b| b.as_paragraph())
+            .map(|p| p.plain_text().chars().count())
+            .unwrap_or(0);
+        self.active_cursor_char = sc.min(final_len);
         self.active_selection = None;
         self.clear_multi_selection();
         self.prune_unused_image_textures();
@@ -4122,9 +4145,42 @@ impl AnvilWriteApp {
             } else if ctx.input(|i| i.key_pressed(Key::F12)) {
                 self.save_as_dialog();
             } else if !in_other_input && shift && ctx.input(|i| i.key_pressed(Key::ArrowDown)) {
-                let _ = self.extend_multi_selection_vertical(1);
+                // Çoklu seçim zaten etkinse veya tek satırlı/son satırdaki paragraftaysa sonraki paragrafa uzat!
+                let should_cross = self.normalized_multi_selection().is_some()
+                    || !ctx.wants_keyboard_input()
+                    || self
+                        .doc
+                        .blocks
+                        .get(self.active_block)
+                        .and_then(|b| b.as_paragraph())
+                        .map(|p| {
+                            let plain = p.plain_text();
+                            let chars: Vec<char> = plain.chars().collect();
+                            let pos = self.active_cursor_char.min(chars.len());
+                            !chars[pos..].contains(&'\n') && chars.len().saturating_sub(pos) <= 90
+                        })
+                        .unwrap_or(true);
+                if should_cross {
+                    let _ = self.extend_multi_selection_vertical(1);
+                }
             } else if !in_other_input && shift && ctx.input(|i| i.key_pressed(Key::ArrowUp)) {
-                let _ = self.extend_multi_selection_vertical(-1);
+                let should_cross = self.normalized_multi_selection().is_some()
+                    || !ctx.wants_keyboard_input()
+                    || self
+                        .doc
+                        .blocks
+                        .get(self.active_block)
+                        .and_then(|b| b.as_paragraph())
+                        .map(|p| {
+                            let plain = p.plain_text();
+                            let chars: Vec<char> = plain.chars().collect();
+                            let pos = self.active_cursor_char.min(chars.len());
+                            !chars[..pos].contains(&'\n') && pos <= 90
+                        })
+                        .unwrap_or(true);
+                if should_cross {
+                    let _ = self.extend_multi_selection_vertical(-1);
+                }
             } else if !in_other_input
                 && self.normalized_multi_selection().is_some()
                 && ctx.input(|i| i.key_pressed(Key::Backspace) || i.key_pressed(Key::Delete))

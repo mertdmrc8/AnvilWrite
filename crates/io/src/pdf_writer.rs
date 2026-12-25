@@ -649,7 +649,7 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                             ));
                         }
                         let f_tag = if cell.bold || is_hdr { "/F2" } else { "/F1" };
-                        let max_c = ((cell_w - 8.0) / 5.2).max(4.0) as usize;
+                        let max_c = ((cell_w - 6.0) / 5.2).max(1.0) as usize;
                         let cell_txt: String = cell.text.replace('\n', " ").chars().take(max_c).collect();
                         let approx_tw = (cell_txt.chars().count() as f32) * 4.8;
                         let tx = match cell.alignment {
@@ -675,13 +675,19 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                         started_new_slice = true;
                     }
                     let col_left = ml + cur_col as f32 * (content_w + eff_gap);
-                    // Bölünen sayfada `w:tblHeader` (header_row) etkinse başlık satırını otomatik tekrarla!
-                    if started_new_slice && r_idx > 0 && tbl.header_row && !tbl.rows.is_empty() {
+                    // Bölünen sayfada `w:tblHeader` (header_row) etkinse ve en az başlık + 1 veri satırı sığıyorsa tekrarla!
+                    let post_break_mb = mb + calc_page_fn_reserve(&cur_page_footnotes);
+                    if started_new_slice
+                        && r_idx > 0
+                        && tbl.header_row
+                        && !tbl.rows.is_empty()
+                        && (y - post_break_mb) >= row_h * 2.0
+                    {
                         draw_single_row(&mut cur_stream, &tbl.rows[0], true, col_left, y, 1, 1);
                         y -= row_h;
                     }
                     let row_bottom = y - row_h;
-                    let rows_fit_here = ((y - cur_eff_mb) / row_h).floor().max(1.0) as usize;
+                    let rows_fit_here = ((y - post_break_mb) / row_h).floor().max(1.0) as usize;
                     // Sayfa/sütun bölünmesinde önceki satırdan devam eden dikey birleştirilmiş hücrelerin
                     // kenarlık ve arka plan dolgusunu yeni sayfada da kesintisiz çiz!
                     if started_new_slice && r_idx > 0 {
@@ -826,7 +832,7 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                         let draw_w = (base_w * k).max(24.0);
                         let draw_h = (base_h * k).max(24.0);
                         let cap_h = if im.caption.trim().is_empty() { 0.0 } else { 16.0 };
-                        if y - (draw_h + cap_h + 10.0) < mb {
+                        if y - (draw_h + cap_h + 10.0) < eff_mb {
                             advance_column_or_page(&mut pages, &mut pages_links, &mut cur_page_links, &mut cur_page_footnotes, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                         }
                         let col_left = ml + cur_col as f32 * (content_w + eff_gap);
@@ -858,7 +864,7 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                     }
                 } else {
                     let h = 24.0;
-                    if y - h < mb {
+                    if y - h < eff_mb {
                         advance_column_or_page(&mut pages, &mut pages_links, &mut cur_page_links, &mut cur_page_footnotes, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                     }
                     let col_left = ml + cur_col as f32 * (content_w + eff_gap);
@@ -875,7 +881,7 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
             Block::Chart(ch) => {
                 let card_h = 166.0;
                 let cap_h = if ch.caption.trim().is_empty() { 0.0 } else { 14.0 };
-                if y - (card_h + cap_h + 10.0) < mb {
+                if y - (card_h + cap_h + 10.0) < eff_mb {
                     advance_column_or_page(&mut pages, &mut pages_links, &mut cur_page_links, &mut cur_page_footnotes, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                 }
                 let col_left = ml + cur_col as f32 * (content_w + eff_gap);
@@ -1103,7 +1109,7 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
             }
             Block::Equation(eq) => {
                 let box_h = 30.0;
-                if y - box_h < mb {
+                if y - box_h < eff_mb {
                     advance_column_or_page(&mut pages, &mut pages_links, &mut cur_page_links, &mut cur_page_footnotes, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                 }
                 let col_left = ml + cur_col as f32 * (content_w + eff_gap);
@@ -1141,7 +1147,7 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
             Block::Callout(cb) => {
                 let body_lines = wrap_text_words(&cb.body, ((content_w - 24.0) / 5.2).max(12.0) as usize);
                 let box_h = 24.0 + body_lines.len() as f32 * 13.5 + 10.0;
-                if y - box_h < mb {
+                if y - box_h < eff_mb {
                     advance_column_or_page(&mut pages, &mut pages_links, &mut cur_page_links, &mut cur_page_footnotes, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                 }
                 let col_left = ml + cur_col as f32 * (content_w + eff_gap);
@@ -1178,7 +1184,7 @@ pub fn write_pdf_with_meta(doc: &Document, path: &Path, meta: &PdfPrintMeta) -> 
                 let box_h = sh.height_pt.clamp(56.0, 220.0);
                 let min_w = content_w.min(160.0);
                 let box_w = sh.width_pt.clamp(min_w, content_w);
-                if y - box_h < mb {
+                if y - box_h < eff_mb {
                     advance_column_or_page(&mut pages, &mut pages_links, &mut cur_page_links, &mut cur_page_footnotes, &mut cur_stream, &mut y, &mut cur_col, &mut min_y_on_page);
                 }
                 let col_left = ml + cur_col as f32 * (content_w + eff_gap);
@@ -2118,16 +2124,26 @@ fn wrap_text_words(text: &str, max_chars: usize) -> Vec<String> {
     lines
 }
 
-/// PDF URI kaçış yardımcısı (tıklanabilir `/Subtype /Link` köprü ek açıklamaları için).
+/// PDF URI kaçış yardımcısı (tıklanabilir `/Subtype /Link` köprü ek açıklamaları için —
+/// kontrol karakterlerini temizler, ASCII-dışı UTF-8 baytlarını yüzde-kodlar).
 fn escape_pdf_uri(uri: &str) -> String {
-    let mut out = String::with_capacity(uri.len() + 8);
+    let mut out = String::with_capacity(uri.len() + 16);
     for c in uri.chars() {
+        if c.is_control() {
+            continue;
+        }
         match c {
             '(' => out.push_str("\\("),
             ')' => out.push_str("\\)"),
             '\\' => out.push_str("\\\\"),
-            ch if (ch as u32) >= 32 && (ch as u32) <= 126 => out.push(ch),
-            _ => {}
+            ' ' => out.push_str("%20"),
+            ch if (ch as u32) >= 33 && (ch as u32) <= 126 => out.push(ch),
+            other => {
+                let mut buf = [0u8; 4];
+                for &b in other.encode_utf8(&mut buf).as_bytes() {
+                    out.push_str(&format!("%{:02X}", b));
+                }
+            }
         }
     }
     out

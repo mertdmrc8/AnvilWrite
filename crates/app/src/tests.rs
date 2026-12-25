@@ -2517,7 +2517,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
         save_version_snapshot_to_dir, MAX_VERSION_SNAPSHOTS,
     };
 
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.0");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.1");
 
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -2718,7 +2718,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
 
 #[test]
 fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_and_spellcheck() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.0");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.1");
     let dir = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -3033,7 +3033,7 @@ fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_an
 
 #[test]
 fn test_v310_spellcheck_sentence_context_and_plain_export_warning() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.0");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.1");
     let dir = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -3517,7 +3517,7 @@ fn test_round7_undo_readonly_selection_cut_findbar_and_filtered_notes() {
 fn test_v311_obsidian_alabaster_bento_studio_and_geometric_fold_icon() {
     use crate::theme::WordPalette;
 
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.0");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.1");
 
     // 1. Obsidian Bento (Dark) exact palette tokens
     let dark = WordPalette::for_mode(ThemeMode::Dark);
@@ -3703,7 +3703,7 @@ fn test_round8_readonly_guards_ctrl_n_tab_safety_turkish_sort_wcag_contrast_and_
 
 #[test]
 fn test_v312_all_5_features_ui_multisel_rich_paste_table_drag_split_edit_and_f9_banner() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.0");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.1");
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
 
@@ -3809,4 +3809,50 @@ fn test_v312_all_5_features_ui_multisel_rich_paste_table_drag_split_edit_and_f9_
     // Yazdır önizlemesinde özel sütun genişlikleri + sayfa altı dipnotlar paniksiz çizilmeli!
     app.open_print_modal();
     run_frame_at(&mut app, &ctx, Vec2::new(1280.0, 800.0));
+}
+
+#[test]
+fn test_v3121_round9_stability_delete_all_paras_20col_table_split_sync_and_undo() {
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.1");
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    // 1. Tüm paragrafları seçip silme: belge asla 0 bloğa düşmemeli, dipnotlar temizlenmeli, Ctrl+Z eksiksiz geri almalı!
+    app.doc.blocks.clear();
+    let b0 = app.doc.push_paragraph("İlk paragraf Şğİı", ParagraphStyle::Heading1);
+    let b0_id = app.doc.blocks[b0].as_paragraph().unwrap().id;
+    app.doc.add_footnote(b0_id, "Silinecek dipnot".into());
+    app.doc.push_paragraph("İkinci paragraf ÇçÖö", ParagraphStyle::Normal);
+    app.doc.push_paragraph("Son paragraf Üü", ParagraphStyle::Normal);
+    app.split_view = true;
+    app.split_active_block = 2;
+    assert!(app.select_all_document_paragraphs());
+    assert!(app.delete_multi_selection());
+    assert_eq!(app.doc.blocks.len(), 1, "Tüm paragraflar silinse de en az 1 boş paragraf kalmalı!");
+    assert!(app.doc.footnotes.is_empty());
+    assert!(app.split_active_block < app.doc.blocks.len());
+    app.undo();
+    assert_eq!(app.doc.blocks.len(), 3);
+    assert!(app.multi_para_selection.is_none());
+
+    // 2. 1 sütunlu ve 20 sütunlu tablolar + Bölünmüş Görünüm Açık/Koyu temada sıfır panik & sıfır çakışma!
+    let t1 = app.doc.insert_table_after(0, 2, 1);
+    assert!(!app.doc.blocks[t1].as_table_mut().unwrap().adjust_col_divider(0, 0.2));
+    let t20 = app.doc.insert_table_after(1, 3, 20);
+    assert!(app.doc.blocks[t20].as_table_mut().unwrap().adjust_col_divider(0, 0.05));
+    let w20 = app.doc.blocks[t20].as_table().unwrap().normalized_col_widths();
+    assert_eq!(w20.len(), 20);
+    assert!(w20.iter().all(|w| w.is_finite() && *w > 0.0));
+    assert!((w20.iter().sum::<f32>() - 1.0).abs() < 1e-4);
+
+    for tm in [ThemeMode::Dark, ThemeMode::Light] {
+        app.settings.theme = tm;
+        run_frame_at(&mut app, &ctx, Vec2::new(1040.0, 680.0));
+        assert!(app.telemetry.top_bar_left_end_x <= app.telemetry.top_bar_right_start_x + 1.0);
+        assert!(app.telemetry.status_left_end_x <= app.telemetry.status_right_start_x + 1.0);
+    }
+
+    // 3. Boş belgede F9 eskimiş alan tespiti paniksiz `false` dönmeli!
+    app.new_document();
+    assert!(!app.doc.detect_stale_fields().any());
 }
