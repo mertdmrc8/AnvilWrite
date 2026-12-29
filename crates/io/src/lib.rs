@@ -1,4 +1,4 @@
-//! `anvilwrite-io` — `.docx` (OOXML), `.pdf`, `.rtf`, `.txt`, `.md`, `.html` ve şifreli `.awdoc` belge giriş/çıkış motoru.
+//! `anvilwrite-io` — `.docx`/`.docm`/`.dotx`/`.dotm`, `.doc`, `.odt`, `.rtf`, `.html`/`.mht`, `.xml` (WordML), `.udf` (UYAP), `.pdf`, `.txt`, `.md` ve şifreli `.awdoc` belge giriş/çıkış motoru.
 
 pub mod atomic_fs;
 pub mod crypto;
@@ -10,6 +10,7 @@ pub mod pdf_writer;
 pub mod rich_clipboard;
 pub mod rtf_io;
 pub mod text_formats;
+pub mod word_compat_reader;
 
 use std::fs;
 use std::io::Read;
@@ -84,17 +85,71 @@ pub fn open_encrypted_docx(path: &Path, password: &str) -> Result<Document, IoEr
     docx_reader::read_docx_from_bytes(&raw_docx, title)
 }
 
-/// Dosya uzantısına göre belgeyi açar (`.docx`, `.rtf`, `.md`, `.txt`).
+/// Dosya başlığının ilk 4 KiB baytını okuyarak içerik türünü tespit eder (maskeli uzantılar için).
+fn sniff_file_format(path: &Path) -> Result<word_compat_reader::SniffedFormat, IoError> {
+    let mut f = fs::File::open(path)?;
+    let mut head = [0u8; 4096];
+    let n = f.read(&mut head)?;
+    Ok(word_compat_reader::sniff_header_bytes(&head[..n]))
+}
+
+/// Dosya uzantısı ve içerik imzasına göre belgeyi açar
+/// (`.docx`, `.docm`, `.dotx`, `.dotm`, `.doc`, `.odt`, `.rtf`, `.htm`/`.html`, `.mht`/`.mhtml`, `.xml`, `.udf`, `.md`, `.txt`).
 pub fn open_document(path: &Path) -> Result<Document, IoError> {
+    use word_compat_reader::SniffedFormat;
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
     match ext.as_str() {
-        "docx" => docx_reader::read_docx(path),
+        "docx" | "docm" | "dotx" | "dotm" => match sniff_file_format(path)? {
+            SniffedFormat::Rtf => rtf_io::read_rtf(path),
+            SniffedFormat::Ole2 => word_compat_reader::read_ole2_doc(path),
+            SniffedFormat::Html | SniffedFormat::Mhtml => {
+                word_compat_reader::read_html_or_mhtml(path)
+            }
+            SniffedFormat::WordMlXml => word_compat_reader::read_wordml(path),
+            _ => docx_reader::read_docx(path),
+        },
+        "doc" => match sniff_file_format(path)? {
+            SniffedFormat::Zip => docx_reader::read_docx(path)
+                .or_else(|_| word_compat_reader::read_udf(path))
+                .or_else(|_| odt_io::read_odt(path)),
+            SniffedFormat::Rtf => rtf_io::read_rtf(path),
+            SniffedFormat::Html | SniffedFormat::Mhtml => {
+                word_compat_reader::read_html_or_mhtml(path)
+            }
+            SniffedFormat::WordMlXml => word_compat_reader::read_wordml(path),
+            SniffedFormat::Ole2 => word_compat_reader::read_ole2_doc(path),
+            SniffedFormat::Unknown => Err(IoError::InvalidFormat(
+                "Geçersiz veya bozuk .doc belgesi (tanınan Word/RTF/HTML/ZIP başlığı bulunamadı)."
+                    .to_string(),
+            )),
+        },
+        "udf" => word_compat_reader::read_udf(path),
         "odt" => odt_io::read_odt(path),
-        "rtf" => rtf_io::read_rtf(path),
+        "rtf" => match sniff_file_format(path)? {
+            SniffedFormat::Zip => docx_reader::read_docx(path),
+            SniffedFormat::Ole2 => word_compat_reader::read_ole2_doc(path),
+            SniffedFormat::Html | SniffedFormat::Mhtml => {
+                word_compat_reader::read_html_or_mhtml(path)
+            }
+            SniffedFormat::WordMlXml => word_compat_reader::read_wordml(path),
+            _ => rtf_io::read_rtf(path),
+        },
+        "htm" | "html" | "mht" | "mhtml" => match sniff_file_format(path)? {
+            SniffedFormat::Rtf => rtf_io::read_rtf(path),
+            SniffedFormat::WordMlXml => word_compat_reader::read_wordml(path),
+            _ => word_compat_reader::read_html_or_mhtml(path),
+        },
+        "xml" => match sniff_file_format(path)? {
+            SniffedFormat::WordMlXml => word_compat_reader::read_wordml(path),
+            SniffedFormat::Html | SniffedFormat::Mhtml => {
+                word_compat_reader::read_html_or_mhtml(path)
+            }
+            _ => word_compat_reader::read_wordml(path).or_else(|_| text_formats::read_txt(path)),
+        },
         "md" | "markdown" => text_formats::read_markdown(path),
         "txt" | "log" | "csv" | "json" | "rs" | "toml" => text_formats::read_txt(path),
         other => Err(IoError::InvalidFormat(format!(
@@ -104,7 +159,17 @@ pub fn open_document(path: &Path) -> Result<Document, IoError> {
     }
 }
 
-/// Dosya uzantısına göre belgeyi kaydeder (`.docx`, `.pdf`, `.rtf`, `.md`, `.txt`, `.html`).
+/// Doğrudan üzerine yazılamayan (yalnızca içe aktarma veya şablon) dosya uzantısı mı?
+pub fn is_import_only_or_template_ext(ext: &str) -> bool {
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "doc" | "docm" | "dotx" | "dotm" | "udf" | "xml" | "mht" | "mhtml"
+    )
+}
+
+/// Dosya uzantısına göre belgeyi kaydeder (`.docx`, `.odt`, `.pdf`, `.rtf`, `.md`, `.txt`, `.html`).
+/// İçe aktarma/şablon biçimlerini (`.doc`, `.docm`, `.dotx`, `.dotm`, `.udf`, `.xml`, `.mht`, `.mhtml`)
+/// ve şifreli `.awdoc` dosyalarını asla yanlışlıkla `.docx` ile ezmez.
 pub fn save_document(doc: &Document, path: &Path) -> Result<(), IoError> {
     let ext = path
         .extension()
@@ -116,6 +181,10 @@ pub fn save_document(doc: &Document, path: &Path) -> Result<(), IoError> {
             "Şifreli .awdoc dosyası düz metin olarak kaydedilemez; Parola ile Kaydet kullanın."
                 .to_string(),
         )),
+        e if is_import_only_or_template_ext(e) => Err(IoError::InvalidFormat(format!(
+            ".{} biçimi doğrudan üzerine yazılamaz; lütfen Farklı Kaydet ile .docx, .odt, .rtf, .pdf, .html, .md veya .txt olarak kaydedin.",
+            e
+        ))),
         "docx" => docx_writer::write_docx(doc, path),
         "odt" => odt_io::write_odt(doc, path),
         "pdf" => pdf_writer::write_pdf(doc, path),
@@ -123,7 +192,10 @@ pub fn save_document(doc: &Document, path: &Path) -> Result<(), IoError> {
         "md" | "markdown" => text_formats::write_markdown(doc, path),
         "txt" => text_formats::write_txt(doc, path),
         "html" | "htm" => text_formats::write_printable_html(doc, path),
-        _ => docx_writer::write_docx(doc, path),
+        other => Err(IoError::InvalidFormat(format!(
+            "Desteklenmeyen kayıt dosya uzantısı: .{}",
+            other
+        ))),
     }
 }
 

@@ -2,7 +2,7 @@
 ; Varsayılan kurulum yeri: C:\Program Files\AnvilWrite (kullanıcı değiştirebilir)
 
 #ifndef MyAppVersion
-  #define MyAppVersion "3.12.3"
+  #define MyAppVersion "3.12.4"
 #endif
 
 #define MyAppName "AnvilWrite"
@@ -46,7 +46,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Masaüstünde kısayol oluştur"; GroupDescription: "Ek simgeler:"
 Name: "contextmenu"; Description: "Sağ tık menüsüne 'AnvilWrite ile Aç' ekle (.docx, .rtf, .md, .txt)"; GroupDescription: "Windows entegrasyonu:"
-Name: "assoc_docx"; Description: ".docx, .rtf ve .md dosyalarını varsayılan olarak AnvilWrite ile ilişkilendir"; GroupDescription: "Dosya ilişkilendirmeleri (İsteğe bağlı):"; Flags: unchecked
+Name: "assoc_docx"; Description: ".docx, .docm, .dotx, .dotm, .doc, .udf, .rtf ve .md dosyalarını AnvilWrite ile ilişkilendir"; GroupDescription: "Dosya ilişkilendirmeleri (İsteğe bağlı):"; Flags: unchecked
 
 [InstallDelete]
 Type: files; Name: "{app}\icons\*.ico"
@@ -84,6 +84,11 @@ Root: HKLM; Subkey: "Software\Classes\AnvilWrite.Document"; ValueType: string; V
 Root: HKLM; Subkey: "Software\Classes\AnvilWrite.Document\DefaultIcon"; ValueType: string; ValueData: "{app}\anvilwrite.ico"; Tasks: assoc_docx
 Root: HKLM; Subkey: "Software\Classes\AnvilWrite.Document\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: assoc_docx
 Root: HKLM; Subkey: "Software\Classes\.docx\OpenWithProgids"; ValueType: string; ValueName: "AnvilWrite.Document"; ValueData: ""; Tasks: assoc_docx; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "Software\Classes\.docm\OpenWithProgids"; ValueType: string; ValueName: "AnvilWrite.Document"; ValueData: ""; Tasks: assoc_docx; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "Software\Classes\.dotx\OpenWithProgids"; ValueType: string; ValueName: "AnvilWrite.Document"; ValueData: ""; Tasks: assoc_docx; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "Software\Classes\.dotm\OpenWithProgids"; ValueType: string; ValueName: "AnvilWrite.Document"; ValueData: ""; Tasks: assoc_docx; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "Software\Classes\.doc\OpenWithProgids"; ValueType: string; ValueName: "AnvilWrite.Document"; ValueData: ""; Tasks: assoc_docx; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "Software\Classes\.udf\OpenWithProgids"; ValueType: string; ValueName: "AnvilWrite.Document"; ValueData: ""; Tasks: assoc_docx; Flags: uninsdeletevalue
 Root: HKLM; Subkey: "Software\Classes\.rtf\OpenWithProgids"; ValueType: string; ValueName: "AnvilWrite.Document"; ValueData: ""; Tasks: assoc_docx; Flags: uninsdeletevalue
 Root: HKLM; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueType: string; ValueName: "AnvilWrite.Document"; ValueData: ""; Tasks: assoc_docx; Flags: uninsdeletevalue
 

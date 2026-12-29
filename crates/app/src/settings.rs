@@ -55,7 +55,9 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[(&str, &str, &str)] = &[
 ];
 
 /// Desteklenen belge uzantıları (Varsayılan Program kaydı).
-pub const DEFAULT_APP_EXTENSIONS: &[&str] = &[".docx", ".odt", ".rtf", ".md", ".txt"];
+pub const DEFAULT_APP_EXTENSIONS: &[&str] = &[
+    ".docx", ".docm", ".dotx", ".dotm", ".doc", ".odt", ".rtf", ".udf", ".md", ".txt",
+];
 
 /// Belge ilişkilendirmesi için tek bir HKCU kayıt defteri girdisi.
 #[derive(Clone, Debug, PartialEq, Eq)]

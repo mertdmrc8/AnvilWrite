@@ -948,12 +948,32 @@ fn emit_drawings_for_para(
             .unwrap_or("image.png")
             .to_string();
         let lower = filename.to_ascii_lowercase();
-        let mime = if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        let mime = if lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".jfif") {
             "image/jpeg".to_string()
         } else if lower.ends_with(".gif") {
             "image/gif".to_string()
         } else if lower.ends_with(".webp") {
             "image/webp".to_string()
+        } else if lower.ends_with(".bmp") {
+            "image/bmp".to_string()
+        } else if lower.ends_with(".tif") || lower.ends_with(".tiff") {
+            "image/tiff".to_string()
+        } else if lower.ends_with(".ico") {
+            "image/x-icon".to_string()
+        } else if lower.ends_with(".png") {
+            "image/png".to_string()
+        } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            "image/jpeg".to_string()
+        } else if bytes.len() >= 6 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a") {
+            "image/gif".to_string()
+        } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+            "image/webp".to_string()
+        } else if bytes.starts_with(b"BM") {
+            "image/bmp".to_string()
+        } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+            "image/tiff".to_string()
+        } else if bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
+            "image/x-icon".to_string()
         } else {
             "image/png".to_string()
         };

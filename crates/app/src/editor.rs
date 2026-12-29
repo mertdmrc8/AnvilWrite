@@ -3670,6 +3670,15 @@ pub(crate) fn ensure_image_texture(app: &mut AnvilWriteApp, ctx: &egui::Context,
                 270 => decoded.rotate270(),
                 _ => decoded,
             };
+            // GPU doku üst sınırını güvenli tut (<= 2048px); belge içindeki ham `im.bytes` kayıpsız kalır.
+            const MAX_GPU_TEX_SIDE: u32 = 2048;
+            if decoded.width() > MAX_GPU_TEX_SIDE || decoded.height() > MAX_GPU_TEX_SIDE {
+                decoded = decoded.resize(
+                    MAX_GPU_TEX_SIDE,
+                    MAX_GPU_TEX_SIDE,
+                    image::imageops::FilterType::Triangle,
+                );
+            }
             let rgba = decoded.to_rgba8();
             let (w, h) = rgba.dimensions();
             let color_img =

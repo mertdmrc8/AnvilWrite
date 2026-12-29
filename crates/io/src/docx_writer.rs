@@ -369,8 +369,13 @@ fn build_content_types(
         s.push_str(r#"<Default Extension="png" ContentType="image/png"/>"#);
         s.push_str(r#"<Default Extension="jpg" ContentType="image/jpeg"/>"#);
         s.push_str(r#"<Default Extension="jpeg" ContentType="image/jpeg"/>"#);
+        s.push_str(r#"<Default Extension="jfif" ContentType="image/jpeg"/>"#);
+        s.push_str(r#"<Default Extension="bmp" ContentType="image/bmp"/>"#);
         s.push_str(r#"<Default Extension="gif" ContentType="image/gif"/>"#);
         s.push_str(r#"<Default Extension="webp" ContentType="image/webp"/>"#);
+        s.push_str(r#"<Default Extension="tif" ContentType="image/tiff"/>"#);
+        s.push_str(r#"<Default Extension="tiff" ContentType="image/tiff"/>"#);
+        s.push_str(r#"<Default Extension="ico" ContentType="image/x-icon"/>"#);
     }
     s.push_str(r#"<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>"#);
     s.push_str(r#"<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>"#);
@@ -738,12 +743,21 @@ fn prepare_docx_image(im: &ImageBlock) -> (&'static str, Option<Vec<u8>>) {
     let bytes = &im.bytes;
     let is_png = bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n";
     let is_jpeg = bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF;
+    let is_gif = bytes.len() >= 6 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a");
+    let is_webp = bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP";
     if is_png {
         return ("png", None);
     }
     if is_jpeg {
         return ("jpg", None);
     }
+    if is_gif {
+        return ("gif", None);
+    }
+    if is_webp {
+        return ("webp", None);
+    }
+    // BMP / TIFF / ICO ve diğer ham biçimler en geniş DOCX okuyucu uyumluluğu için kayıpsız PNG'ye dönüştürülür.
     if let Ok(img) = image::load_from_memory(bytes) {
         let mut png_buf = Cursor::new(Vec::new());
         if img.write_to(&mut png_buf, image::ImageFormat::Png).is_ok() {
@@ -751,15 +765,20 @@ fn prepare_docx_image(im: &ImageBlock) -> (&'static str, Option<Vec<u8>>) {
         }
     }
     let low_mime = im.mime.to_ascii_lowercase();
-    let is_gif = (bytes.len() >= 6 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a"))
-        || low_mime.contains("gif");
-    if is_gif {
+    if low_mime.contains("gif") {
         return ("gif", None);
     }
-    let is_webp = (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
-        || low_mime.contains("webp");
-    if is_webp {
+    if low_mime.contains("webp") {
         return ("webp", None);
+    }
+    if low_mime.contains("bmp") {
+        return ("bmp", None);
+    }
+    if low_mime.contains("tiff") {
+        return ("tiff", None);
+    }
+    if low_mime.contains("icon") {
+        return ("ico", None);
     }
     (im.extension(), None)
 }

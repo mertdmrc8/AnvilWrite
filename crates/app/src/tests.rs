@@ -2517,7 +2517,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
         save_version_snapshot_to_dir, MAX_VERSION_SNAPSHOTS,
     };
 
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.3");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.4");
 
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -2718,7 +2718,7 @@ fn test_v380_versions_typography_cleaner_dynamic_hf_tokens_and_shapes() {
 
 #[test]
 fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_and_spellcheck() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.3");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.4");
     let dir = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -3033,7 +3033,7 @@ fn test_v390_audit_w01_to_w09_paste_pdf_minus_ctrl_h_citations_footnotes_tabs_an
 
 #[test]
 fn test_v310_spellcheck_sentence_context_and_plain_export_warning() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.3");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.4");
     let dir = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
@@ -3517,7 +3517,7 @@ fn test_round7_undo_readonly_selection_cut_findbar_and_filtered_notes() {
 fn test_v311_obsidian_alabaster_bento_studio_and_geometric_fold_icon() {
     use crate::theme::WordPalette;
 
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.3");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.4");
 
     // 1. Obsidian Bento (Dark) exact palette tokens
     let dark = WordPalette::for_mode(ThemeMode::Dark);
@@ -3703,7 +3703,7 @@ fn test_round8_readonly_guards_ctrl_n_tab_safety_turkish_sort_wcag_contrast_and_
 
 #[test]
 fn test_v312_all_5_features_ui_multisel_rich_paste_table_drag_split_edit_and_f9_banner() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.3");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.4");
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
 
@@ -3813,7 +3813,7 @@ fn test_v312_all_5_features_ui_multisel_rich_paste_table_drag_split_edit_and_f9_
 
 #[test]
 fn test_v3121_round9_stability_delete_all_paras_20col_table_split_sync_and_undo() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.3");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.4");
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
 
@@ -3859,7 +3859,7 @@ fn test_v3121_round9_stability_delete_all_paras_20col_table_split_sync_and_undo(
 
 #[test]
 fn test_v3122_round10_keyboard_nav_autorecover_corrupt_cleanup_and_find_replace_ui() {
-    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.3");
+    assert_eq!(crate::updater::CURRENT_VERSION, "3.12.4");
     let ctx = egui::Context::default();
     let mut app = AnvilWriteApp::new(&ctx, None);
 
@@ -4192,4 +4192,104 @@ fn test_wave2_p0_f9_clamp_paste_behind_modal_esc_registry_themes_spell_cache() {
     assert_eq!(ThemeMode::Midnight.label_tr(), "Renkli");
     let parsed_c: ThemeMode = serde_json::from_str("\"Colorful\"").unwrap();
     assert_eq!(parsed_c, ThemeMode::Midnight);
+}
+
+#[test]
+fn test_v3124_native_image_codecs_gpu_clamp_and_extensions() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = egui::Context::default();
+    let mut app = AnvilWriteApp::new(&ctx, None);
+
+    // 1. Yerel GIF, WebP, ICO ve JPEG görselleri PowerShell olmadan doğrudan eklenebilmeli!
+    let tiny = image::RgbaImage::from_pixel(12, 8, image::Rgba([30, 120, 210, 255]));
+    let formats: [(&str, image::ImageFormat, &str); 4] = [
+        ("anim.gif", image::ImageFormat::Gif, "image/gif"),
+        ("modern.webp", image::ImageFormat::WebP, "image/webp"),
+        ("icon.ico", image::ImageFormat::Ico, "image/png"),
+        ("photo.jpg", image::ImageFormat::Jpeg, "image/jpeg"),
+    ];
+    for (fname, fmt, expected_mime) in formats {
+        let path = dir.path().join(fname);
+        let mut buf = std::io::Cursor::new(Vec::new());
+        if fmt == image::ImageFormat::Jpeg {
+            image::DynamicImage::ImageRgba8(tiny.clone())
+                .to_rgb8()
+                .write_to(&mut buf, fmt)
+                .unwrap();
+        } else {
+            image::DynamicImage::ImageRgba8(tiny.clone())
+                .write_to(&mut buf, fmt)
+                .unwrap();
+        }
+        std::fs::write(&path, buf.into_inner()).unwrap();
+        assert!(
+            app.insert_image_from_path(&path),
+            "{} yerel olarak eklenebilmeli: {}",
+            fname,
+            app.status_message
+        );
+        let anvilwrite_core::Block::Image(im) = &app.doc.blocks[app.active_block] else {
+            panic!("Eklenen blok Image olmalı");
+        };
+        assert_eq!(im.mime, expected_mime, "{} MIME uyuşmalı", fname);
+    }
+
+    // 2. 2048px üstü büyük görsellerde GPU dokusu güvenli sınırlanırken `im.bytes` kayıpsız kalmalı!
+    let huge = image::RgbaImage::from_pixel(2600, 100, image::Rgba([80, 90, 100, 255]));
+    let mut huge_png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(huge)
+        .write_to(&mut huge_png, image::ImageFormat::Png)
+        .unwrap();
+    assert!(app.insert_image_from_bytes(
+        "huge_banner.png".to_string(),
+        "image/png".to_string(),
+        huge_png.into_inner()
+    ));
+    let huge_im = match &app.doc.blocks[app.active_block] {
+        anvilwrite_core::Block::Image(im) => im.clone(),
+        _ => panic!("Büyük görsel bloğu bulunmalı"),
+    };
+    crate::editor::ensure_image_texture(&mut app, &ctx, &huge_im);
+    let tex = app
+        .image_textures
+        .get(&(huge_im.id, false, false, 0))
+        .expect("GPU dokusu yüklenmiş olmalı");
+    let [tw, th] = tex.size();
+    assert!(tw <= 2048 && th <= 2048, "GPU doku kenarı <= 2048px olmalı, gelen: {}x{}", tw, th);
+    let lossless = image::load_from_memory(&huge_im.bytes).unwrap();
+    assert_eq!(
+        (lossless.width(), lossless.height()),
+        (2600, 100),
+        "Belge içi ham im.bytes tam 2600x100 çözünürlüğü kayıpsız korumalı!"
+    );
+
+    // 3. DEFAULT_APP_EXTENSIONS yeni Word & UYAP uzantılarını içermeli!
+    for ext in [".docm", ".dotx", ".dotm", ".doc", ".udf"] {
+        assert!(
+            crate::settings::DEFAULT_APP_EXTENSIONS.contains(&ext),
+            "DEFAULT_APP_EXTENSIONS içinde {} olmalı",
+            ext
+        );
+    }
+
+    // 4. İçe aktarma/şablon biçimleri (.dotx, .udf) açıldığında file_path bağlanmamalı (Ctrl+S özgün dosyayı ezmemeli!)
+    let mut base_doc = anvilwrite_core::Document::new_blank("Sablon", "Calibri", 11.0);
+    base_doc.push_paragraph("Şablon metni", ParagraphStyle::Normal);
+    let raw_docx = anvilwrite_io::docx_writer::write_docx_to_bytes(&base_doc).unwrap();
+    let dotx_path = dir.path().join("kurumsal.dotx");
+    std::fs::write(&dotx_path, &raw_docx).unwrap();
+    app.open_path(dotx_path.clone());
+    assert!(
+        app.file_path.is_none(),
+        ".dotx şablonu açıldığında file_path None kalmalı ki Ctrl+S şablonu ezmesin!"
+    );
+
+    let docx_path = dir.path().join("normal.docx");
+    std::fs::write(&docx_path, &raw_docx).unwrap();
+    app.open_path(docx_path.clone());
+    assert_eq!(
+        app.file_path.as_ref(),
+        Some(&docx_path),
+        "Normal .docx açıldığında file_path korunmalı"
+    );
 }

@@ -1013,7 +1013,13 @@ impl AnvilWriteApp {
     pub fn compare_with_file_dialog(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
             .set_title("Karşılaştırılacak Belgeyi Seç")
-            .add_filter("Belgeler", &["docx", "md", "txt"])
+            .add_filter(
+                "Belgeler",
+                &[
+                    "docx", "docm", "dotx", "dotm", "doc", "odt", "rtf", "htm", "html", "mht",
+                    "mhtml", "xml", "udf", "md", "markdown", "txt",
+                ],
+            )
             .pick_file()
         {
             match open_document(&path) {
@@ -1067,11 +1073,16 @@ impl AnvilWriteApp {
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("gorsel");
-        // PNG/JPEG doğrudan, BMP/TIFF `image` crate ile, WEBP/GIF/ICO Windows WIC ile PNG'ye çevrilir!
+        // PNG/JPEG/GIF/WEBP yerel olarak doğrudan korunur; BMP/TIFF/ICO yerel `image` crate ile kayıpsız PNG'ye çevrilir;
+        // egzotik sistem biçimleri için son çare olarak Windows WIC yedeği devreye girer.
         if matches!(ext_low.as_str(), "jpg" | "jpeg" | "jfif") {
             self.insert_image_from_bytes(filename, "image/jpeg".to_string(), bytes)
         } else if ext_low == "png" {
             self.insert_image_from_bytes(filename, "image/png".to_string(), bytes)
+        } else if ext_low == "gif" {
+            self.insert_image_from_bytes(filename, "image/gif".to_string(), bytes)
+        } else if ext_low == "webp" {
+            self.insert_image_from_bytes(filename, "image/webp".to_string(), bytes)
         } else if let Ok(decoded) = image::load_from_memory(&bytes) {
             let mut png_bytes = Vec::with_capacity(bytes.len().min(512 * 1024));
             if decoded
@@ -2263,9 +2274,21 @@ impl AnvilWriteApp {
             .set_title("Belge Aç")
             .add_filter(
                 "Desteklenen Belgeler",
-                &["docx", "odt", "awdoc", "rtf", "md", "markdown", "txt"],
+                &[
+                    "docx", "docm", "dotx", "dotm", "doc", "odt", "rtf", "htm", "html", "mht",
+                    "mhtml", "xml", "udf", "awdoc", "md", "markdown", "txt",
+                ],
             )
-            .add_filter("DOCX Belgesi (*.docx)", &["docx"])
+            .add_filter(
+                "Word Belgeleri (*.docx, *.docm, *.dotx, *.dotm, *.doc)",
+                &["docx", "docm", "dotx", "dotm", "doc"],
+            )
+            .add_filter(
+                "Web / MHTML Belgeleri (*.htm, *.html, *.mht, *.mhtml)",
+                &["htm", "html", "mht", "mhtml"],
+            )
+            .add_filter("WordML XML (*.xml)", &["xml"])
+            .add_filter("UYAP Dokümanı (*.udf)", &["udf"])
             .add_filter("OpenDocument Metin (*.odt)", &["odt"])
             .add_filter("Şifreli AnvilWrite (*.awdoc)", &["awdoc"])
             .add_filter("Zengin Metin (*.rtf)", &["rtf"])
@@ -2298,7 +2321,10 @@ impl AnvilWriteApp {
                     self.open_new_tab();
                 }
                 self.doc = doc;
-                self.file_path = Some(path.clone());
+                let import_only = anvilwrite_io::is_import_only_or_template_ext(&ext);
+                // İçe aktarma/şablon biçimlerinde (.udf, .doc, .dotx, .dotm, .docm, .xml, .mht)
+                // Ctrl+S'in özgün dosyayı .docx baytlarıyla bozmasını önlemek için file_path bağlanmaz.
+                self.file_path = if import_only { None } else { Some(path.clone()) };
                 self.history = UndoHistory::default();
                 self.doc_session_id = self.alloc_doc_session_id();
                 self.is_dirty = false;
@@ -2310,13 +2336,19 @@ impl AnvilWriteApp {
                 self.search_matches.clear();
                 self.settings.push_recent_file(&path.display().to_string());
                 self.settings.save();
-                self.status_message = format!(
-                    "Açıldı ({} ms): {}",
-                    t0.elapsed().as_millis(),
-                    path.file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("Belge")
-                );
+                let fname = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Belge");
+                self.status_message = if import_only {
+                    format!(
+                        "İçe aktarıldı ({} ms): {} — Kaydetmek için Farklı Kaydet (.docx) kullanın.",
+                        t0.elapsed().as_millis(),
+                        fname
+                    )
+                } else {
+                    format!("Açıldı ({} ms): {}", t0.elapsed().as_millis(), fname)
+                };
             }
             Err(e) => {
                 self.status_message = format!("Dosya açılamadı: {}", e);
@@ -2851,12 +2883,12 @@ impl AnvilWriteApp {
 
     pub fn save_current(&mut self) -> bool {
         if let Some(path) = self.file_path.clone() {
-            let is_awdoc = path
+            let ext_low = path
                 .extension()
                 .and_then(|e| e.to_str())
-                .map(|e| e.eq_ignore_ascii_case("awdoc"))
-                .unwrap_or(false);
-            if is_awdoc {
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if ext_low == "awdoc" {
                 self.password_draft.clear();
                 self.password_confirm.clear();
                 self.password_error = None;
@@ -2865,6 +2897,13 @@ impl AnvilWriteApp {
                     "Şifreli .awdoc belgesini güvenle güncellemek için parolanızı doğrulayın."
                         .to_string();
                 return false;
+            }
+            if anvilwrite_io::is_import_only_or_template_ext(&ext_low) {
+                self.status_message = format!(
+                    ".{} dosyası doğrudan üzerine yazılamaz; lütfen Farklı Kaydet ile .docx olarak kaydedin.",
+                    ext_low
+                );
+                return self.save_as_dialog();
             }
             self.save_to_path(path)
         } else {
@@ -5944,6 +5983,16 @@ fn detect_image_mime_from_bytes(bytes: &[u8]) -> Option<(&'static str, &'static 
         Some(("image/png", "png"))
     } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         Some(("image/jpeg", "jpg"))
+    } else if bytes.len() >= 6 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a") {
+        Some(("image/gif", "gif"))
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(("image/webp", "webp"))
+    } else if bytes.starts_with(b"BM") {
+        Some(("image/bmp", "bmp"))
+    } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+        Some(("image/tiff", "tiff"))
+    } else if bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
+        Some(("image/x-icon", "ico"))
     } else {
         None
     }
